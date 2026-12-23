@@ -1,4 +1,7 @@
+using System.Diagnostics;
+using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using IdNet.Core.Maintenance;
 using IdNet.Core.Updates;
 
@@ -34,6 +37,76 @@ public static class SelfInstall
 
     /// <summary>The args that started this process, without the executable itself at index 0 — what a re-exec/relaunch passes to the new binary so it comes back doing exactly what this one was told to do (the environment is inherited by any child).</summary>
     public static string[] OwnArguments() => Environment.GetCommandLineArgs().Skip(1).ToArray();
+
+    // ---- the interactive re-exec hand-over (issue #417) ----------------------------------------------------------------
+
+    /// <summary>The environment variable the relaunched binary reads to learn the PID of the process that spawned it: the child waits (bounded) for that process to finish its teardown and release the single-instance channel before it binds, so the hand-over never loses the race for the channel. Set by <see cref="ReexecStartInfo"/>, consumed by <see cref="WaitForReexecParent(TimeSpan)"/> — a start without the variable behaves exactly as before.</summary>
+    public const string ReexecParentPidVariable = "IDNET_REEXEC_PARENT_PID";
+
+    private const int Sigterm = 15; // SIGTERM (signal.h)
+
+    [DllImport("libc", EntryPoint = "raise", SetLastError = true)] private static extern int RaiseNative(int signal); // raise(2) under its REAL export name — Unix symbol lookup is case-sensitive and glibc/musl/Darwin libc export only lowercase `raise` (an import named `Raise` throws EntryPointNotFoundException after the new binary is already on disk — issue #417); the signal reaches our own PosixSignalRegistration handler, which does graceful teardown + exit
+
+    /// <summary>The self-exit of the interactive self-update re-exec (Linux/macOS/OpenWrt): raise SIGTERM on this process — our own handler (ClientHost) does the graceful teardown and exits, while the spawned child keeps running (it waits for our exit via <see cref="ReexecParentPidVariable"/> before it binds the channel). A non-zero return or a failed import takes the existing hard-exit fallback.</summary>
+    public static void RaiseSigterm()
+    {
+        try
+        {
+            if (RaiseNative(Sigterm) == 0)
+            {
+                return; // delivered — the handler owns the exit from here
+            }
+        }
+        catch
+        {
+            // no libc to deliver through (or the import is unavailable) — the hard exit below is the fallback
+        }
+
+        Environment.Exit(Sigterm); // delivery impossible: exit hard — as after any hard exit, a service start's routing drain or cleanup-routing removes what the skipped teardown leaves
+    }
+
+    /// <summary>The ProcessStartInfo of the re-exec branch (issue #417): the new binary with exactly the plan's args (ArgumentList — no quoting surprises), no shell, and the old process's PID announced through <see cref="ReexecParentPidVariable"/> so the child waits for this process to exit before it binds the single-instance channel. The environment is otherwise inherited — the re-exec keeps exactly what started this process. The caller keeps its platform-specific flags (Windows: CreateNoWindow).</summary>
+    public static ProcessStartInfo ReexecStartInfo(SelfRestart plan)
+    {
+        var psi = new ProcessStartInfo(plan.Executable) { UseShellExecute = false };
+        foreach (var a in plan.Args) { psi.ArgumentList.Add(a); }
+        psi.EnvironmentVariables[ReexecParentPidVariable] = Environment.ProcessId.ToString(CultureInfo.InvariantCulture);
+        return psi;
+    }
+
+    /// <summary>The relaunch hand-over (issue #417), called right before the single-instance bind: when this process is the child of a self-update re-exec, the announcement names the old PID — wait (bounded) for it to finish its teardown and release the channel, or the child finds a live owner and exits "already running" while the old process is still tearing down and no client is left. The announcement is consumed here (the variable is cleared from this process's environment), so a browser or tool this client launches later does not inherit it. The bound covers the old process's own bounded teardown wait (ClientHost.TeardownGrace) plus slack for its dispose/flush tail; on expiry the child starts anyway and binds normally.</summary>
+    public static void WaitForReexecParent(TimeSpan bound) =>
+        WaitForReexecParent(Environment.GetEnvironmentVariable(ReexecParentPidVariable), Environment.ProcessId, bound, WaitForPidExited);
+
+    /// <summary>The pure core of <see cref="WaitForReexecParent(TimeSpan)"/> (the test seam): consume the announcement, then wait ONLY for a positive PID other than this process's own; <paramref name="waitForExit"/> answers whether the process exited within <paramref name="bound"/> (tests inject it — no real process is ever waited on).</summary>
+    internal static void WaitForReexecParent(string? value, int selfPid, TimeSpan bound, Func<int, TimeSpan, bool> waitForExit)
+    {
+        if (value is not null)
+        {
+            Environment.SetEnvironmentVariable(ReexecParentPidVariable, null); // consume the announcement — a later child must not inherit it
+        }
+
+        if (!int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var pid) || pid <= 0 || pid == selfPid)
+        {
+            return; // absent, not a PID, not positive, or this process itself — nothing to wait for
+        }
+
+        AppLog.Info($"self-update: waiting for the previous instance (pid {pid}) to exit");
+        if (!waitForExit(pid, bound))
+        {
+            AppLog.Warn($"self-update: the previous instance (pid {pid}) is still running after {bound.TotalSeconds:0} s — starting anyway");
+        }
+    }
+
+    private static bool WaitForPidExited(int pid, TimeSpan bound)
+    {
+        try
+        {
+            using var parent = Process.GetProcessById(pid);
+            return parent.WaitForExit((int)bound.TotalMilliseconds); // true = exited within the bound
+        }
+        catch (ArgumentException) { return true; } // no such process — the old instance is already gone
+    }
 
     /// <summary>Delete leftovers from a crashed previous update attempt at startup: `<exe>.new` (Linux/macOS write-new + rename) and/or `<exe>.old` (Windows rename-aside), plan client-auto-update. Best effort — absence is the normal case and must stay quiet; each binary calls it early, before anything else that could fail.</summary>
     public static void CleanupLeftovers(string? executablePath = null) =>

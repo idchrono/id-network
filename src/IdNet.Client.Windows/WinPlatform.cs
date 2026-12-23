@@ -1305,8 +1305,8 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
         {
             try
             {
-                var psi = new ProcessStartInfo(plan.Executable) { UseShellExecute = false, CreateNoWindow = true }; // no console: the relaunch is not part of our CTRL_C group and pops no window (the web UI stays the management surface); env inherited — it comes back doing exactly what we were told to do
-                foreach (var a in plan.Args) { psi.ArgumentList.Add(a); }
+                var psi = SelfInstall.ReexecStartInfo(plan); // the hand-over: our PID in IDNET_REEXEC_PARENT_PID — the child waits for our exit before it binds the named pipe/mutex (issue #417); env inherited — it comes back doing exactly what we were told to do
+                psi.CreateNoWindow = true; // no console: the relaunch is not part of our CTRL_C group and pops no window (the web UI stays the management surface)
                 using var spawned = Process.Start(psi)!; // not waited on: it must outlive us, and disposing the handle does not terminate the child
             }
             catch (Exception ex) { return $"installed, but could not start the new binary ({plan.Executable}): {ex.Message} — start it manually"; }
