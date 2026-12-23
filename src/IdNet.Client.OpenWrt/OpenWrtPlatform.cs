@@ -315,13 +315,11 @@ public sealed class OpenWrtPlatform : IClientPlatform, ILeakGuard
         {
             try
             {
-                var psi = new ProcessStartInfo(plan.Executable) { UseShellExecute = false };
-                foreach (var a in plan.Args) { psi.ArgumentList.Add(a); }
-                using var spawned = Process.Start(psi)!;
+                using var spawned = Process.Start(SelfInstall.ReexecStartInfo(plan))!; // not waited on: it must outlive us — the start info carries the hand-over (our PID in IDNET_REEXEC_PARENT_PID), so the child waits for our exit before it binds the channel (issue #417)
             }
             catch (Exception ex) { return $"installed, but could not start the new binary ({plan.Executable}): {ex.Message} — start it manually"; }
 
-            RaiseSigterm();
+            SelfInstall.RaiseSigterm();
             AppLog.Info("self-update: re-exec started, shutting down this instance");
         }
         else
@@ -678,9 +676,4 @@ public sealed class OpenWrtPlatform : IClientPlatform, ILeakGuard
         UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
         UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
         UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
-
-    private const int Sigterm = 15;
-
-    [DllImport("libc", SetLastError = true)] private static extern int Raise(int signal);
-    private static void RaiseSigterm() { if (Raise(Sigterm) != 0) { Environment.Exit(Sigterm); } }
 }

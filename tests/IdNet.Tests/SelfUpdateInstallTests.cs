@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.IO;
+using IdNet.Client;
 using IdNet.Client.App;
 using IdNet.Client.Linux;
 using IdNet.Client.Mac;
@@ -53,6 +55,90 @@ public class SelfUpdateInstallTests : IDisposable
     [Fact]
     public void Own_Arguments_Are_This_Process_Args_Minus_The_Binary() =>
         Assert.Equal(Environment.GetCommandLineArgs().Skip(1).ToArray(), SelfInstall.OwnArguments()); // what a re-exec passes to the new binary so it comes back doing exactly this one's job
+
+    // ---- the relaunch hand-over (issue #417): the child learns the old PID and waits for it -------------------------
+
+    [Fact]
+    public void Reexec_Start_Info_Hands_The_Child_The_Parent_Pid()
+    {
+        var args = new[] { "--config", "/etc/idnet/office.json" };
+
+        var psi = SelfInstall.ReexecStartInfo(SelfRestart.Reexec("/usr/local/bin/idnet-client-linux", args));
+
+        Assert.Equal("/usr/local/bin/idnet-client-linux", psi.FileName);
+        Assert.Equal(args, psi.ArgumentList);                                      // exactly the planned args, in order — no quoting surprises
+        Assert.False(psi.UseShellExecute);                                         // a direct spawn, not a shell launch
+        Assert.Equal(Environment.ProcessId.ToString(CultureInfo.InvariantCulture), psi.EnvironmentVariables[SelfInstall.ReexecParentPidVariable]); // the child waits for THIS process to exit before it binds the single-instance channel
+    }
+
+    [Fact]
+    public void Relaunch_Waits_Only_For_An_Announced_Parent()
+    {
+        var selfPid = Environment.ProcessId;
+        var bound = TimeSpan.FromSeconds(30);
+        var waited = new List<(int Pid, TimeSpan Bound)>();
+        bool Wait(int pid, TimeSpan b) { waited.Add((pid, b)); return true; } // the wait seam — no real process is ever waited on
+
+        Environment.SetEnvironmentVariable(SelfInstall.ReexecParentPidVariable, "4242"); // the announcement a relaunched child would see
+        try
+        {
+            SelfInstall.WaitForReexecParent("4242", selfPid, bound, Wait);
+
+            Assert.Equal([(4242, bound)], waited);                                              // it waits for the announced PID, with the given bound...
+            Assert.Null(Environment.GetEnvironmentVariable(SelfInstall.ReexecParentPidVariable)); // ...and consumes the announcement, so a browser or tool this client launches later does not inherit it
+        }
+        finally { Environment.SetEnvironmentVariable(SelfInstall.ReexecParentPidVariable, null); }
+
+        foreach (var noise in new string?[] { null, "not-a-pid", "0", "-5", selfPid.ToString(CultureInfo.InvariantCulture) })
+        {
+            SelfInstall.WaitForReexecParent(noise, selfPid, bound, Wait); // absent / not a PID / not positive / this process's own PID
+        }
+        Assert.Single(waited); // none of them waits
+    }
+
+    [Fact]
+    public void Relaunch_Starts_Anyway_When_The_Parent_Outlives_The_Bound() // the bound expiry: the old instance is STILL up after the bound — the child says so and binds anyway, it never throws and never keeps waiting
+    {
+        var selfPid = Environment.ProcessId;
+        var bound = TimeSpan.FromSeconds(30);
+        var waited = new List<(int Pid, TimeSpan Bound)>();
+        bool Wait(int pid, TimeSpan b) { waited.Add((pid, b)); return false; } // the wait seam answers "did not exit within the bound" — no real process is ever waited on
+
+        Environment.SetEnvironmentVariable(SelfInstall.ReexecParentPidVariable, "4242"); // the announcement a relaunched child would see
+        try
+        {
+            var ex = Record.Exception(() => SelfInstall.WaitForReexecParent("4242", selfPid, bound, Wait));
+
+            Assert.Null(ex);                                                                      // expiring is log-only: the child starts anyway instead of dying "already running" with no client left
+            Assert.Equal([(4242, bound)], waited);                                              // ...and it waits exactly ONCE for the announced PID with the given bound — no retry, no longer wait
+            Assert.Null(Environment.GetEnvironmentVariable(SelfInstall.ReexecParentPidVariable)); // the announcement is consumed even on expiry, as on success
+            Assert.Contains(AppLog.Entries(), e => e.Level == IdNet.Core.Logging.LogLevel.Warn && e.Message.StartsWith("self-update: the previous instance (pid 4242) is still running after", StringComparison.Ordinal)); // the Warn the expiry takes
+        }
+        finally { Environment.SetEnvironmentVariable(SelfInstall.ReexecParentPidVariable, null); }
+    }
+
+    [Fact]
+    public void Public_Wait_Reads_The_Announcement_From_The_Environment_And_No_Ops_Without_One() // the env-read wiring of the public overload: everything it decides comes out of IDNET_REEXEC_PARENT_PID, and a start without one is the pre-#417 no-op
+    {
+        var variable = SelfInstall.ReexecParentPidVariable;
+        var saved = Environment.GetEnvironmentVariable(variable);
+        var bound = TimeSpan.FromMilliseconds(1); // never reached below — every case has nothing to wait for, so a regression that waited would cost 1 ms instead of hanging the run
+
+        try
+        {
+            Environment.SetEnvironmentVariable(variable, null); // a plain start: no announcement in the environment at all
+            Assert.Null(Record.Exception(() => SelfInstall.WaitForReexecParent(bound)));
+            Assert.Null(Environment.GetEnvironmentVariable(variable));
+
+            foreach (var noise in new[] { "not-a-pid", "0", "-5" })
+            {
+                Environment.SetEnvironmentVariable(variable, noise); // an announcement that names no process to wait for
+                Assert.Null(Record.Exception(() => SelfInstall.WaitForReexecParent(bound))); // read from the environment, consumed, never a wait
+                Assert.Null(Environment.GetEnvironmentVariable(variable));                   // ...even when there is nothing to wait for
+            }
+        }
+        finally { Environment.SetEnvironmentVariable(variable, saved); } // the process environment goes back exactly as found — never leak an announcement into a later test
+    }
 
     // ---- Android refusal seam (plan android-web-ui-parity task 01) — pinned without a device ----------------------
 

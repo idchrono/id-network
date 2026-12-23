@@ -5,6 +5,7 @@ using IdNet.Core.Logging;
 using IdNet.Core.Net;
 using IdNet.Client.Cli;
 using IdNet.Client.Platform;
+using IdNet.Client.Updates;
 using IdNet.Client.Web;
 using IdNet.Core;
 using IdNet.Core.Install;
@@ -151,6 +152,11 @@ public static class ClientHost
         // A second process that carries a URL (deep link / --config URL) hands it off over the channel and exits 0
         // (the running instance imports it — never auto-connects, it must not yank a live session); a second process
         // without a URL exits with a clear error instead of an adapter/port clash.
+        // Issue #417: a self-update re-exec announces the old PID via IDNET_REEXEC_PARENT_PID — wait (bounded: the
+        // old process bounds its own teardown by TeardownGrace, +10 s of slack for its dispose/flush tail) for it to
+        // release the channel before we bind, or we would find a live owner and exit "already running" while the old
+        // process is still tearing down, leaving no client at all. A start without the variable behaves exactly as before.
+        SelfInstall.WaitForReexecParent(TeardownGrace + TimeSpan.FromSeconds(10));
         var instance = InstanceChannels.Create();
         instance.TryBind();
         if (!instance.OwnsInstance)
