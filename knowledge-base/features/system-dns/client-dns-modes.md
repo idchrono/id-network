@@ -4,8 +4,11 @@ title: 'Client DNS egress (fixed: forwarding through this device''s resolver)'
 description: 'DNS egress is FIXED (#352): every non-exit session runs `dns-forwarding` whose chain is the `system` alias alone — foreign names are forwarded through this machine''s own detected DNS servers, detected and configured at connect on the #167 alias mechanism, and the platform''s system-DNS redirection is armed for the session. The user-facing mode choice, the DNS page and the routing.json `DnsMode`/`DnsProviders` keys are retired (stored values are ignored, the next save drops them); `system` survives only as an engine-internal state — the exit-node role''s force and the degrade target. The zone-only resolver is always up; DNS observation counts only a resolved name behind a PROVEN redirect.'
 tags: [client, dns, doh, linux, macos, windows, android, openwrt]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-21T01:10:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-12-24T04:10:00+05:00 }
 sources:
+  - id: spec-495
+    resource: https://github.com/idchrono/id-network/issues/495
+    title: 'OpenWrt: the DNS redirect proof probes `.invalid`, which dnsmasq answers locally under default `boguspriv` — probe the `.idnet` zone and retry across the dnsmasq restart'
   - id: spec-380
     resource: https://github.com/idchrono/id-network/issues/380
     title: 'OpenWrt client (idnet-client-openwrt): the dnsmasq upstream chain (UCI snapshot/restore) + WAN resolver detection (resolv.conf.auto / ubus, never dnsmasq''s loopback), proof through dnsmasq, LAN queries observed'
@@ -291,19 +294,24 @@ detected servers left with the DNS page (#352) — detection now lives at the en
      redirect back (the nat chain, the adapter lists) and Android answers on the tunnel fd — those mark it proven at
      install. On macOS and OpenWrt — system-resolver redirects (`DnsRedirectUsesSystemResolver = true`) — the proof
      goes through the path that matters:
-     `Engine.ProveSystemDnsRedirect` resolves one fresh `idnet-probe-<16 hex>.invalid` through
-     `Dns.GetHostAddressesAsync` (mDNSResponder / dnsmasq, not this process's socket) and requires the session resolver's
-     `DnsServer.Counters.Queries` to rise within 2 s; NXDOMAIN, REFUSED and a forwarded answer all count. A miss means
-     the override was installed and the OS still answered elsewhere, so the previous servers are restored **at once** —
-     no retry — and the session degrades with the layer word `system DNS does not reach the session resolver (…)`.
+     `Engine.ProveSystemDnsRedirect` resolves fresh `idnet-probe-<16 hex>.idnet` names (inside the session resolver's
+     own zone, which every forwarding resolver must forward — `.invalid` is answered locally by OpenWrt's stock dnsmasq
+     under `boguspriv`, #495) through `Dns.GetHostAddressesAsync` (mDNSResponder / dnsmasq, not this process's socket)
+     and requires the session resolver's `DnsServer.Counters.Queries` to rise within 2 s; NXDOMAIN, REFUSED and a
+     forwarded answer all count. Each fresh name gets a 250 ms attempt window (`SystemDnsProbeAttemptWindow`), and a new
+     one is re-issued until the budget expires, so a transient restart window (dnsmasq not listening yet) cannot fail
+     the proof. A miss across the whole budget means the override was installed and the OS still answered elsewhere, so
+     the previous servers are restored **at once** — no install retry — and the session degrades with the layer word
+     `system DNS does not reach the session resolver (…)`.
      #312's loopback self-test (a fresh query from an ephemeral port to `127.0.0.53:53` counted by the resolver within
      ~1 s) survives behind its `LoopbackProbeSender` seam as the behaviour test; no production adapter takes that path
      today.
    - **Failed redirection installs are retried**: a failed `SetupDnsRedirect` is NOT converged state — it retries in
      place with a short backoff (3 attempts × 2 s), then again on every later policy change, without rebuilding an
      already-healthy resolver; one transient kernel or tool fault at session start cannot leave system DNS
-     unredirected for the whole session. A **proof miss** is not retried: on macOS the override was installed and the
-     OS answered elsewhere, so one attempt is the verdict. A resolver that cannot bind (on macOS: `MacResolverBind`
+     unredirected for the whole session. A **proof miss** is not retried at the install level: on macOS the override
+     was installed and the OS answered elsewhere, so one attempt is the verdict (only the fresh probe queries re-issue
+     within the 2 s proof budget). A resolver that cannot bind (on macOS: `MacResolverBind`
      exhausts all nine loopback aliases — `loopback :53 is taken on every alias`, and nothing is pointed anywhere),
      or whose redirection still fails after those retries, flips THIS session to `system` (`DegradeToSystem`) — the
      provider routes are disposed, their IPs handed back to the local-exit router, and the matrix re-runs once
@@ -464,7 +472,7 @@ Android has no desktop-style redirect — its forwarding is answered inside the 
 | `Engine` | `DnsObservationStatus.ReceiveErrors` / `BindAddress` (#171) | resolver health tail: receive-loop failures since process start + the socket's actual bind address (a Windows marker alias like `127.0.0.54` when :53 is taken elsewhere); wire keys `receiveErrors`/`bindAddress` in the frame's `dns` object — typed and reported (diagnostic report, `DnsStatus`), deliberately not rendered in the SPA |
 | `IClientPlatform` | `DnsRedirectUsesSystemResolver` (DIM, default `false`) | #322: whether `SetupDnsRedirect` points THIS machine's own resolver at the loopback resolver (macOS: the active network service's DNS list) instead of translating in the kernel. True ⇒ the resolver binds loopback:53 at the platform's ladder pick and the install is proved through the OS resolver (`Engine.ProveSystemDnsRedirect`); false keeps every other platform's own proof |
 | `Engine` | `DnsObservationStatus.ObservationActive` / `ObservationInertReason` | observation health: whether resolved names are actually reaching the routing table — a DoH resolver behind a redirect that was not **proven** counts as not observing (macOS's proof is a fresh name through the system resolver, #322; Linux/Windows/Android are proven by the install itself) — and, when the wish wants them but nothing observes, the reason the once-per-apply `routing rules inert: …` log line quoted (Routing page's amber label) |
-| `Engine` (internal test seams) | `ProviderHostResolver(url, ct)`, `DohClientFactory(url, pins, diag)`, `SocketMarkEscapes`, `DohRepinInterval`, `DohRoutesStatePath`, `LocalExitStatePath`, `LoopbackProbeSender`, `SystemDnsProbeSender` | production keeps the defaults; the forwarder's `transportFactory` adapter feeds the seam DoH URLs but builds plain transports itself. `LoopbackProbeSender(stub, name, ct)` (#312) scripts the loopback self-test — a delivered query proves the wiring, a swallowed one is the inert case — and its presence arms that proof on any host, so no test dials the machine's stub. `SystemDnsProbeSender(name, ct)` (#322) scripts the system-resolver proof the same way: a sender aimed at the session resolver proves the wiring, one that drops the name is the inert case |
+| `Engine` (internal test seams) | `ProviderHostResolver(url, ct)`, `DohClientFactory(url, pins, diag)`, `SocketMarkEscapes`, `DohRepinInterval`, `DohRoutesStatePath`, `LocalExitStatePath`, `LoopbackProbeSender`, `SystemDnsProbeSender` | production keeps the defaults; the forwarder's `transportFactory` adapter feeds the seam DoH URLs but builds plain transports itself. `LoopbackProbeSender(stub, name, ct)` (#312) scripts the loopback self-test — a delivered query proves the wiring, a swallowed one is the inert case — and its presence arms that proof on any host, so no test dials the machine's stub. `SystemDnsProbeSender(name, ct)` (#322) scripts the system-resolver proof the same way: a sender aimed at the session resolver proves the wiring, one that drops the name is the inert case; since #495 the proof sends fresh `.idnet` names and re-issues one per 250 ms attempt window until the 2 s budget, so a sender can drop an early query and prove the redirect on a later fresh name |
 | `TunDnsResponder` (Core) | ctor `providerPins: IReadOnlyDictionary<string, IReadOnlyList<IPAddress>>` | per-provider pre-resolved pins (empty set → SERVFAIL for that provider's host; a non-A query for a pinned host answers NODATA) |
 
 # Status / UI
@@ -488,7 +496,7 @@ inherited the card's next-connect `subnets` signal ([control-center-shell](../cl
 
 `DnsObservationStatus.ObservationActive` is the honest answer to "can a `domain` row match ordinary app traffic": it requires `RulesApply` (a full-tunnel, non-exit-node session), a DoH resolver (`DnsKind != ZoneOnly`), a redirect that is **installed** (`DnsRedirectInstalled`) **and proven** (`DnsRedirectProven`). The third flag is #312's: the kernel storing a rule proves neither that it translates nor that a lookup reaches us (the reporting host passed all of that while every domain row was inert), so each platform must prove its own redirect. Platforms that can read their redirect back — the Linux nat chain, the Windows adapter lists — and Android's in-tunnel responder (no redirect to install) mark it proven at install; **macOS is proved through the system resolver** (#322, see below). `ObservationActive` is false for an exit-node session by construction: `RulesApply` is false there (the engine also forces its effective DNS mode to `system`), so nothing needs observing and no inert reason is recorded.
 
-A forwarding session on macOS enforces the redirect the way macOS actually obeys it (#322): `IClientPlatform.DnsRedirectUsesSystemResolver` is true, so the resolver binds the first free loopback alias at **:53** (`MacResolverBind`: `127.0.0.1`, then `127.0.0.2`..`127.0.0.9`; `127.0.0.53` is mDNSResponder's stub and excluded), and `MacDnsOverride` points the ACTIVE network service's DNS list at that exact address — snapshotting the previous servers to `dns-override.json` before the first write and restoring them on teardown, on a failed apply and by `cleanup-routing`. The install is proven by `Engine.ProveSystemDnsRedirect`: one fresh `idnet-probe-<16 hex>.invalid` resolved through `Dns.GetHostAddressesAsync` must raise `DnsServer.Counters.Queries` within 2 s. A failed install (a refusing `networksetup`, a failed snapshot) is retried up to 3 times; a **proof miss** is not — the previous servers go back at once and the session degrades. The chain's `system` entry is expanded from the real servers before the override (and `MacPlatform.DetectSystemDns` serves the recorded snapshot while the override is live), so it can never resolve into the resolver it expands. Full mechanism: [macOS override](pf-dns-redirect.md).
+A forwarding session on macOS enforces the redirect the way macOS actually obeys it (#322): `IClientPlatform.DnsRedirectUsesSystemResolver` is true, so the resolver binds the first free loopback alias at **:53** (`MacResolverBind`: `127.0.0.1`, then `127.0.0.2`..`127.0.0.9`; `127.0.0.53` is mDNSResponder's stub and excluded), and `MacDnsOverride` points the ACTIVE network service's DNS list at that exact address — snapshotting the previous servers to `dns-override.json` before the first write and restoring them on teardown, on a failed apply and by `cleanup-routing`. The install is proven by `Engine.ProveSystemDnsRedirect`: fresh `idnet-probe-<16 hex>.idnet` queries (the resolver's own zone, forwarded by every forwarding resolver; #495) resolved through `Dns.GetHostAddressesAsync` must raise `DnsServer.Counters.Queries` within 2 s, each fresh name getting a 250 ms attempt window before the next is issued. A failed install (a refusing `networksetup`, a failed snapshot) is retried up to 3 times; a **proof miss** is not — the previous servers go back at once and the session degrades. The chain's `system` entry is expanded from the real servers before the override (and `MacPlatform.DetectSystemDns` serves the recorded snapshot while the override is live), so it can never resolve into the resolver it expands. Full mechanism: [macOS override](pf-dns-redirect.md).
 
 On failure the session **degrades to `system`** — `DegradeToSystem` flips the session's mode and the re-run removes the redirect (`redirectInstalled: false`), while `Session.DnsRedirectFailure` keeps the failing layer, which becomes the frame's reason. The reason is never the bare mode:
 
@@ -518,8 +526,11 @@ matrix — a swallowed loopback self-test degrades with `loopback redirect inert
 `ObservationActive: false`, the redirect taken back out and exactly one `routing rules inert` line; a delivered one
 keeps observation active with no reason; a platform-reported layer failure reaches the reason verbatim — and #322's
 macOS matrix: a system-override session binds the ladder's pick and points the override at the same address, a
-scripted system-resolver sender the resolver counts proves it on the first try, a probe the resolver never sees
-restores the previous servers at once and degrades with `system DNS does not reach the session resolver` on the frame,
+scripted system-resolver sender the resolver counts proves it on the first try (the probe name is a fresh
+`idnet-probe-<16 hex>.idnet`, never `.invalid` — #495), a sender that drops the first query and answers a later fresh
+probe proves the redirect within the 2 s budget (all names distinct and in `.idnet`), a probe the resolver never sees
+restores the previous servers at once and degrades with `system DNS does not reach the session resolver` on the frame
+after re-issuing more than one fresh `.idnet` probe across the budget,
 the `system` entry expands from the real servers and never contains the override address, a held `127.0.0.1:<port>`
 moves the resolver and the system DNS to the next alias, and an exhausted ladder changes no DNS and degrades with its
 own reason (`MacDnsOverrideTests`, `MacResolverBindTests` and `MacPlatformTests` cover the override's pure surface, the
@@ -556,10 +567,11 @@ macOS multiple resolvers, Windows multi-NIC, an Android 12+ phone and an Android
   (`127.0.0.1`, else `127.0.0.2`..`127.0.0.9`; `127.0.0.53` is mDNSResponder's stub and excluded) and the active
   service's server list points at it, snapshot first to `dns-override.json` and restored on teardown, on a failed
   apply and by `cleanup-routing`. Only the active service is touched (a per-interface resolver or another VPN's scoped
-  settings are left alone), and the install is **proved** through the OS's own resolver — a fresh
-  `idnet-probe-<16 hex>.invalid` resolved by `Dns.GetHostAddressesAsync` must be counted by the session resolver
-  within 2 s — so "works on any host" is a claim the install demonstrates; a miss restores the previous servers at
-  once and degrades to `system` with `system DNS does not reach the session resolver` on the frame. All nine loopback
+  settings are left alone), and the install is **proved** through the OS's own resolver — fresh
+  `idnet-probe-<16 hex>.idnet` names resolved by `Dns.GetHostAddressesAsync` (each with a 250 ms attempt window,
+  re-issued across the 2 s budget) must be counted by the session resolver — so "works on any host" is a claim the
+  install demonstrates; a miss across the budget restores the previous servers at once and degrades to `system` with
+  `system DNS does not reach the session resolver` on the frame. All nine loopback
   aliases held means no DNS is changed (the resolver cannot exist where the service would point). The
   plain-forwarder source-port escape died with pf's `rdr` (#322): a plain entry dials its configured address directly
   and is not affected by the OS resolver override at all. The old pf form — and its pre-#295 syntax-error history — is
