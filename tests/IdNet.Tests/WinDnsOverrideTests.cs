@@ -1,5 +1,8 @@
 using System.Net;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using IdNet.Client.Windows;
+using IdNet.Core.Logging;
 using IdNet.Core.Net;
 using Xunit;
 
@@ -455,11 +458,22 @@ public class WinDnsOverrideTests : IDisposable
         Directory.CreateDirectory(_dir);
         var statePath = Path.Combine(_dir, "dns-override.json");
         File.WriteAllText(statePath, WinDnsOverride.SerializeState(new WinDnsOverride.State(
-            [new WinDnsOverride.AdapterSnapshot(6, ["8.8.8.8"]), new WinDnsOverride.AdapterSnapshot(99, ["10.9.9.9"])], MarkerIp: null))); // a crashed run's record: 6 (still here) + 99 (gone since)
+            [
+                new WinDnsOverride.AdapterSnapshot(6, ["8.8.8.8"]),                                   // a crashed run's record: 6 (still here) + two pending records from a failed Disconnect (#420)
+                new WinDnsOverride.AdapterSnapshot(99, ["10.9.9.9"], "{GONE}", RestorePending: true), // {GONE}'s adapter is STILL absent…
+                new WinDnsOverride.AdapterSnapshot(98, ["10.8.8.8"], "{BACK}", RestorePending: true), // …while {BACK}'s adapter is back — at a NEW index (18)
+            ], MarkerIp: null)));
 
         var calls = new List<string>();
         var reads = new List<uint>();
-        WinDnsOverride.AdapterEnumerationOverride = () => [new WinDnsOverride.AdapterDns(6, ["127.0.0.1"]), new WinDnsOverride.AdapterDns(18, ["1.1.1.1"])]; // 6's LIVE list is our stale marker (crash + reboot shape)
+        WinDnsOverride.AdapterEnumerationOverride = () =>
+        [
+            new WinDnsOverride.AdapterDns(6, ["127.0.0.1"]),  // 6's LIVE list is our stale marker (crash + reboot shape)…
+            new WinDnsOverride.AdapterDns(18, ["127.0.0.1"]), // …and so is the re-plugged adapter's — the RECORDED list must win over both
+            new WinDnsOverride.AdapterDns(20, ["1.1.1.1"]),  // a genuinely new adapter — snapshotted from the live static list
+        ];
+        WinDnsOverride.IndexResolverOverride = guid => guid == "{BACK}" ? 18u : null; // {GONE} stays unresolvable — the adapter is absent
+        WinDnsOverride.GuidResolverOverride = idx => idx == 6 ? "{G6}" : idx == 18 ? "{BACK}" : idx == 20 ? "{G20}" : null;
         WinDnsOverride.StaticServersReadOverride = idx =>
         {
             reads.Add(idx);
@@ -468,7 +482,12 @@ public class WinDnsOverrideTests : IDisposable
                 throw new Exception("the recorded snapshot must win — the live read must never run for a recorded adapter");
             }
 
-            return ["1.1.1.1"]; // 18 is new → snapshotted from the live static list
+            if (idx == 18)
+            {
+                throw new Exception("the pending record's list must win — the live read is our marker");
+            }
+
+            return ["1.1.1.1"]; // 20 is new → snapshotted from the live static list
         };
         WinDnsOverride.ExecOverride = (_, args) => { calls.Add(args); return new WinDnsOverride.ExecResult(0, ""); };
         try
@@ -476,16 +495,31 @@ public class WinDnsOverrideTests : IDisposable
             WinDnsOverride.Install(53, statePath);
 
             Assert.Equal(
-                [WinDnsOverride.SetDnsArgs(99, ["10.9.9.9"]), WinDnsOverride.SetDnsArgs(6, ["127.0.0.1"]), WinDnsOverride.SetDnsArgs(18, ["127.0.0.1"])],
-                calls); // the stale record (adapter no longer enumerated) is quietly restored FIRST — else its override would point at our dead port until reboot
+                [WinDnsOverride.SetDnsArgs(6, ["127.0.0.1"]), WinDnsOverride.SetDnsArgs(18, ["127.0.0.1"]), WinDnsOverride.SetDnsArgs(20, ["127.0.0.1"])],
+                calls); // every live adapter written the marker — and NO tool call for the still-absent {GONE} record (#420: absent means no PowerShell runs against a stale index)
 
-            Assert.Equal([18u], reads); // recorded adapters never hit the live read…
+            Assert.Equal([20u], reads); // recorded adapters never hit the live read — including the pending one whose GUID resolved to 18…
             var state = WinDnsOverride.LoadState(statePath);
-            Assert.Equal(["8.8.8.8"], state!.Adapters.First(a => a.InterfaceIndex == 6).PreviousStaticServers); // …so the record survived, not the marker
-            Assert.Equal(["1.1.1.1"], state.Adapters.First(a => a.InterfaceIndex == 18).PreviousStaticServers);
-            Assert.DoesNotContain(state.Adapters, a => a.InterfaceIndex == 99); // the restored stale record is gone from the fresh state
+            Assert.NotNull(state);
+            var six = state!.Adapters.First(a => a.InterfaceIndex == 6);
+            Assert.Equal(["8.8.8.8"], six.PreviousStaticServers); // …so the record survived, not the marker
+            Assert.Equal("{G6}", six.InterfaceGuid);              // every snapshot carries the adapter's GUID (#420)
+            Assert.False(six.RestorePending);
+            var back = state.Adapters.First(a => a.InterfaceIndex == 18);
+            Assert.Equal(["10.8.8.8"], back.PreviousStaticServers); // the pending record's list became the snapshot — the live value (our marker) never was
+            Assert.Equal("{BACK}", back.InterfaceGuid);
+            Assert.False(back.RestorePending); // the adapter is live again — the pending flag cleared
+            var gone = state.Adapters.First(a => a.InterfaceGuid == "{GONE}");
+            Assert.True(gone.RestorePending); // #420: the still-absent pending record STAYS pending in the fresh state…
+            Assert.Equal(["10.9.9.9"], gone.PreviousStaticServers);
+            Assert.Equal(["1.1.1.1"], state.Adapters.First(a => a.InterfaceIndex == 20).PreviousStaticServers);
+            Assert.Null(state.MarkerIp);
         }
-        finally { WinDnsOverride.AdapterEnumerationOverride = null; WinDnsOverride.StaticServersReadOverride = null; WinDnsOverride.ExecOverride = null; }
+        finally
+        {
+            WinDnsOverride.AdapterEnumerationOverride = null; WinDnsOverride.StaticServersReadOverride = null; WinDnsOverride.ExecOverride = null;
+            WinDnsOverride.IndexResolverOverride = null; WinDnsOverride.GuidResolverOverride = null;
+        }
     }
 
     [Fact]
@@ -566,25 +600,166 @@ public class WinDnsOverrideTests : IDisposable
     }
 
     [Fact]
-    public void Remove_Is_Best_Effort_A_Failing_Tool_Call_Never_Throws_And_The_File_Still_Goes()
+    public void Remove_Keeps_A_Failed_Restore_Pending()
     {
         if (!OperatingSystem.IsWindows())
         {
-            return;
+            return; // the OS gate is the production contract
         }
 
         Directory.CreateDirectory(_dir);
         var statePath = Path.Combine(_dir, "dns-override.json");
-        File.WriteAllText(statePath, WinDnsOverride.SerializeState(new WinDnsOverride.State([new WinDnsOverride.AdapterSnapshot(6, ["8.8.8.8"])], MarkerIp: null)));
+        File.WriteAllText(statePath, WinDnsOverride.SerializeState(new WinDnsOverride.State(
+            [new WinDnsOverride.AdapterSnapshot(6, ["8.8.8.8"], "{A}"), new WinDnsOverride.AdapterSnapshot(7, ["9.9.9.9"], "{B}")],
+            "127.0.0.54")));
 
-        WinDnsOverride.ExecOverride = (_, _) => new WinDnsOverride.ExecResult(1, "scripted failure");
+        WinDnsOverride.IndexResolverOverride = guid => guid == "{A}" ? 16u : guid == "{B}" ? 17u : null; // both adapters back — at NEW indices; the GUID is the identity
+        var calls = new List<(string Exe, string Args)>();
+        var logged = new List<(LogLevel Level, string Message)>();
+        RuntimeHelpers.RunClassConstructor(typeof(WinPlatform).TypeHandle); // the #420 log wiring runs once per process — force it before the capture below, or a parallel WinPlatform test could rewire LogSink mid-test
+        WinDnsOverride.LogSink = (level, message) => logged.Add((level, message));
+        WinDnsOverride.ExecOverride = (exe, args) =>
+        {
+            calls.Add((exe, args));
+            return args.Contains("-InterfaceIndex 17") ? new WinDnsOverride.ExecResult(1, "scripted failure") : new WinDnsOverride.ExecResult(0, "");
+        };
         try
         {
             WinDnsOverride.Remove(statePath); // teardown's contract: never throws, whatever the tool says
 
-            Assert.False(File.Exists(statePath)); // the override is gone either way — a record pointing at a dead resolver is worse than none
+            Assert.Equal(
+                [WinDnsOverride.SetDnsArgs(16, ["8.8.8.8"]), WinDnsOverride.SetDnsArgs(17, ["9.9.9.9"]), WinResolverBind.DeleteAliasArgs("127.0.0.54")],
+                [.. calls.Select(c => c.Args)]); // the other adapter restored at its CURRENT index, the failed one attempted, the alias still deleted after the restores
+
+            var state = WinDnsOverride.LoadState(statePath); // #420: the failed restore STAYS — the record is the only memory of the original list
+            Assert.NotNull(state);
+            var pending = Assert.Single(state!.Adapters);
+            Assert.Equal(7u, pending.InterfaceIndex);
+            Assert.Equal("{B}", pending.InterfaceGuid);
+            Assert.Equal(["9.9.9.9"], pending.PreviousStaticServers);
+            Assert.True(pending.RestorePending);
+            Assert.Null(state.MarkerIp); // the alias is gone — a pending record must not name a resolver that is gone
+            Assert.Contains(logged, l => l.Level == LogLevel.Warn && l.Message == "dns: adapter {B} absent — DNS restore pending");
+        }
+        finally
+        {
+            WinDnsOverride.IndexResolverOverride = null; WinDnsOverride.ExecOverride = null; WinDnsOverride.LogSink = null;
+        }
+    }
+
+    [Fact]
+    public void Retry_Restores_Pending_Adapters_By_Guid_And_Leaves_Live_Overrides()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return; // the OS gate is the production contract
+        }
+
+        Directory.CreateDirectory(_dir);
+        var statePath = Path.Combine(_dir, "dns-override.json");
+        RuntimeHelpers.RunClassConstructor(typeof(WinPlatform).TypeHandle); // the #420 log wiring runs once per process — force it before the capture below, or a parallel WinPlatform test could rewire LogSink mid-test
+        var logged = new List<(LogLevel Level, string Message)>();
+        WinDnsOverride.LogSink = (level, message) => logged.Add((level, message));
+
+        // A pending record whose adapter is BACK (at a different index) + a live record of a running session
+        File.WriteAllText(statePath, WinDnsOverride.SerializeState(new WinDnsOverride.State(
+            [
+                new WinDnsOverride.AdapterSnapshot(99, ["10.9.9.9"], "{P}", RestorePending: true), // absent at Disconnect — back now at index 20
+                new WinDnsOverride.AdapterSnapshot(6, ["8.8.8.8"], "{L}", RestorePending: false), // a LIVE record — the retry must never touch it
+            ], MarkerIp: null)));
+        WinDnsOverride.IndexResolverOverride = guid => guid == "{P}" ? 20u : null;
+        var calls = new List<string>();
+        WinDnsOverride.ExecOverride = (_, args) => { calls.Add(args); return new WinDnsOverride.ExecResult(0, ""); };
+        try
+        {
+            WinDnsOverride.RetryPendingRestores(statePath);
+
+            Assert.Equal([WinDnsOverride.SetDnsArgs(20, ["10.9.9.9"])], calls); // the pending record restored at its CURRENT index by GUID — the live record (6) never touched
+            Assert.Contains(logged, l => l.Level == LogLevel.Info && l.Message == "dns: adapter {P} restored");
+            var state = WinDnsOverride.LoadState(statePath);
+            var live = Assert.Single(state!.Adapters); // the file stands with the live record only — a running session keeps its recovery memory
+            Assert.Equal(6u, live.InterfaceIndex);
+            Assert.Equal(["8.8.8.8"], live.PreviousStaticServers);
+            Assert.False(live.RestorePending);
+        }
+        finally
+        {
+            WinDnsOverride.IndexResolverOverride = null; WinDnsOverride.ExecOverride = null; WinDnsOverride.LogSink = null;
+        }
+
+        // A pending record whose adapter is STILL absent: the retry lands nothing, runs no tool, rewrites nothing
+        calls.Clear();
+        File.WriteAllText(statePath, WinDnsOverride.SerializeState(new WinDnsOverride.State(
+            [new WinDnsOverride.AdapterSnapshot(98, ["10.8.8.8"], "{ABSENT}", RestorePending: true)], MarkerIp: null)));
+        WinDnsOverride.IndexResolverOverride = _ => null;
+        WinDnsOverride.ExecOverride = (_, args) => { calls.Add(args); return new WinDnsOverride.ExecResult(0, ""); };
+        try
+        {
+            WinDnsOverride.RetryPendingRestores(statePath);
+
+            Assert.Empty(calls); // absent means no PowerShell runs at all (#420: no tool call against a stale index)
+            Assert.True(Assert.Single(WinDnsOverride.LoadState(statePath)!.Adapters).RestorePending); // the record stands, flagged
+        }
+        finally
+        {
+            WinDnsOverride.IndexResolverOverride = null; WinDnsOverride.ExecOverride = null;
+        }
+
+        // Nothing pending (and nothing live) stands any more → the file is deleted
+        File.WriteAllText(statePath, WinDnsOverride.SerializeState(new WinDnsOverride.State(
+            [new WinDnsOverride.AdapterSnapshot(97, ["10.7.7.7"], "{G}", RestorePending: true)], MarkerIp: null)));
+        WinDnsOverride.IndexResolverOverride = guid => guid == "{G}" ? 21u : null;
+        WinDnsOverride.ExecOverride = (_, args) => { calls.Add(args); return new WinDnsOverride.ExecResult(0, ""); };
+        try
+        {
+            WinDnsOverride.RetryPendingRestores(statePath);
+
+            Assert.Equal([WinDnsOverride.SetDnsArgs(21, ["10.7.7.7"])], calls);
+            Assert.False(File.Exists(statePath)); // the file goes once nothing is pending
+        }
+        finally
+        {
+            WinDnsOverride.IndexResolverOverride = null; WinDnsOverride.ExecOverride = null;
+        }
+    }
+
+    [Fact]
+    public void Legacy_Index_Only_Records_Still_Restore()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return; // the OS gate is the production contract
+        }
+
+        Directory.CreateDirectory(_dir);
+        var statePath = Path.Combine(_dir, "dns-override.json");
+        File.WriteAllText(statePath, """{"Adapters":[{"InterfaceIndex":6,"PreviousStaticServers":["8.8.8.8"]}],"MarkerIp":null}"""); // the pre-#420 shape — no InterfaceGuid, no RestorePending
+
+        var calls = new List<string>();
+        WinDnsOverride.ExecOverride = (_, args) => { calls.Add(args); return new WinDnsOverride.ExecResult(0, ""); };
+        try
+        {
+            WinDnsOverride.Remove(statePath);
+
+            Assert.Equal([WinDnsOverride.SetDnsArgs(6, ["8.8.8.8"])], calls); // a legacy record restores by its STORED index — no GUID resolution runs (and none can)
+            Assert.False(File.Exists(statePath)); // the restore landed — the file goes, as before
         }
         finally { WinDnsOverride.ExecOverride = null; }
+    }
+
+    [Fact]
+    public void LoadState_Defaults_The_Guid_And_Pending_Fields_For_Legacy_Files()
+    {
+        Directory.CreateDirectory(_dir);
+        var path = Path.Combine(_dir, "legacy.json");
+        File.WriteAllText(path, """{"Adapters":[{"InterfaceIndex":6,"PreviousStaticServers":["8.8.8.8"]}],"MarkerIp":null}"""); // the pre-#420 shape
+
+        var loaded = WinDnsOverride.LoadState(path);
+
+        Assert.NotNull(loaded);
+        var adapter = Assert.Single(loaded!.Adapters);
+        Assert.Null(adapter.InterfaceGuid);    // additive JSON — older files load with null/false…
+        Assert.False(adapter.RestorePending); // …exactly as the issue's scope promises
     }
 
     [Fact]

@@ -11,6 +11,7 @@ using IdNet.Client.Updates;
 using IdNet.Client.Tunnel;
 using IdNet.Core;
 using IdNet.Core.Install;
+using IdNet.Core.Logging;
 using IdNet.Core.Net;
 using IdNet.Core.Tun;
 
@@ -54,6 +55,18 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
     private WinNetConfig.Egress? _physEgress;     // physical egress LUID + gateway for direct routes — captured at setup (see each capture site)
     private volatile bool _escapeInstalled; // #177: is the /1 split with the server escape row LIVE right now (both full-tunnel forms)? RefreshControlEscape re-carves exactly that row — and only that row
     private WinNetworkMonitor? _networkMonitor; // #177: one OS route-change watch per process
+
+    /// <summary>#420: the DNS-override restore-pending lines land in the client log — the device check reads them
+    /// there, and an adapter left pending (absent at Disconnect) is otherwise invisible. Warn = pending, Info =
+    /// restored; the wiring runs once per process, before any override flow can log.</summary>
+    static WinPlatform()
+    {
+        WinDnsOverride.LogSink = (level, message) =>
+        {
+            if (level == LogLevel.Warn) { AppLog.Warn(message); }
+            else { AppLog.Info(message); }
+        };
+    }
 
     public string Name => "Windows";
 
@@ -120,10 +133,35 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
 
     /// <inheritdoc />
     /// <remarks>Starts the <c>NotifyRouteChange2</c> watch once (see <see cref="WinNetworkMonitor"/>); the HOST debounces.
-    /// Never throws — a monitor that cannot start leaves the dead-link deadline as the fallback, exactly the pre-#177 behavior.</remarks>
+    /// Never throws — a monitor that cannot start leaves the dead-link deadline as the fallback, exactly the pre-#177 behavior.
+    /// #420: every change also queues a pending DNS-restore retry — a re-plugged adapter that gets a default route raises
+    /// its change through this same monitor, and that is the trigger that lands its kept-pending restore.</remarks>
     public void WatchNetworkChanges(Action onChange)
     {
-        _networkMonitor ??= WinNetworkMonitor.TryStart(onChange);
+        _networkMonitor ??= WinNetworkMonitor.TryStart(() =>
+        {
+            onChange();
+            QueuePendingDnsRestoreRetry();
+        });
+    }
+
+    // #420: single-flight via Interlocked — a network-change burst (a re-plugged adapter raising several events) must not
+    // stack retries on the state file; one run is queued at a time, and a change arriving DURING a run coalesces into one
+    // more pass right after it (clear the flag first, then run).
+    private static int _dnsRetryQueued;
+
+    private static void QueuePendingDnsRestoreRetry()
+    {
+        if (Interlocked.Exchange(ref _dnsRetryQueued, 1) != 0)
+        {
+            return; // one run already queued — this change coalesces into it
+        }
+
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            Interlocked.Exchange(ref _dnsRetryQueued, 0); // a change during the run still schedules one pass after it
+            WinDnsOverride.RetryPendingRestores(DnsStatePath); // never throws by its own contract
+        });
     }
 
     /// <summary>Refused by name (deferred to v2): NATting the overlay range for other members' traffic needs a WFP
