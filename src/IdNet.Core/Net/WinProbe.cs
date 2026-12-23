@@ -75,6 +75,14 @@ public static class WinProbe
                 return new(true, false, "DNS override state has an unrecognized shape — written by another build?");
             }
 
+            // #420: a file whose records are ALL pending — every adapter was absent at Disconnect and its restore is
+            // kept pending by GUID. Nothing points at a dead resolver (the pending records carry no MarkerIp), so this
+            // is healthy: the doctor names the adapters and says they land when the adapter returns.
+            if (AllAdaptersRestorePending(root, out var pendingIds))
+            {
+                return new(true, true, $"DNS restore pending for {pendingIds.Count} adapter(s) absent at Disconnect: {string.Join(", ", pendingIds)} — restored when the adapter returns");
+            }
+
             var adapterCount = CountAdapters(root);
             var markerRaw = GetString(root, "MarkerIp");
             var target = markerRaw ?? "127.0.0.1"; // no MarkerIp = the plain loopback bind, per WinResolverBind's chain step 1
@@ -122,6 +130,37 @@ public static class WinProbe
 
     private static int CountAdapters(JsonElement root)
         => HasProperty(root, "Adapters", out var adapters) && adapters.ValueKind == JsonValueKind.Array ? adapters.GetArrayLength() : 0;
+
+    /// <summary>#420: true when EVERY record of the state file is flagged RestorePending (an empty list is not
+    /// "all pending" — that is the regular verdict's job). <paramref name="identifiers"/> collects one display name
+    /// per pending adapter: its InterfaceGuid when the record carries one, else its stored index (legacy shape).</summary>
+    private static bool AllAdaptersRestorePending(JsonElement root, out List<string> identifiers)
+    {
+        identifiers = [];
+        if (!HasProperty(root, "Adapters", out var adapters) || adapters.ValueKind != JsonValueKind.Array)
+        {
+            return false;
+        }
+
+        foreach (var adapter in adapters.EnumerateArray())
+        {
+            if (adapter.ValueKind != JsonValueKind.Object
+                || !HasProperty(adapter, "RestorePending", out var pending)
+                || pending.ValueKind != JsonValueKind.True)
+            {
+                return false; // one live record (or a non-object row) — the regular verdict stands
+            }
+
+            identifiers.Add(GetString(adapter, "InterfaceGuid") ?? $"index {FormatIndex(adapter)}");
+        }
+
+        return identifiers.Count > 0;
+    }
+
+    /// <summary>The stored interface index of one record as display text (a NUMBER in the state shape — GetString
+    /// would answer null); "?" when the record carries no readable index.</summary>
+    private static string FormatIndex(JsonElement adapter)
+        => HasProperty(adapter, "InterfaceIndex", out var idx) && idx.ValueKind == JsonValueKind.Number && idx.TryGetUInt32(out var index) ? index.ToString() : "?";
 
     // ---- leak guard verdict (plan leak-guard-desktop task 07) ----------------------------------------------------
 

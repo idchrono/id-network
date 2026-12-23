@@ -168,6 +168,14 @@ public sealed class ApiContractGoldenTests
         => await CaptureAsync("routing-bad-transport", HttpMethod.Put, "/api/routing", fx => fx.SendAsync(HttpMethod.Put, "/api/routing", new { transport = "bogus" }));
 
     [Fact]
+    public async Task Routing_Bad_LeakGuard_Golden() // issue #490: a present non-boolean leakGuard is a 400 that saves nothing
+        => await CaptureAsync("routing-bad-leakguard", HttpMethod.Put, "/api/routing", fx => fx.SendRawAsync(HttpMethod.Put, "/api/routing", """{"leakGuard":"yes"}"""));
+
+    [Fact]
+    public async Task Routing_Put_LeakGuard_Golden() // issue #490: {leakGuard:true} persists and the answer (the GET-shaped routing state) echoes true
+        => await CaptureAsync("routing-put-leakguard", HttpMethod.Put, "/api/routing", fx => fx.SendRawAsync(HttpMethod.Put, "/api/routing", """{"leakGuard":true}"""));
+
+    [Fact]
     public async Task Routing_Garbage_Json_Golden()
         => await CaptureAsync("routing-garbage-json", HttpMethod.Put, "/api/routing", fx => fx.SendRawAsync(HttpMethod.Put, "/api/routing", "{not json"));
 

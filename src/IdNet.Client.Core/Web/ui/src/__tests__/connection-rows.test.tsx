@@ -40,7 +40,7 @@ describe("connection settings (plan #146)", () => {
     expect(control.parentElement?.classList.contains("setting-control")).toBe(true);
     expect(control.parentElement?.querySelector(".apply-badge")?.getAttribute("data-apply")).toBe("next-connect");
     expect(card.textContent).toContain("Transport");
-    expect(c.querySelectorAll("#settings-card .setting")).toHaveLength(2);
+    expect(c.querySelectorAll("#settings-card .setting")).toHaveLength(3); // Transport + Leak guard (issue #490) + Exit node
   });
 });
 

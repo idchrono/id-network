@@ -40,6 +40,7 @@
     ],
     "default": "gw-def",
     "appBlockReason": "choosing an exit node per app is not available on this platform — and a “block” row for an app needs exactly that flow identity",
-    "transport": "tcp"
+    "transport": "tcp",
+    "leakGuard": false
   }
 }

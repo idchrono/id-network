@@ -4,7 +4,7 @@ Workflow skills (`commit`, `find-a-way`, `implement`, `knowledge-base`, `to-plan
 
 # Code style
 
-Style is defined in `.editorconfig`: spaces only (no tabs), 4-space indent for C#, braces required on single-line `if`/`while`/`for` bodies (`IDE0011 = error`). The pre-commit hook at `.githooks/pre-commit` runs `dotnet format IdNet.slnx whitespace style` and re-stages fixed files; enable it per clone with `git config core.hooksPath .githooks`.
+Style is defined in `.editorconfig`: spaces only (no tabs), 4-space indent for C#, braces required on single-line `if`/`while`/`for` bodies (`IDE0011 = error`). The pre-commit hook at `.githooks/pre-commit` runs `dotnet format IdNet.slnx whitespace style` and re-stages the files it fixed. A commit with a partially staged `.cs` or build/style file is refused — stage the whole file or move the unstaged part aside (never with `git stash`). Enable it per clone with `git config core.hooksPath .githooks`.
 
 # Change risk
 
@@ -24,7 +24,7 @@ Both SPAs (and the server's public join page) have a **dev-only fixture backend*
 
 | app | command | sign-in | state switches |
 |---|---|---|---|
-| client | `npm run dev:demo --workspace @idnet/client-ui -- --port 5201 --strictPort` → <http://localhost:5201/> | `?token=demo` | `IDNET_UI_DEMO_PLATFORM=android9`, `IDNET_UI_DEMO_PROFILES=none`, `IDNET_UI_DEMO_EXITNODE=1|degraded`, `IDNET_UI_DEMO_AUTOUPDATE=on|off|pinned`, `IDNET_UI_DEMO_TEMP=none`, `IDNET_UI_DEMO_TRACE=ok|mismatch|unreachable`, `IDNET_UI_DEMO_RESET=ok|leftovers` |
+| client | `npm run dev:demo --workspace @idnet/client-ui -- --port 5201 --strictPort` → <http://localhost:5201/> | `?token=demo` | `IDNET_UI_DEMO_PLATFORM=android9`, `IDNET_UI_DEMO_PROFILES=none`, `IDNET_UI_DEMO_EXITNODE=1|degraded`, `IDNET_UI_DEMO_AUTOUPDATE=on|off|pinned`, `IDNET_UI_DEMO_LEAKGUARD=on|off`, `IDNET_UI_DEMO_TEMP=none`, `IDNET_UI_DEMO_TRACE=ok|mismatch|unreachable`, `IDNET_UI_DEMO_RESET=ok|leftovers` |
 | server | `npm run dev:demo --workspace @idnet/server-ui -- --port 5202 --strictPort` → <http://localhost:5202/> | type the token `demo` into the gate (no `?token=` boot path) | `IDNET_UI_DEMO_DEVICES=none`, `IDNET_UI_DEMO_SECURITY=off\|pending\|on`, `IDNET_UI_DEMO_LOGS=none`, `IDNET_UI_DEMO_BACKUPS=none\|unavailable`, `IDNET_UI_DEMO_BIND=restart\|failed`, `IDNET_UI_DEMO_TRUST=env`, `IDNET_UI_DEMO_EXIT=on\|pending\|degraded`, `IDNET_UI_DEMO_TEMP=none`, `IDNET_UI_DEMO_SERVERUPDATE=current\|available\|error\|unavailable\|updating` |
 
 Rules for an agent doing UI work:

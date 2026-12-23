@@ -129,9 +129,10 @@ describe("in the app", () => {
     const badgesIn = (el: Element | null | undefined) => [...(el?.querySelectorAll(".apply-badge") ?? [])].map((b) => b.getAttribute("data-apply"));
     const h2 = (text: string) => [...c.querySelectorAll("h2")].find((h) => h.textContent?.startsWith(text));
     expect(badgesIn(c.querySelector("#transport-select")?.parentElement)).toEqual(["next-connect"]); // Transport (plan tcp-data-transport), same cell
+    expect(badgesIn(c.querySelector("#leak-guard-switch")?.parentElement)).toEqual(["next-connect"]); // Leak guard (issue #490), same cell
     expect(badgesIn(h2("Traffic rules"))).toEqual(["on-save"]); // the one table's single Save bar (plan one-routing-table #283)
     expect(badgesIn(c.querySelector("#gateway-select")?.parentElement)).toEqual(["next-connect"]); // the Exit node picker's row — static now (spec #347: the target applies at the next connect)
-    expect(c.querySelectorAll(".apply-badge")).toHaveLength(3); // nothing else carries one (the Local network card's head left with the card, #358; the DNS page head with the page, #352)
+    expect(c.querySelectorAll(".apply-badge")).toHaveLength(4); // nothing else carries one (the Local network card's head left with the card, #358; the DNS page head with the page, #352)
     const PHRASE: Record<string, string> = { live: "live", "next-connect": "next connect", "on-save": "on save", "re-register": "next re-registration" };
     for (const b of c.querySelectorAll<HTMLElement>(".apply-badge")) {
       // icon-only badge: the kind words survive as the accessible name, not as a visible text chip
@@ -268,6 +269,32 @@ describe("in the app", () => {
     fireEvent.click(c.querySelector<HTMLButtonElement>('#transport-select [data-value="udp"]')!);
     await settle();
     expect(c.querySelector("#reconnect-banner")).toBeNull(); // idle: the next connect applies it anyway
+  });
+
+  // ---- issue #490: the leak-guard opt-in toggle ------------------------------------------------------------
+
+  it("the Leak-guard switch reads routing.json, PUTs the choice and feeds the banner mid-session", async () => {
+    const { view } = await renderAuthed();
+    const c = view.container;
+    const sw = () => c.querySelector("#leak-guard-switch")!;
+    expect(sw().getAttribute("aria-checked")).toBe("false"); // off by default — the ROUTING fixture has no leakGuard key
+    expect(sw().parentElement?.querySelector(".apply-badge")?.getAttribute("data-apply")).toBe("next-connect");
+    fireEvent.click(sw());
+    await settle();
+    const puts = fetchMock.mock.calls.filter(([p, init]) => p === "/api/routing" && init?.method === "PUT").map(([, init]) => JSON.parse(String(init!.body)));
+    expect(puts).toEqual([{ leakGuard: true }]); // exactly the one field — nothing else in routing.json is rewritten
+    expect(sw().getAttribute("aria-checked")).toBe("true");
+    expect(c.querySelector("#reconnect-banner")?.textContent).toContain("(leak guard)"); // a live session keeps its block — frozen at connect
+  });
+
+  it("the Leak-guard switch is hidden on Android (the block is the VPN itself)", async () => {
+    cleanup();
+    stubServer({
+      "/api/routing": ROUTING,
+      "/api/state": { state: "connected", status: "connected", peers: [], platform: { name: "Android", leakGuard: false, leakGuardReason: "the VPN itself is the block on this device" } },
+    });
+    const { view } = await renderAuthed();
+    expect(view.container.querySelector("#leak-guard-switch")).toBeNull();
   });
 
   // ---- spec #347: the exit-node target SAVES — a session's target is frozen until its next connect ------------------------

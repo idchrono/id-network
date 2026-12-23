@@ -63,6 +63,8 @@ export interface PlatformInfo {
   routeTraceReason?: string | null; // why not ("route trace is desktop-only" on Android); null where it works
   networkReset?: boolean; // spec #337: POST /api/diag/reset-network answers on this host (the desktops) — gates Diagnostics → Network settings; absent/false hides it
   networkResetReason?: string | null; // why not ("network settings reset is desktop-only" on Android, or missing elevation); null where it works
+  leakGuard?: boolean; // issue #490: the Leak-guard toggle renders on this host (true on desktops/OpenWrt); false = the block is the VPN itself (Android) and the toggle is hidden
+  leakGuardReason?: string | null; // why the toggle is absent ("the VPN itself is the block on this device"); null where it renders
 }
 
 // The /api/state frame (also the SSE "state"/"presence" payload shape).
@@ -239,6 +241,7 @@ export interface RoutingResponse {
   // #353: observeDns is GONE the same way — the capture flag retired (observation rides domain-row presence); a body
   // still bearing it is ignored, GET never carries it.
   transport?: string | null; // plan tcp-data-transport: "udp" | "tcp" — missing key reads as udp
+  leakGuard?: boolean; // issue #490: the leak-guard opt-in — GET always carries it (false until enabled); only true is written to routing.json
   // plan refuse-app-block-on-linux #285: why this host REFUSES an `app → block` row at save (the platform's block gate — on Linux
   // cgroup v2 the kernel split names no flow) — null/absent = accepted. Read-only display: GET carries it, PUT never
   // sends it; the rules editor disables the block action for app rows with it as the hint.

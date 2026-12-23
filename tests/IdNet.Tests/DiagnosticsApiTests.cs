@@ -372,6 +372,7 @@ public class DiagnosticsApiTests
         var platform = new ResetPlatform();
         using var fx = new Fixture(platform);
         var id = fx.AddProfile("reset-guarded", FreeLoopbackPort());
+        fx.App.Routing.SetLeakGuard(true); // issue #490: the guard is opt-in — this reset test pins the standing-block (armed) lifecycle
         Assert.Null(fx.App.RequestConnect(id)); // the press arms the block…
         await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // …the dead dial settles
         fx.App.RequestDisconnect(keepLeakGuard: true); // the reconnect banner's drop half: the desire clears, the block STANDS
@@ -434,6 +435,7 @@ public class DiagnosticsApiTests
         var platform = new ResetPlatform();
         using var fx = new Fixture(platform);
         var id = fx.AddProfile("reset-unverified", FreeLoopbackPort());
+        fx.App.Routing.SetLeakGuard(true); // issue #490: the guard is opt-in — this reset test pins the standing-block (armed) lifecycle
         Assert.Null(fx.App.RequestConnect(id)); // the press arms the block…
         await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // …the dead dial settles
         fx.App.RequestDisconnect(keepLeakGuard: true); // the desire clears (the reset gate requires it), the block STANDS

@@ -750,6 +750,74 @@ public class RoutingSettingsTests
         }
     }
 
+    // ---- leak guard (issue #490) -------------------------------------------------------------------------------------
+
+    [Fact]
+    public void LeakGuard_Defaults_Off_And_Persists_Only_An_Explicit_True()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.False(r.LeakGuard); // a fresh machine (no key) reads as off
+
+            Assert.Null(r.SetLeakGuard(true));        // the user opts in…
+            Assert.True(r.LeakGuard);                 // …memory flips at once…
+            Assert.Contains("\"LeakGuard\":true", File.ReadAllText(path)); // …and only the explicit true lands in the file
+
+            using (var reloaded = new RoutingSettings(path)) // round-trip: a fresh process reads true back
+            {
+                Assert.True(reloaded.LeakGuard);
+            }
+
+            Assert.Null(r.SetLeakGuard(false));       // back to off removes the key entirely…
+            Assert.False(r.LeakGuard);
+            Assert.DoesNotContain("LeakGuard", File.ReadAllText(path)); // …so a machine that never enables it keeps the old file shape
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public void LeakGuard_Absent_Key_Reads_Off_And_Garbage_Does_Not_Enable()
+    {
+        var path = TempPath();
+        try
+        {
+            // A pre-feature file (no LeakGuard key) is off — the absent key IS the migration for every existing install.
+            File.WriteAllText(path, """{"Rules":[],"Transport":"tcp"}""");
+            using var r = new RoutingSettings(path);
+            Assert.False(r.LeakGuard); // absent = off
+            Assert.Equal(DataTransport.Tcp, r.Transport); // …and the rest of the file still loads
+
+            // A hand-edited true survives; garbage reads as off, never a crash.
+            File.WriteAllText(path, """{"Rules":[],"LeakGuard":true}""");
+            using (var on = new RoutingSettings(path))
+            {
+                Assert.True(on.LeakGuard);
+            }
+
+            File.WriteAllText(path, """{"Rules":[{"Id":"l1","Kind":"ip","Match":"10.9.8.0/24","Action":"local"}],"LeakGuard":"yes"}""");
+            using (var garbage = new RoutingSettings(path))
+            {
+                Assert.False(garbage.LeakGuard);       // a hand-edited non-boolean reads as off — never a crash, never a reseed
+                Assert.Equal("10.9.8.0/24", Assert.Single(garbage.Rules).Match); // …and the rules table survives (the malformed key must not throw the whole deserialize)
+            }
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
     // ---- the Changed event (plan leak-guard-yields-this-device #172) ---------------------------------------------------
 
     [Fact]

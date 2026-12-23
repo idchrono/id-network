@@ -328,6 +328,15 @@ public interface IClientPlatform
     /// router's own LuCI origin). Default empty — no cross-origin allow is offered (the desktop SPAs are same-origin).
     /// The per-request Bearer check is unchanged; this only widens the browser CORS boundary for an explicit allowlist.</summary>
     IReadOnlyList<string> WebCorsOrigins => [];
+
+    // ---- leak-guard opt-in (issue #490) ----------------------------------------------------------------------------
+
+    /// <summary>True when this host's leak guard cannot be switched OFF — the OS block IS the tunnel mechanism itself
+    /// (Android's blocking <c>VpnService</c> + black-hole stub), so "off by default" has no meaning there, Connect always
+    /// arms regardless of <c>routing.json</c>'s <c>leakGuard</c> value, and the SPA hides the toggle. Desktops
+    /// (Linux/macOS/Windows) and OpenWrt keep the default false: the guard is opt-in and the toggle renders.
+    /// Mirrored to the UI as <c>/api/state.platform.leakGuard</c> (<c>leakGuardReason</c> explains the absent toggle).</summary>
+    bool LeakGuardAlwaysOn => false;
 }
 
 /// <summary>The platform used when a <see cref="DesktopApp"/> is built without one — tests and any host that only

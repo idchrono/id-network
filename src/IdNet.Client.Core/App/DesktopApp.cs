@@ -376,6 +376,8 @@ public sealed class DesktopApp
             platform = new
             {
                 name = e.Platform.Name,
+                leakGuard = !e.Platform.LeakGuardAlwaysOn, // issue #490: the SPA hides the Leak-guard toggle where the block is the VPN itself (Android always-on); desktops/OpenWrt answer true (toggle renders)
+                leakGuardReason = e.Platform.LeakGuardAlwaysOn ? "the VPN itself is the block on this device" : null, // …and says why the toggle is absent there; null (omitted) where it renders
                 exitNode = e.Platform.ExitNodeUnsupported is null,
                 exitNodeReason = e.Platform.ExitNodeUnsupported,
                 localExit = e.Platform.LocalExitUnsupported is null, // plan local-exit-node: can this OS do per-destination routing? The UI hides/explains the "local" option accordingly.
@@ -649,6 +651,7 @@ public sealed class DesktopApp
     private bool _guardLive; // previous-Connected memory: the refresh rides the edge INTO a session, not every settle
     private bool _guardBlockMayStand = true; // plan leak-guard-yields-this-device #172: the OS may hold an idnet block (true at process start — a predecessor's debris is possible; true after an Install, false only after a lift VERIFIED — spec #349). Converges repeated events (every routing save fires the changed event at least once) into ONE best-effort Remove, keeping the lift idempotent and silent on a clean seam.
     private bool _guardBlockStands; // spec #349: the DISPLAY truth /api/state mirrors — false at start, true on a verified Install, converging from the VERIFIED removal result (a lift that does not verify keeps it standing; the doctor probes reality)
+    private bool _guardEnabledAtConnect; // issue #490: the opt-in as it stood at the CONNECT PRESS — the block freezes at connect (#347 pattern), so a mid-session toggle-off never lifts the running session's guard and a mid-session toggle-on never arms it
 
     /// <summary>Does a connect starting NOW need the guard: this platform implements the seam, the process is NOT in the
     /// exit-node role and the effective unmatched-traffic target is the tunnel. #416: the exit role NEVER guards — it runs
@@ -656,12 +659,18 @@ public sealed class DesktopApp
     /// device" target never guards either (its internet is not the tunnel's job to carry). #347: a LIVE full-tunnel
     /// session answers with the target FROZEN at its connect — a saved Default moved mid-session does not lift the block
     /// (the session still runs the base it connected with; a frozen auto is the tunnel base and keeps qualifying). Idle
-    /// sessions: the saved Default decides.</summary>
+    /// sessions: the saved Default decides. #490: the opt-in gate sits right after the role check — a disabled guard
+    /// flows into the existing not-qualified → <see cref="LiftLeakGuardBlock"/> convergence (no new lift machinery).</summary>
     internal bool LeakGuardQualifies()
     {
         if (Guard is null || ExitNode)
         {
             return false; // #416: the exit-node role never guards — the press/start/re-evaluation lift any standing block instead
+        }
+
+        if (!GuardEnabledForSession())
+        {
+            return false; // issue #490: the opt-in is off (or was off at this session's connect) — "disabled" converges through the not-qualified lift below
         }
 
         if (Engine.State is not TunnelState.Idle)
@@ -672,9 +681,23 @@ public sealed class DesktopApp
         return Routing.Default != Gateway.Local;
     }
 
-    /// <summary>#416: the reason a guard decision yields, named in the three lift lines so the log says the REAL cause —
-    /// the process runs in the exit-node role (#416: the role never guards) or the effective target is "this device" (#172).</summary>
-    private string LeakGuardYieldReason() => ExitNode ? "the exit-node role" : "the 'this device' target";
+    /// <summary>Issue #490: whether the user's SETTING asks for the guard right now — the always-on platform capability
+    /// (Android: the block is the VPN itself) OR the routing.json opt-in. Read once at the connect press (frozen) and
+    /// again on every idle settle (a standing block with the setting off is debris).</summary>
+    private bool GuardEnabledBySetting() => Engine.Platform.LeakGuardAlwaysOn || Routing.LeakGuard;
+
+    /// <summary>Issue #490: the effective enablement for the CURRENT session — while idle the live setting decides, but a
+    /// session reads the value FROZEN at its connect press (#347 pattern), so a mid-session toggle never lifts (or arms)
+    /// the running session's block.</summary>
+    private bool GuardEnabledForSession() => Engine.State is TunnelState.Idle ? GuardEnabledBySetting() : _guardEnabledAtConnect;
+
+    /// <summary>The reason a guard decision yields, named in the three lift lines so the log says the REAL cause — the
+    /// process runs in the exit-node role (#416: the role never guards), the opt-in is off (issue #490: the disabled leak
+    /// guard), or the effective target is "this device" (#172).</summary>
+    private string LeakGuardYieldReason() =>
+        ExitNode ? "the exit-node role"
+        : !GuardEnabledForSession() ? "the disabled leak guard"
+        : "the 'this device' target";
 
     /// <summary>Plan leak-guard-yields-this-device #172: the ONE lift decision — the effective target is off the tunnel
     /// path, so any standing block must go. Best-effort and latched: nothing happens once a lift has VERIFIED since the
@@ -758,6 +781,7 @@ public sealed class DesktopApp
     /// an error and the connect proceeds — the desire stands, the doctor's leak-guard check reports the gap.</summary>
     private void ArmLeakGuard(Profile p)
     {
+        _guardEnabledAtConnect = GuardEnabledBySetting(); // issue #490: FREEZE the opt-in at the press, before qualification — the #347 "frozen at connect" pattern, so a mid-session toggle never changes the running session's block
         _guardProfile = null;
         _guardArmed = false;
         _guardArmError = null; // each press starts a clean arm verdict (#177)

@@ -77,6 +77,7 @@ function routingSettingsFrom(data: RoutingResponse): RoutingSettings {
     // #352: dnsMode/dnsProviders/systemDns are gone from the contract — DNS egress is fixed, there is nothing to mirror.
     // #353: observeDns is gone too — the capture flag retired; observation rides domain-row presence only.
     transport: data.transport === "tcp" ? "tcp" : "udp", // plan tcp-data-transport: an unknown value reads as udp, like routing.json itself
+    leakGuard: data.leakGuard === true, // issue #490: the opt-in — GET always carries it; only true is ever stored
     appBlockReason: typeof data.appBlockReason === "string" && data.appBlockReason ? data.appBlockReason : null, // plan refuse-app-block-on-linux #285: the block gate's reason, read-only — absent / empty reads as "accepted", like the server's null
     exitDefault: data.default || "", // plan one-routing-table #283: the table's Default — absent / null reads as auto
     rules: normalizeRules(rules), // a foreign-shaped file still renders with local rows leading, the law the editor keeps

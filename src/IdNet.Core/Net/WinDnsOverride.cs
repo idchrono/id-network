@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using IdNet.Core.Install;
+using IdNet.Core.Logging;
 using Microsoft.Win32;
 
 namespace IdNet.Core.Net;
@@ -24,7 +25,11 @@ namespace IdNet.Core.Net;
 /// <para/>
 /// Snapshot + restore is exact and crash-safe: every overridden adapter's previous STATIC list (null = DHCP-assigned —
 /// DHCP servers are never written as static) is persisted to a state file BEFORE anything is changed; teardown and
-/// <c>cleanup-routing</c> restore from it (static list re-set, or the adapter reset to DHCP source). A per-adapter
+/// <c>cleanup-routing</c> restore from it (static list re-set, or the adapter reset to DHCP source). A restore that
+/// fails because its adapter is ABSENT (#420 — USB/Thunderbolt NIC unplugged, dock removed, adapter disabled) no longer
+/// drops the record: it stays in the file flagged RestorePending, keyed by the interface GUID (stable across re-plugs,
+/// unlike the index), and every retry — connect, disconnect, service start, cleanup-routing, network change — lands it
+/// at the adapter's current index. A per-adapter
 /// write failure during install quiet-restores every adapter already written in that run and rethrows the first error —
 /// all-or-nothing. The pure parts (state shape, marker detection, upstream union, tool command lines) are testable
 /// off-Windows; the install/remove flows keep their Windows gate (it IS the contract) but run entirely on seams when
@@ -47,8 +52,11 @@ public static class WinDnsOverride
     /// LocalExitRouter's state file.</summary>
     internal sealed record State(List<AdapterSnapshot> Adapters, string? MarkerIp);
 
-    /// <summary>One adapter's entry in the state file: interface index + previous static server list (null = DHCP-assigned).</summary>
-    internal sealed record AdapterSnapshot(uint InterfaceIndex, IReadOnlyList<string>? PreviousStaticServers);
+    /// <summary>One adapter's entry in the state file: interface index + previous static server list (null = DHCP-assigned),
+    /// plus the #420 additions — the adapter's registry-name GUID (stable across re-plugs and reboots, unlike the index)
+    /// and the RestorePending flag marking a restore that failed because its adapter was absent (or the tool refused):
+    /// the record stays in the file until a retry lands it. Additive JSON — older files load with null/false.</summary>
+    internal sealed record AdapterSnapshot(uint InterfaceIndex, IReadOnlyList<string>? PreviousStaticServers, string? InterfaceGuid = null, bool RestorePending = false);
 
     /// <summary>One adapter's live DNS shape as the enumeration seam hands it over: ifindex + server strings in list order.</summary>
     internal readonly record struct AdapterDns(uint IfIndex, IReadOnlyList<string> DnsServers);
@@ -57,6 +65,18 @@ public static class WinDnsOverride
     /// conversion below runs) so fakes drive the primary registry-key path — and the null that forces the InterfaceIdx
     /// scan fallback — off-Windows. Same posture as the other override hooks on this class.</summary>
     internal static Func<uint, string?>? GuidResolverOverride;
+
+    /// <summary>Test hook: replaces the GUID→current-ifindex resolution (#420 — the identity a re-plugged adapter keeps
+    /// while its index does not; null in production, where the documented ConvertInterfaceGuidToLuid +
+    /// ConvertInterfaceLuidToIndex chain below runs) so restore tests drive the absent-adapter and re-plug-at-a-new-index
+    /// shapes off-Windows. Same posture as <see cref="GuidResolverOverride"/>.</summary>
+    internal static Func<string, uint?>? IndexResolverOverride;
+
+    /// <summary>The client host's log sink for the restore-pending lines (#420): the Windows platform wires it to AppLog
+    /// (Warn = an adapter absent at restore keeps its record pending, Info = a pending record landed) — the device check
+    /// reads those lines in the client log. Null (server, or a test that never sets it) = silent, the same posture as
+    /// every other hook on this class.</summary>
+    public static Action<LogLevel, string>? LogSink { get; set; }
 
     /// <summary>Test hook: replaces the GetAdaptersAddresses walk (null in production). The production contract: one entry
     /// per UP IPv4 adapter that carries a DNS server list, in iphlpapi link order — fakes arrive pre-shaped the same and
@@ -277,6 +297,32 @@ public static class WinDnsOverride
         return ConvertInterfaceLuidToGuid(ref luid, out var guid) == 0 ? guid.ToString("B") : null; // "B" = the {braced} form the registry subkeys are named in (matching is case-insensitive)
     }
 
+    /// <summary>GUID → the adapter's CURRENT interface index (#420: a re-plugged adapter keeps its GUID but comes back
+    /// at a NEW index, so the restore keys on the GUID and resolves the index fresh), or null when the GUID no longer
+    /// resolves — the adapter is absent and the caller must not run a tool against a stale index. Seam-dispatched:
+    /// production runs the documented conversion below; tests inject <see cref="IndexResolverOverride"/>.</summary>
+    internal static uint? ResolveInterfaceIndex(string interfaceGuid) => (IndexResolverOverride ?? RealResolveInterfaceIndex)(interfaceGuid);
+
+    private static uint? RealResolveInterfaceIndex(string interfaceGuid)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return null; // defensive: production callers gate on OS already, and tests inject the seam off-Windows
+        }
+
+        if (!Guid.TryParse(interfaceGuid, out var guid))
+        {
+            return null; // a record whose GUID no longer parses names no adapter — the same answer as an unconvertible one
+        }
+
+        if (ConvertInterfaceGuidToLuid(ref guid, out var luid) != 0)
+        {
+            return null; // NETIO_STATUS IS the Win32 error — an absent interface simply has no LUID path
+        }
+
+        return ConvertInterfaceLuidToIndex(ref luid, out var index) == 0 ? index : null;
+    }
+
     /// <summary>Every UP IPv4 adapter that carries DNS servers: (ifindex, IPv4 server strings) in iphlpapi link order —
     /// the enumeration the multi-adapter capture/override composes over. Seam-dispatched; the live path is a
     /// GetAdaptersAddresses walk (no elevation needed — the table is world-readable). Never throws: any failure reads
@@ -426,15 +472,18 @@ public static class WinDnsOverride
 
     /// <summary>Point EVERY UP adapter that carries a DNS server list at this host's local resolver — the single entry
     /// <paramref name="target"/>, plain loopback by default (the bind-fallback chain passes its 127.0.0.5x marker alias
-    /// when it holds one). Each adapter is snapshotted first (its previous STATIC list, null = DHCP-assigned) and the
-    /// whole set is persisted to the state file BEFORE anything changes, so crash recovery has the originals in memory.
-    /// Crash-recovery rules: an existing record for an adapter WINS over a live re-read (after a crash + reboot with our
-    /// override still in place the live value IS our marker); stale records for adapters no longer enumerated (DOWN,
-    /// unplugged, gone) are quietly restored first; a live list that <see cref="IsOurMarker"/>s with no usable record
-    /// degrades to DHCP restore (null snapshot). All-or-nothing: a per-adapter write failure quiet-restores every adapter
-    /// already written IN THIS RUN and rethrows the first error — the state file stays (a failed rollback must leave
-    /// cleanup-routing its recovery memory; a successful one makes its restore a no-op). Throws on failure — the engine
-    /// logs and continues without observation, exactly like its Linux/macOS twins.</summary>
+    /// when it holds one). Each adapter is snapshotted first (its previous STATIC list, null = DHCP-assigned, plus its
+    /// registry-name GUID — #420) and the whole set is persisted to the state file BEFORE anything changes, so crash
+    /// recovery has the originals in memory. Crash-recovery rules: an existing record for an adapter WINS over a live
+    /// re-read (after a crash + reboot with our override still in place the live value IS our marker); stale records for
+    /// adapters no longer enumerated (DOWN, unplugged, gone) are quietly restored first — a restore that fails keeps the
+    /// record PENDING in the fresh state (#420: dropping it would lose the only memory of the original list); a pending
+    /// record whose adapter is enumerated again becomes that adapter's snapshot (recorded lists win, as for every
+    /// record); a live list that <see cref="IsOurMarker"/>s with no usable record degrades to DHCP restore (null
+    /// snapshot). All-or-nothing: a per-adapter write failure quiet-restores every adapter already written IN THIS RUN
+    /// and rethrows the first error — the state file stays (a failed rollback must leave cleanup-routing its recovery
+    /// memory; a successful one makes its restore a no-op). Throws on failure — the engine logs and continues without
+    /// observation, exactly like its Linux/macOS twins.</summary>
     public static void Install(int localPort, string statePath, IPAddress? target = null)
     {
         if (!OperatingSystem.IsWindows())
@@ -447,80 +496,108 @@ public static class WinDnsOverride
             throw new Exception($"the Windows adapter-DNS override can only target loopback port {OverridePort} — an interface's DNS server list has no per-server port, so apps always ask <server>:53; got {localPort}");
         }
 
-        var adapters = EnumerateAdapterDns();
-        if (adapters.Count == 0)
+        lock (StateGate) // #420: one lock around every state-file read-modify-write (Install / Remove / RetryPendingRestores)
         {
-            throw new Exception("no UP network adapter carrying a DNS server list found — nothing to redirect system DNS through");
-        }
-
-        var marker = target ?? IPAddress.Loopback;
-
-        // Records a crashed run left for adapters NOT enumerated here any more (DOWN, unplugged, gone): restore those
-        // first, then start fresh below — otherwise their overrides would point at our dead port until reboot. The old
-        // state file is this restore's memory; a crash mid-restore leaves it in place for cleanup-routing.
-        var state = LoadState(statePath);
-        if (state is not null)
-        {
-            foreach (var stale in state.Adapters.Where(a => !adapters.Any(live => live.IfIndex == a.InterfaceIndex)))
+            var adapters = EnumerateAdapterDns();
+            if (adapters.Count == 0)
             {
-                SetDnsServersQuietly(stale.InterfaceIndex, stale.PreviousStaticServers);
-            }
-        }
-
-        // Trust a previous run's snapshots over the live values: after a crash (+ reboot) with our override still in
-        // place, re-snapshotting would record OUR marker as "the original list" and restore could never get back out.
-        var snapshots = new List<AdapterSnapshot>();
-        foreach (var adapter in adapters)
-        {
-            var recorded = state?.Adapters.FirstOrDefault(a => a.InterfaceIndex == adapter.IfIndex);
-            if (recorded is not null)
-            {
-                snapshots.Add(recorded); // same adapter we overrode before — its record IS the original list; the live read never runs
-            }
-            else
-            {
-                var live = ReadDnsServers(adapter.IfIndex); // static-only, null = DHCP-assigned; throws its actionable error BEFORE any write below
-                snapshots.Add(new AdapterSnapshot(adapter.IfIndex, IsOurMarker(live) ? null : live)); // a stale marker with no usable record: restore falls back to DHCP-assigned (documented degradation, beats pointing DNS at our dead port forever)
-            }
-        }
-
-        // Only a non-plain-loopback marker names an alias teardown must delete (task 04's netsh call reads this field);
-        // plain 127.0.0.1 needs no alias bookkeeping, and a non-loopback target never is one.
-        var markerIp = IPAddress.IsLoopback(marker) && !marker.Equals(IPAddress.Loopback) ? marker.ToString() : null;
-        SaveState(statePath, new State(snapshots, markerIp)); // BEFORE touching anything — crash recovery's only memory of the original lists; refusing without it is safer than changing system DNS blind
-
-        var written = new List<AdapterSnapshot>();
-        Exception? firstError = null;
-        foreach (var snapshot in snapshots)
-        {
-            try
-            {
-                SetDnsServers(snapshot.InterfaceIndex, [marker.ToString()]); // throws on failure (the tool's own error text included) — state already persisted
-                written.Add(snapshot);
-            }
-            catch (Exception ex)
-            {
-                firstError = ex;
-                break; // all-or-nothing: the first failure stops the loop; the rollback below unwinds THIS run's writes
-            }
-        }
-
-        if (firstError is not null)
-        {
-            foreach (var snapshot in written)
-            {
-                SetDnsServersQuietly(snapshot.InterfaceIndex, snapshot.PreviousStaticServers); // quiet rollback; the state file deliberately stays — a failed rollback must leave cleanup-routing its recovery memory
+                throw new Exception("no UP network adapter carrying a DNS server list found — nothing to redirect system DNS through");
             }
 
-            throw firstError; // the first error propagates verbatim (its message IS the actionable diagnosis)
+            var marker = target ?? IPAddress.Loopback;
+
+            // Records a crashed run left for adapters NOT enumerated here any more (DOWN, unplugged, gone): restore those
+            // first, then start fresh below — otherwise their overrides would point at our dead port until reboot. A
+            // restore that fails (the adapter is still absent, or the tool refuses) does NOT get dropped (#420): the
+            // record is this host's only memory of the adapter's original list, so it stays in the fresh state flagged
+            // RestorePending until a retry lands it. The old state file is this restore's memory; a crash mid-restore
+            // leaves it in place for cleanup-routing.
+            var state = LoadState(statePath);
+            var pending = new List<AdapterSnapshot>();
+            if (state is not null)
+            {
+                foreach (var stale in state.Adapters.Where(a => !adapters.Any(live => RecordCoversIndex(a, live.IfIndex))))
+                {
+                    if (!TryRestore(stale))
+                    {
+                        pending.Add(stale with { RestorePending = true });
+                    }
+                }
+            }
+
+            // Trust a previous run's snapshots over the live values: after a crash (+ reboot) with our override still in
+            // place, re-snapshotting would record OUR marker as "the original list" and restore could never get back out.
+            var snapshots = new List<AdapterSnapshot>();
+            foreach (var adapter in adapters)
+            {
+                var recorded = state?.Adapters.FirstOrDefault(a => RecordCoversIndex(a, adapter.IfIndex));
+                if (recorded is not null)
+                {
+                    // Same adapter we overrode before — its record IS the original list; the live read never runs. A
+                    // pending record whose adapter came back counts too (#420): its recorded list wins over the live
+                    // value, which is our marker. The index + GUID refresh for the re-plug, the pending flag clears —
+                    // this adapter is live again.
+                    snapshots.Add(recorded with
+                    {
+                        InterfaceIndex = adapter.IfIndex,
+                        InterfaceGuid = ResolveInterfaceGuid(adapter.IfIndex) ?? recorded.InterfaceGuid,
+                        RestorePending = false,
+                    });
+                }
+                else
+                {
+                    var live = ReadDnsServers(adapter.IfIndex); // static-only, null = DHCP-assigned; throws its actionable error BEFORE any write below
+                    snapshots.Add(new AdapterSnapshot(adapter.IfIndex, IsOurMarker(live) ? null : live, ResolveInterfaceGuid(adapter.IfIndex))); // a stale marker with no usable record: restore falls back to DHCP-assigned (documented degradation, beats pointing DNS at our dead port forever)
+                }
+            }
+
+            // Only a non-plain-loopback marker names an alias teardown must delete (task 04's netsh call reads this field);
+            // plain 127.0.0.1 needs no alias bookkeeping, and a non-loopback target never is one.
+            var markerIp = IPAddress.IsLoopback(marker) && !marker.Equals(IPAddress.Loopback) ? marker.ToString() : null;
+            SaveState(statePath, new State([.. snapshots, .. pending], markerIp)); // BEFORE touching anything — crash recovery's only memory of the original lists; refusing without it is safer than changing system DNS blind
+
+            var written = new List<AdapterSnapshot>();
+            Exception? firstError = null;
+            foreach (var snapshot in snapshots)
+            {
+                try
+                {
+                    SetDnsServers(snapshot.InterfaceIndex, [marker.ToString()]); // throws on failure (the tool's own error text included) — state already persisted
+                    written.Add(snapshot);
+                }
+                catch (Exception ex)
+                {
+                    firstError = ex;
+                    break; // all-or-nothing: the first failure stops the loop; the rollback below unwinds THIS run's writes
+                }
+            }
+
+            if (firstError is not null)
+            {
+                foreach (var snapshot in written)
+                {
+                    SetDnsServersQuietly(snapshot.InterfaceIndex, snapshot.PreviousStaticServers); // quiet rollback; the state file deliberately stays — a failed rollback must leave cleanup-routing its recovery memory
+                }
+
+                throw firstError; // the first error propagates verbatim (its message IS the actionable diagnosis)
+            }
         }
     }
+
+    /// <summary>#420: one lock serializing every state-file read-modify-write (Install, Remove,
+    /// RetryPendingRestores) — a network-change retry can land between a Disconnect and the next Connect, and two
+    /// writers racing the same file would lose one of them's records.</summary>
+    private static readonly object StateGate = new();
 
     /// <summary>Restore EVERY adapter from the state file's snapshot list and clear it: a static list is re-set, a null
     /// snapshot resets the adapter to DHCP source so its DHCP-assigned servers return; a recorded loopback marker alias
     /// (<see cref="State.MarkerIp"/> — the bind-fallback chain's pick, <see cref="WinResolverBind"/>) is deleted
     /// best-effort through the same exec seam. Best effort by contract — never throws; a missing/corrupt file means
-    /// nothing was installed.</summary>
+    /// nothing was installed. #420: a restore that FAILS (the adapter is absent — USB/Thunderbolt NIC unplugged, dock
+    /// removed, adapter disabled — or the tool refuses) no longer takes the record with it: the failed records stay in
+    /// the file flagged RestorePending with MarkerIp cleared (the alias delete above already ran) and a later retry —
+    /// connect, disconnect, service start, cleanup-routing, network change — lands them by GUID; the file is deleted
+    /// only when nothing failed.</summary>
     public static void Remove(string statePath)
     {
         if (!OperatingSystem.IsWindows())
@@ -528,32 +605,152 @@ public static class WinDnsOverride
             return; // best-effort by contract: teardown runs on every platform's code path shape, only Windows ever installs here
         }
 
+        lock (StateGate) // #420: serialized with Install / RetryPendingRestores over the same file
+        {
+            try
+            {
+                var state = LoadState(statePath);
+                if (state is null)
+                {
+                    DeleteStateFile(statePath); // absent or corrupt: nothing to restore — the file goes either way, as before
+                    return;
+                }
+
+                var failed = new List<AdapterSnapshot>();
+                foreach (var adapter in state.Adapters)
+                {
+                    if (!TryRestore(adapter))
+                    {
+                        failed.Add(adapter with { RestorePending = true }); // #420: the record IS the only memory of the original list — keep it, flagged, for the retry
+                    }
+                }
+
+                // A recorded MarkerIp names the loopback alias the resolver held (WinResolverBind's chain step 3): delete it
+                // best-effort AFTER the adapter restore, so nothing points at it while it goes. A killed process may leave
+                // the alias assigned (the active store survives until reboot); the next run's add is idempotent — it reuses
+                // the leftover and records it again. Without a MarkerIp (plain 127.0.0.1 bind) netsh is
+                // never touched.
+                if (state.MarkerIp is { } marker && IPAddress.TryParse(marker, out var markerIp))
+                {
+                    WinResolverBind.RemoveMarker(markerIp);
+                }
+
+                if (failed.Count > 0)
+                {
+                    // The failed restores stay (#420) — Windows keeps the adapter's static DNS pointing at our marker
+                    // WITHOUT the record, and dropping it would leave no way to repair it. MarkerIp clears with them:
+                    // the alias delete above already ran, and a pending record must not name a resolver that is gone.
+                    SaveState(statePath, new State(failed, MarkerIp: null));
+                }
+                else
+                {
+                    DeleteStateFile(statePath); // every restore landed — the override is gone; never leave a record pointing at nothing (or at our dead port)
+                }
+            }
+            catch { /* best effort by contract */ }
+        }
+    }
+
+    /// <summary>#420: retry every RestorePending record — an adapter that was absent at Disconnect may be back now
+    /// (re-plugged, re-enabled): its GUID resolves to its CURRENT index and the recorded list lands. Only pending
+    /// records are touched — live (non-pending) records of a running session stay untouched. The file is rewritten
+    /// without the restored records and deleted once nothing stands in it. Never throws; a missing/corrupt file means
+    /// nothing to retry. Triggered at connect (via Install), disconnect (via Remove), every service start and
+    /// cleanup-routing (via Remove) and every network change (WinPlatform.WatchNetworkChanges queues it).</summary>
+    public static void RetryPendingRestores(string statePath)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return; // the same OS gate as Install/Remove: the whole flow is Windows-only by contract
+        }
+
+        lock (StateGate) // #420: serialized with Install / Remove over the same file
+        {
+            try
+            {
+                var state = LoadState(statePath);
+                if (state is null)
+                {
+                    return; // absent or corrupt: nothing to retry (Remove's corrupt-file delete owns that case)
+                }
+
+                var stillPending = new List<AdapterSnapshot>();
+                var restoredAny = false;
+                foreach (var record in state.Adapters)
+                {
+                    if (record.RestorePending && TryRestore(record))
+                    {
+                        restoredAny = true; // landed — the record leaves the file
+                        continue;
+                    }
+
+                    stillPending.Add(record); // live records of a running session AND still-absent pending records both stand
+                }
+
+                if (!restoredAny)
+                {
+                    return; // nothing landed — the file stands as it is (a network-change burst must not rewrite it pointlessly)
+                }
+
+                if (stillPending.Count == 0)
+                {
+                    DeleteStateFile(statePath); // nothing pending and nothing live left — the file goes
+                }
+                else
+                {
+                    SaveState(statePath, state with { Adapters = stillPending }); // the live records stay byte-identical; only the landed pending ones leave
+                }
+            }
+            catch { /* best effort by contract */ }
+        }
+    }
+
+    /// <summary>#420: one restore attempt — the single primitive Install, Remove and RetryPendingRestores share. A
+    /// GUID record resolves to the adapter's CURRENT interface index first (a re-plugged adapter comes back at a NEW
+    /// index): unresolvable means the adapter is absent and NO tool call runs against a stale index. A legacy record
+    /// (no GUID) restores by its stored index as before. Returns whether the adapter's original list is back; a failure
+    /// leaves the caller the record to keep pending. Logs the pending/restored lines through <see cref="LogSink"/>.</summary>
+    private static bool TryRestore(AdapterSnapshot snapshot)
+    {
+        var label = snapshot.InterfaceGuid is { } guid ? guid : $"index {snapshot.InterfaceIndex}";
+        var index = snapshot.InterfaceIndex;
+        if (snapshot.InterfaceGuid is { } interfaceGuid)
+        {
+            if (ResolveInterfaceIndex(interfaceGuid) is not { } current)
+            {
+                Log(LogLevel.Warn, $"dns: adapter {interfaceGuid} absent — DNS restore pending");
+                return false;
+            }
+
+            index = current; // the GUID is the identity; the index is not — a re-plug changes it
+        }
+
         try
         {
-            var state = LoadState(statePath);
-            if (state is null)
-            {
-                return;
-            }
-
-            foreach (var adapter in state.Adapters)
-            {
-                SetDnsServersQuietly(adapter.InterfaceIndex, adapter.PreviousStaticServers); // null → -ResetServerAddresses: hands DNS back to DHCP instead of leaving the stale marker
-            }
-
-            // A recorded MarkerIp names the loopback alias the resolver held (WinResolverBind's chain step 3): delete it
-            // best-effort AFTER the adapter restore, so nothing points at it while it goes. A killed process may leave
-            // the alias assigned (the active store survives until reboot); the next run's add is idempotent — it reuses
-            // the leftover and records it again. Without a MarkerIp (plain 127.0.0.1 bind) netsh is
-            // never touched.
-            if (state.MarkerIp is { } marker && IPAddress.TryParse(marker, out var markerIp))
-            {
-                WinResolverBind.RemoveMarker(markerIp);
-            }
+            SetDnsServers(index, snapshot.PreviousStaticServers); // null → -ResetServerAddresses: hands DNS back to DHCP instead of leaving the stale marker
         }
-        catch { /* best effort by contract */ }
-        finally { DeleteStateFile(statePath); } // the override is gone either way — never leave a record that points at nothing (or at our dead port)
+        catch
+        {
+            Log(LogLevel.Warn, $"dns: adapter {label} absent — DNS restore pending"); // the pinned pending line covers a tool failure too: the record stays either way
+            return false;
+        }
+
+        if (snapshot.RestorePending)
+        {
+            Log(LogLevel.Info, $"dns: adapter {label} restored"); // a record that had been kept pending and just landed — the device check reads this line
+        }
+
+        return true;
     }
+
+    /// <summary>Whether one state record names this live adapter: the stored index matches (the legacy shape, and the
+    /// same-adapter case), or the record's GUID resolves to it (#420 — a re-plugged adapter enumerates under a NEW
+    /// index, and the GUID is what says it is the same adapter).</summary>
+    private static bool RecordCoversIndex(AdapterSnapshot record, uint liveIndex) =>
+        record.InterfaceIndex == liveIndex
+        || (record.InterfaceGuid is { } guid && ResolveInterfaceIndex(guid) == liveIndex);
+
+    private static void Log(LogLevel level, string message) => LogSink?.Invoke(level, message);
 
     private static void SaveState(string path, State s)
     {
@@ -649,6 +846,8 @@ public static class WinDnsOverride
 
     [DllImport("iphlpapi.dll")] private static extern uint ConvertInterfaceIndexToLuid(uint interfaceIndex, out ulong interfaceLuid); // NET_LUID is a UINT64 union
     [DllImport("iphlpapi.dll")] private static extern uint ConvertInterfaceLuidToGuid(ref ulong interfaceLuid, out Guid interfaceGuid);
+    [DllImport("iphlpapi.dll")] private static extern uint ConvertInterfaceGuidToLuid(ref Guid interfaceGuid, out ulong interfaceLuid); // #420: the inverse leg — a pending record's GUID resolves to the adapter's CURRENT index
+    [DllImport("iphlpapi.dll")] private static extern uint ConvertInterfaceLuidToIndex(ref ulong interfaceLuid, out uint interfaceIndex); // #420: …and the index the write tool takes
     [DllImport("iphlpapi.dll", SetLastError = true)] private static extern uint GetAdaptersAddresses(uint family, uint flags, IntPtr reserved, IntPtr adapterAddresses, ref uint sizePointer); // two-call pattern; caller frees the buffer it allocated
 
     // ---- marshalled mirrors (x64/arm64 layouts per iptypes.h; WinNetConfig's explicit-offset discipline) ------------

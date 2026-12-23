@@ -32,6 +32,7 @@ public sealed class RoutingSettings : IDisposable
     private string? _default; // null = auto (the key is written only when set); "local" / "block" / a node id
     private string? _transport; // null = never set (pre-feature file) or set back to udp — treated as udp; only an explicit "tcp" lands in the file (plan tcp-data-transport)
     private string? _direct;    // null = never set (pre-feature file) or set back to lan — treated as on; only an explicit "off" lands in the file (plan lan-direct #178)
+    private bool _leakGuard;    // issue #490: the opt-in leak guard — false = off (the default, the key absent from the file); only an explicit true lands in the file
     private FileSystemWatcher? _watcher;
 
     /// <summary>The seed LAN — the one row a missing file seeds ("keep the LAN off the tunnel out of the box"; profiles
@@ -69,7 +70,7 @@ public sealed class RoutingSettings : IDisposable
             try { Directory.CreateDirectory(dir); } catch { /* unwritable home — memory still works */ }
         }
 
-        (_rules, _default, _transport, _direct) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
+        (_rules, _default, _transport, _direct, _leakGuard) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
         ApplyPolicyLocked();
         StartWatcher();
     }
@@ -195,6 +196,27 @@ public sealed class RoutingSettings : IDisposable
         return null;
     }
 
+    /// <summary>The leak-guard opt-in (issue #490): whether a connect arms the OS-level internet block that keeps a dead
+    /// tunnel from leaking to the physical connection. One machine-wide choice, applied at CONNECT time only — the block
+    /// freezes at connect, so a mid-session toggle never lifts the running session's guard. A missing key (pre-feature
+    /// files) reads as off. Android ignores this value entirely (its block IS the VPN — <see cref="IClientPlatform.LeakGuardAlwaysOn"/>).</summary>
+    public bool LeakGuard { get { lock (_gate) { return _leakGuard; } } }
+
+    /// <summary>Sets the leak-guard opt-in and persists it. Only an explicit true lands in the file — false removes the
+    /// key, so a machine that never enables the guard (and every existing install on upgrade) keeps the exact old file
+    /// shape, the absent key itself being the migration. No policy re-apply: the value shapes the next connect only.
+    /// Returns null (a bool needs no validation).</summary>
+    public string? SetLeakGuard(bool value)
+    {
+        lock (_gate)
+        {
+            _leakGuard = value;
+            PersistLocked();
+        }
+
+        return null;
+    }
+
     public void Dispose()
     {
         lock (_gate)
@@ -255,7 +277,12 @@ public sealed class RoutingSettings : IDisposable
         // Data-plane transport (plan tcp-data-transport): omitted unless tcp — a machine that never switches keeps the exact old file shape.
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Transport = null,
         // LAN direct path (plan lan-direct #178): omitted unless off — a machine that never disables it keeps the exact old file shape.
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Direct = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Direct = null,
+        // Leak-guard opt-in (issue #490): omitted unless true — off is the absent key (the migration for every existing
+        // install). Read as the raw element so a hand-edited non-boolean value deserializes and reads as off LENIENTLY
+        // (the store's contract: garbage reads as off, never a crash and never a reseed) instead of throwing the whole
+        // FileShape deserialize; the save path writes a real `true` element (or omits the key) below.
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? LeakGuard = null);
 
     /// <summary>Re-reads the file after an external edit (the watcher's debounced callback). A failed read — a partial
     /// write in flight, permissions — keeps the last good state.</summary>
@@ -273,6 +300,7 @@ public sealed class RoutingSettings : IDisposable
             _default = fresh.Value.Default;         // a hand edit that drops the key falls back to auto
             _transport = fresh.Value.Transport;     // likewise: a dropped key resets to udp at the next connect
             _direct = fresh.Value.Direct;           // plan lan-direct #178: a dropped key turns direct back on at the next connect
+            _leakGuard = fresh.Value.LeakGuard;     // issue #490: a dropped key turns the guard off at the next connect
             ApplyPolicyLocked();
 
             // Plan leak-guard-yields-this-device #172: an external edit that actually replaced the last-good state is a
@@ -293,11 +321,11 @@ public sealed class RoutingSettings : IDisposable
     /// LENIENTLY (see <see cref="ReadRules"/>): a bad hand-edited row drops with one Warn naming it; a table with a
     /// <c>local</c> row after a flow row loads and warns — <c>Matches</c> answers the rows as stored while
     /// <see cref="RoutePolicy.Plan"/> honors only the leading local run.</summary>
-    private static (List<RuleRecord> Rules, string? Default, string? Transport, string? Direct)? TryLoadAll(string path)
+    private static (List<RuleRecord> Rules, string? Default, string? Transport, string? Direct, bool LeakGuard)? TryLoadAll(string path)
     {
         if (!File.Exists(path))
         {
-            return ([SeedRow()], null, null, null);
+            return ([SeedRow()], null, null, null, false);
         }
 
         try
@@ -330,14 +358,16 @@ public sealed class RoutingSettings : IDisposable
                 // Normalized like the transport key: only an explicit tcp survives; udp or an unknown value reads as null (= udp).
                 ParseTransport(shape?.Transport) == DataTransport.Tcp ? "tcp" : null,
                 // LAN direct (plan lan-direct #178): only an explicit "off" survives; lan or garbage reads as null (= on).
-                string.Equals(shape?.Direct?.Trim(), "off", StringComparison.OrdinalIgnoreCase) ? "off" : null);
+                string.Equals(shape?.Direct?.Trim(), "off", StringComparison.OrdinalIgnoreCase) ? "off" : null,
+                // Leak-guard opt-in (issue #490): only an explicit true survives — absent, false or garbage reads as off.
+                shape?.LeakGuard is { ValueKind: JsonValueKind.True });
         }
         catch (Exception) { return null; } // corrupt/partial/unreadable — the caller keeps what it has
     }
 
     /// <summary>Load with defaults on any failure — first start (the seed row included).</summary>
-    private static (List<RuleRecord>, string?, string?, string?) LoadAll(string path) =>
-        TryLoadAll(path) ?? ([SeedRow()], null, null, null);
+    private static (List<RuleRecord>, string?, string?, string?, bool) LoadAll(string path) =>
+        TryLoadAll(path) ?? ([SeedRow()], null, null, null, false);
 
     /// <summary>The one row a missing file — and a pre-#283 file with no <c>Rules</c> key (#345) — seeds:
     /// "keep the LAN off the tunnel out of the box" (plan one-routing-table #283).</summary>
@@ -483,7 +513,7 @@ public sealed class RoutingSettings : IDisposable
             // #352/#353: the retired DNS egress keys and the observe flag are never written — a stored DnsMode/
             // DnsProviders/ObserveDns drops out of the file at the next save (the one-shot shape self-heal); the
             // nulls serialize as NO key (WhenWritingNull).
-            WriteFile(_path, new FileShape([.. _rules], _default, null, null, _transport, _direct));
+            WriteFile(_path, new FileShape([.. _rules], _default, null, null, _transport, _direct, _leakGuard ? JsonSerializer.SerializeToElement(true) : (JsonElement?)null));
         }
         catch (Exception e)
         {
