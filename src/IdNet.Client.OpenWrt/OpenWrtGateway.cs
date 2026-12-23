@@ -603,11 +603,17 @@ public static class OpenWrtGateway
     /// default-route capture Warns (naming the command) and returns the truth WITHOUT the WAN exclusion — the
     /// MASQUERADE keeps today's directly-connected list and the session's bypass falls back to the configured rows;
     /// a session never runs with a half-captured WAN set.</summary>
-    public static LanTruthCapture CaptureLanTruth(TunnelRouting routing)
+    public static LanTruthCapture CaptureLanTruth(TunnelRouting routing) =>
+        CaptureLanTruth(routing, args => TryRun("ip", string.Join(' ', args)));
+
+    /// <summary>The same capture with the two default-route listings injected (the test seam — the host-bound <c>ip</c>
+    /// run is the only thing it stands in for; the runner receives each invocation's arguments and answers as
+    /// <see cref="TryRun"/> would, null when the command could not run).</summary>
+    internal static LanTruthCapture CaptureLanTruth(TunnelRouting routing, Func<string[], ProcessResult?> captureDefaultRoute)
     {
         var interfaces = CaptureLanInterfaces();
-        var v4 = TryRun("ip", "-4 route show default");
-        var v6 = TryRun("ip", "-6 route show default");
+        var v4 = captureDefaultRoute(["-4", "route", "show", "default"]);
+        var v6 = captureDefaultRoute(["-6", "route", "show", "default"]);
         if (v4 is { ExitCode: 0 } ok4 && v6 is { ExitCode: 0 } ok6)
         {
             return new LanTruthCapture(LanTruth(interfaces, WanDevices(ok4.StandardOutput, ok6.StandardOutput), routing.LocalSubnets), true);

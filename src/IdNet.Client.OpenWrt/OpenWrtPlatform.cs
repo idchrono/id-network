@@ -78,8 +78,8 @@ public sealed class OpenWrtPlatform : IClientPlatform, ILeakGuard
             NetConfig.SetupFullTunnel(r.Interface, r.ServerIp, _localSubnets, r.OverlayIp);
         }
 
-        OpenWrtGateway.Install(r.Interface, truth.Cidrs); // SNAT forwarded LAN traffic to the router's overlay IP
         AppLog.Info($"openwrt gateway: LAN bypass {string.Join(", ", _localSubnets ?? [])}");
+        OpenWrtGateway.Install(r.Interface, truth.Cidrs); // SNAT forwarded LAN traffic to the router's overlay IP
     }
 
     /// <summary>Best effort, never throws: the MASQUERADE half then the reused policy-routing teardown — the bypass

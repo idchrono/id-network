@@ -1,6 +1,8 @@
 using System.Net.NetworkInformation;
 using IdNet.Client;
 using IdNet.Client.OpenWrt;
+using IdNet.Client.Platform;
+using IdNet.Core.Install;
 using IdNet.Core.Net;
 using Xunit;
 
@@ -545,5 +547,66 @@ public class OpenWrtGatewayTests
         var bypass = OpenWrtGateway.BypassCidrs(OpenWrtGateway.LanTruth(interfaces, wan, ["192.168.1.0/24"]));
 
         Assert.Equal(["192.168.2.0/24", "192.168.1.0/24"], bypass);
+    }
+
+    // ---- the failed-WAN-capture fallback through the injected-runner seam (the host-bound `ip` run is the only
+    // thing it stands in for; the happy-path exclusion stays pinned by the pure tests above) -------------------------
+
+    [Fact]
+    public void Capture_Lan_Truth_With_Both_Route_Listings_Failing_Carries_No_Wan_Exclusion()
+    {
+        // Both `ip … route show default` captures fail: the truth keeps today's behaviour — the WAN set stays EMPTY
+        // (nothing is excluded) and the configured rows still merge.
+        var routing = new TunnelRouting("idnet0", null, null, ["192.168.1.0/24", "192.168.77.0/24"]);
+        var failed = OpenWrtGateway.CaptureLanTruth(routing, _ => new ProcessResult(1, "", "boom"));
+
+        Assert.False(failed.WanCaptureOk);
+        Assert.Contains("192.168.77.0/24", failed.Cidrs); // the configured rows still merge
+
+        // "No WAN exclusion" == a successful capture whose listings name no device: the same truth, minus the flag.
+        var emptyWan = OpenWrtGateway.CaptureLanTruth(routing, _ => new ProcessResult(0, "", ""));
+        Assert.True(emptyWan.WanCaptureOk);
+        Assert.Equal(emptyWan.Cidrs, failed.Cidrs);
+
+        // One Warn per failed capture, naming the command and the captured stderr.
+        Assert.Contains(AppLog.Entries(), e => e.Level == IdNet.Core.Logging.LogLevel.Warn
+            && e.Message.StartsWith("openwrt gateway: `ip -4 route show default` failed (boom)", StringComparison.Ordinal)
+            && e.Message.Contains("the LAN truth carries no WAN exclusion this session", StringComparison.Ordinal));
+        Assert.Contains(AppLog.Entries(), e => e.Level == IdNet.Core.Logging.LogLevel.Warn
+            && e.Message.StartsWith("openwrt gateway: `ip -6 route show default` failed (boom)", StringComparison.Ordinal)
+            && e.Message.Contains("the LAN truth carries no WAN exclusion this session", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Capture_Lan_Truth_With_One_Route_Listing_Failing_Is_All_Or_Nothing()
+    {
+        // A half-captured WAN set never stands: the successful v4 listing's `dev wan` token excludes NOTHING —
+        // the failed v6 capture drops the whole exclusion, exactly as when both fail.
+        var routing = new TunnelRouting("idnet0", null, null, ["192.168.1.0/24"]);
+        var halfFailed = OpenWrtGateway.CaptureLanTruth(routing, args =>
+            args[0] == "-4"
+                ? new ProcessResult(0, "default via 203.0.113.1 dev wan proto static src 203.0.113.10\n", "")
+                : new ProcessResult(1, "", "v6 down"));
+        var bothFailed = OpenWrtGateway.CaptureLanTruth(routing, _ => new ProcessResult(1, "", "gone"));
+
+        Assert.False(halfFailed.WanCaptureOk);
+        Assert.Equal(bothFailed.Cidrs, halfFailed.Cidrs); // the v4 listing's device never leaks in
+        Assert.Contains(AppLog.Entries(), e => e.Level == IdNet.Core.Logging.LogLevel.Warn
+            && e.Message.StartsWith("openwrt gateway: `ip -6 route show default` failed (v6 down)", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Capture_Lan_Truth_With_Both_Route_Listings_Succeeding_Excludes_The_Named_Wan_Devices()
+    {
+        // Both listings succeed and name EVERY host interface as a WAN device: the exclusion stands, so the
+        // interface table contributes nothing and only the configured rows remain — the seam's success path
+        // wires both listings through WanDevices into LanTruth.
+        var routing = new TunnelRouting("idnet0", null, null, ["192.168.1.0/24", "192.168.77.0/24"]);
+        var listing = string.Join('\n', NetworkInterface.GetAllNetworkInterfaces()
+            .Select(ni => $"default via 203.0.113.1 dev {ni.Name} proto static")) + "\n";
+        var capture = OpenWrtGateway.CaptureLanTruth(routing, _ => new ProcessResult(0, listing, ""));
+
+        Assert.True(capture.WanCaptureOk);
+        Assert.Equal(["192.168.1.0/24", "192.168.77.0/24"], capture.Cidrs);
     }
 }
