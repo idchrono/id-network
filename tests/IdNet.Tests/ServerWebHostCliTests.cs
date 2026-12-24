@@ -48,6 +48,34 @@ public sealed class ServerWebHostCliTests
     }
 
     [Fact]
+    public async Task Fresh_Server_Reports_Process_Uptime_Not_Host_Uptime()
+    {
+        var data = Directory.CreateTempSubdirectory("idnet-web-bind-").FullName;
+        try
+        {
+            await using var run = await ServerRun.Start(["--data", data, "--tcp", "0", "--udp", "0", "--web-port", "0"],
+                ("IDNET_WEB_TOKEN", Token));
+
+            Assert.True(await run.WaitOut(l => l.Contains("web ui    : http://127.0.0.1:"), 45_000), run.Dump());
+            var port = BannerPort(run.OutSnapshot().First(l => l.Contains("web ui    : http://127.0.0.1:")));
+
+            // #437: queried right after the banner, the child process is seconds old — uptimeSeconds must count from the
+            // server's start, so it stays far under 60; the pre-fix Environment.TickCount64 reported the HOST's uptime
+            // (days on any long-running host) and failed this bound.
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+            var resp = await http.GetAsync($"http://127.0.0.1:{port}/api/auth/status");
+            Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+            var uptime = doc.RootElement.GetProperty("uptimeSeconds").GetInt64();
+            Assert.True(uptime < 60, $"uptimeSeconds {uptime} — the host's uptime leaked into the field; it must count from the server's start");
+        }
+        finally
+        {
+            try { Directory.Delete(data, true); } catch { /* temp cleanup */ }
+        }
+    }
+
+    [Fact]
     public async Task A_Bare_Web_Port_Flag_Defaults_To_8787()
     {
         var data = Directory.CreateTempSubdirectory("idnet-web-bind-").FullName;
