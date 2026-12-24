@@ -4,8 +4,14 @@ title: 'Client DNS egress (fixed: forwarding through this device''s resolver)'
 description: 'DNS egress is FIXED (#352): every non-exit session runs `dns-forwarding` whose chain is the `system` alias alone — foreign names are forwarded through this machine''s own detected DNS servers, detected and configured at connect on the #167 alias mechanism, and the platform''s system-DNS redirection is armed for the session. The user-facing mode choice, the DNS page and the routing.json `DnsMode`/`DnsProviders` keys are retired (stored values are ignored, the next save drops them); `system` survives only as an engine-internal state — the exit-node role''s force and the degrade target. The zone-only resolver is always up; DNS observation counts only a resolved name behind a PROVEN redirect.'
 tags: [client, dns, doh, linux, macos, windows, android, openwrt]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T17:26:09+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T14:26:36Z }
 sources:
+  - id: spec-435
+    resource: https://github.com/idchrono/id-network/issues/435
+    title: 'DNS: DoH responses are buffered without a size cap — limit the body to one DNS message (65 535 bytes)'
+  - id: doh-tests
+    resource: tests/IdNet.Tests/DohClientTests.cs
+    title: DohClientTests — the RFC 8484 request shape + wire round-trip, retry/timeout policy, error-only stats, the oversized-response cap (#435) and the UpdateUrl hot-swap, against a scripted in-memory handler
   - id: spec-434
     resource: https://github.com/idchrono/id-network/issues/434
     title: 'DNS resolver socket: the Windows `SIO_UDP_CONNRESET` tuning passed a code that is not that control code (`0x98000018` is `_WSAIOW(IOC_VENDOR, 24)`), so Windows refused it and the empty catch hid it — `0x9800000C` with a 4-byte `FALSE`, applied right after bind to the unconnected listening socket, one diag line when the tuning is refused'
@@ -98,7 +104,7 @@ sources:
     title: The shared resolver pipeline (plan dns-doh-failover-cache) — TTL cache + single-flight + ordered provider failover + per-provider breaker + serve-stale
   - id: doh
     resource: src/IdNet.Core/Dns/DohClient.cs
-    title: Pinned-endpoint seam, protectSocket (Android), UpdatePinnedAddresses, ResolveAddressesAsync (re-pin over DoH)
+    title: Pinned-endpoint seam, protectSocket (Android), UpdatePinnedAddresses, ResolveAddressesAsync (re-pin over DoH); the response buffer capped at one DNS message (MaxDnsMessageBytes 65 535, #435)
   - id: dnsserver
     resource: src/IdNet.Core/Dns/DnsServer.cs
     title: ForwardMode.Doh without upstreams = SERVFAIL (no plaintext fallback); ForwardMode.Direct = zone-only; Counters carry cache/stale hits
@@ -455,6 +461,7 @@ Android has no desktop-style redirect — its forwarding is answered inside the 
 | `DohClient` (Core) | ctor `protectSocket`, `pinnedAddresses` (optional) | pinned → `ConnectCallback` uses the pin for the URL's host and the handler sets `UseProxy = false`; Android passes `protectSocket` for direct egress (desktop Linux uses SO_MARK via `useSocketMark`) |
 | | `PinnedAddresses`, `Host`, `UpdatePinnedAddresses(list)` | empty list ignored (keep the last good pin); same set keeps the warm pool |
 | | `UpdateUrl(url)`, `ResolveAddressesAsync(host, ct)` | a host change drops the pin (the caller re-pins); A records over DoH, null on failure / no A |
+| `DohClient` (Core) | response buffer cap — one DNS message, `MaxDnsMessageBytes` 65 535 (#435) | both `HttpClient`s `BuildClient` builds — the injected-handler one and the pooled `SocketsHttpHandler` one, hot-swaps included — carry `MaxResponseContentBufferSize = MaxDnsMessageBytes`: one DoH response carries one DNS message (RFC 8484) and a DNS message never exceeds 65 535 bytes (RFC 1035 §4.2.2's 16-bit length prefix), so an oversized body fails inside `SendAsync` as an ordinary provider failure — `DoH request failed: …`, recorded in `Stats` and counted by the forwarder's breaker — instead of being buffered whole (before #435 the bound was `HttpClient`'s default `int.MaxValue`, up to ~2 GB per in-flight query). Since #352 no shipped configuration builds a `DohClient` — the fixed chain is plain — so this hardens the retained Core machinery; the doctor's `doh-reachability` probe reads response headers only and stays untouched |
 | `DohProviderRoutes` | `SetPins(IReadOnlyList<(Url, Pins)>)`, `Apply`, `Owns`, `Applied`, `Dispose`, `CleanupLeftovers` | direct host routes only, grouped by owning provider (a re-pin moves only its owner's routes); `SetPins` only removes stale routes — adds wait for `Apply`, after the local-exit router released its own |
 | `DnsForwarder` (Core) | ctor `(providers, diag, transportFactory?, …)`, `ForwardAsync(byte[])`, `ProviderClient(url)`, `UpdatePinnedAddresses(url, pins)`, `Stats`/`CacheHits`/`StaleHits`/`ProviderForwards`, `event AllProvidersFailed` | the whole egress pipeline (cache → single-flight → ordered failover → breaker → serve-stale); constants: cooldown 30 s doubling to 300 s, 2 failures to open, LRU 2048, TTL cap 3600 s, negative 30 s, stale grace `clamp(ttl,30,1800)` |
 | `DnsForwarder.Provider` | `(Entry, Pins?, Endpoint?)`, `IsPlain` | mixed list (#135): a `Provider` is a DoH url (+pins) or a plain `IPEndPoint`; the `transportFactory` seam gets the same `Provider` and shapes `DohClient`/`PlainDnsClient` per kind — the DEFAULT builds both itself. Since #352 the fixed chain's providers are exactly the detected servers' plain endpoints |
