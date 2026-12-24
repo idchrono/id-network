@@ -55,14 +55,21 @@ public sealed class AuthWebApiTests : IAsyncLifetime
     /// <summary>A fresh loopback WebServer + SecurityService pair with an injectable clock. Pass wireSecurity:false for the
     /// no-service shape (login 503, legacy behavior); <paramref name="trust"/> installs forwarded-headers processing (see
     /// <see cref="TrustLoopbackProxy"/>); <paramref name="log"/> receives the service's log lines; <paramref name="uptime"/>
-    /// wires the process clock behind /api/auth/status's uptimeSeconds (#437) — null keeps the host's construction fallback.
-    /// The returned HttpClient targets that server only.</summary>
+    /// wires the process clock behind /api/auth/status's uptimeSeconds (#437) — null keeps the host's construction fallback;
+    /// <paramref name="seedSecurity"/> writes content to security.json before the service is built (for testing corrupt-file
+    /// fail-closed, #439). The returned HttpClient targets that server only.</summary>
     private (SecurityService? Svc, WebServer Web, HttpClient Http) StartServer(Func<DateTimeOffset>? clock = null, bool wireSecurity = true, JoinLinkStore? joinLinks = null,
-        ProxyTrustState? trust = null, Action<LogLevel, string>? log = null, Func<TimeSpan>? uptime = null)
+        ProxyTrustState? trust = null, Action<LogLevel, string>? log = null, Func<TimeSpan>? uptime = null, string? seedSecurity = null)
     {
         var dir = Path.Combine(_root, Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
-        var svc = new SecurityService(Path.Combine(dir, "security.json"), clock: clock, log: log);
+        var securityPath = Path.Combine(dir, "security.json");
+        if (seedSecurity is not null)
+        {
+            File.WriteAllText(securityPath, seedSecurity);
+        }
+
+        var svc = new SecurityService(securityPath, clock: clock, log: log);
         var web = new WebServer(new WebOptions(0, Token, new InMemoryNetworkRegistry(), new ClientStore(null, new byte[32]),
             joinLinks, Security: wireSecurity ? svc : null, TrustProxy: trust, Uptime: uptime));
         web.Start();
@@ -863,5 +870,38 @@ public sealed class AuthWebApiTests : IAsyncLifetime
         using var reader = new StreamReader(stream, Encoding.ASCII);
         var statusLine = await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15));
         Assert.StartsWith("HTTP/1.1 401", statusLine);
+    }
+
+    // ---- #439: fail-closed on an unusable security.json -----------------------------------------------
+
+    [Fact]
+    public async Task Unreadable_Security_File_Keeps_The_Gate_Up_And_Answers_Login_503()
+    {
+        // Seed a corrupt security.json before the service is built — the fail-closed state (#439).
+        var (svc, _, http) = StartServer(seedSecurity: "{ this is not json");
+        Assert.NotNull(svc);
+        Assert.True(svc!.Enabled); // gate is up
+        Assert.NotNull(svc.LoadError); // fail-closed state is active
+
+        // Status shows totpRequired: true — the gate is up even though the file is corrupt.
+        var (status, json, _) = await SendJsonAsync(http, HttpMethod.Get, "/api/auth/status");
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.True(json.GetProperty("totpRequired").GetBoolean());
+
+        // Bare admin token gets gate 401 — the fail-open is gone.
+        var (cs, _, _) = await SendJsonAsync(http, HttpMethod.Get, "/api/clients", bearer: Token);
+        Assert.Equal(HttpStatusCode.Unauthorized, cs);
+
+        // Login with the right token and any code → 503 with the recovery text (not 401, not 200).
+        var (ls, lj, _) = await SendJsonAsync(http, HttpMethod.Post, "/api/auth/login", new { token = Token, code = "123456" });
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, ls);
+        var errorMsg = lj.GetProperty("error").GetString()!;
+        Assert.Contains("unreadable", errorMsg);
+        Assert.Contains("security.json", errorMsg);
+
+        // Login with a wrong token → same 503 (no oracle: the answer does not reveal whether the token was right).
+        var (ws, wj, _) = await SendJsonAsync(http, HttpMethod.Post, "/api/auth/login", new { token = "wrong-" + Token, code = "123456" });
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, ws);
+        Assert.Equal(errorMsg, wj.GetProperty("error").GetString()); // byte-identical — no token oracle
     }
 }
