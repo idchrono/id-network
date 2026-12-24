@@ -98,7 +98,7 @@ default allow outgoing
 --force enable"
 check "a: exit 0"                               test "$RC" -eq 0
 check "a: exact ufw call sequence"              test "$(ufw_calls)" = "$expected_a"
-check "a: SSH allow is the first ufw call"      test "$(ufw_calls | head -n1)" = "allow 22/tcp"
+check "a: SSH allow is the first ufw call"      test "$(ufw_calls | head -n1)" = "allow 2222/tcp"
 check "a: --force enable is the last ufw call"  test "$(ufw_calls | tail -n1)" = "--force enable"
 check "a: routed policy left untouched"         test "$(count routed)" -eq 0
 
