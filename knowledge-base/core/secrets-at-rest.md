@@ -5,8 +5,11 @@ description: The house rules for anything that writes or logs a credential — o
 tags: [security, secrets, file-modes, redaction]
 status: stable
 
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T18:43:47Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T02:14:00+05:00 }
 sources:
+  - id: spec-442
+    resource: https://github.com/idchrono/id-network/issues/442
+    title: "Install: the secret-file writer shares one temp name and never fsyncs — unique temp per write, flush to disk before the rename"
   - id: spec-277
     resource: https://github.com/idchrono/id-network/issues/277
     title: "Full-project review 2026-11-20 A: credential files — Windows token ACL, proxy password fail-open, 0644 restore, join token in service units"
@@ -53,14 +56,25 @@ ServiceFiles.WriteSecretFile(path, json + "\n");                                
 ServiceFiles.EnsureDirectory(dir, UnixFileMode.UserRead | UserWrite | UserExecute); // dirs: created or tightened to 0700
 ```
 
-`WriteSecretFile` (`src/IdNet.Core/Install/ServiceFiles.cs`) deletes a stale `<path>.tmp` (never reuses a planted
-file), creates the tmp with `FileMode.CreateNew` + `UnixFileMode 0600` under `!OperatingSystem.IsWindows()`, and
-publishes with `File.Move(..., overwrite: true)` — the final path either does not exist or is already 0600, and a
-crash leaves only the 0600 tmp, never a half-published secret. Windows has no POSIX mode to set, so the writer leaves
-its files there and the **Windows ACL layer closes the gap instead** (see below). `!IsWindows()` — not
-`IsLinux()||IsMacOS()` — is the required guard shape: it also covers Android and BSD, which the legacy guards skipped.
+`WriteSecretFile` (`src/IdNet.Core/Install/ServiceFiles.cs`) gives **every write its own temp** — `<path>.<12-hex>.tmp`,
+a random per-write suffix (#442; the old writer's fixed `<path>.tmp`, deleted before use, belonged to whoever got
+there first) — created with `FileMode.CreateNew` + `UnixFileMode 0600` under `!OperatingSystem.IsWindows()`, so a
+file planted at the name makes the write fail rather than be adopted at its mode. The content (UTF-8, no BOM) is
+written and `Flush(flushToDisk: true)` runs **before the close**, so the temp is durable before the rename;
+`File.Move(..., overwrite: true)` then publishes it — the final path either does not exist or is already 0600, a
+process crash leaves only the 0600 temp, and a power loss before the flush can never publish unwritten blocks (the
+worst case is the previous complete version; the directory's own fsync stays out of scope — .NET has no managed API
+for it). A `try`/`finally` deletes **only the write's own temp**: two writers of one file (the `rules` CLI and the
+running client both save `routing.json`) can never unlink each other's in-flight temp, and a foreign `*.tmp`
+sibling — another writer's or a crash survivor's — is never touched; the `*.tmp` reclaimers (#237) sweep it once
+stale (the server's `data-tmp` class after a 5-minute floor, the client's `settings-tmp` class after its 1-hour
+debris floor). #442 folded in the last twin writer too: `ServerKeyStore.Persist` (`server-key.json`) had carried its
+own copy of the fixed-tmp+move shape and now delegates to `WriteSecretFile` with the same bytes (the camelCase row +
+trailing newline). Windows has no POSIX mode to set, so the writer leaves its files there and the **Windows ACL layer
+closes the gap instead** (see below). `!IsWindows()` — not `IsLinux()||IsMacOS()` — is the required guard shape: it
+also covers Android and BSD, which the legacy guards skipped.
 
-**Users** (all through the same writer since #211): server `<data>/web-token`, `server-key.json`, `clients.json`,
+**Users** (all through the same writer since #211, the last twin writer folded in at #442): server `<data>/web-token`, `server-key.json`, `clients.json`,
 `networks.json`, `security.json`, `backups.json` and the backup part-files (`BackupService` stream
 options carry the same `UnixCreateMode 0600`); the SQLite logs DB is tightened best-effort (db + `-wal` + `-shm`) at
 open; client `<config dir>/web-token`, `profiles.json`, `settings.json`, `routing.json` (incl. its one-time
@@ -130,8 +144,11 @@ Cancel/Back finishes with zero requests sent and the link stays redeemable. See
 # Test conventions
 
 Mode asserts follow the house style — `if (OperatingSystem.IsWindows()) return;` (no skip attributes), planted
-0644 `.tmp` files proving "born 0600, not adopted", planted loose final files proving self-heal, and the exact
-dir mode `UserRead|UserWrite|UserExecute` for 0700 dirs.
+0644 `.tmp` files proving "born 0600, not adopted" (since #442 the planted temp **survives** the write as debris the
+`*.tmp` reclaimer owns — never asserted deleted), planted loose final files proving self-heal, and the exact
+dir mode `UserRead|UserWrite|UserExecute` for 0700 dirs. A failed-save test squats a directory on the **target
+path**, not the temp name — the writer's temp is randomly suffixed since #442, so only the target can block a save
+(`File.Exists` is false for a directory, so the store loads defaults and every save fails at the rename).
 
 # Related
 

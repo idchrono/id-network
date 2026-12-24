@@ -1,4 +1,7 @@
+using System.Collections.Concurrent;
 using System.IO;
+using System.Text;
+using System.Text.Json;
 using IdNet.Core.Install;
 using Xunit;
 
@@ -248,6 +251,115 @@ public class ServiceInstallCoreTests : IDisposable
             Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
             Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(Path.Combine(_dir, "data")));
         }
+    }
+
+    [Fact]
+    public void A_foreign_tmp_sibling_is_never_deleted_or_reused()
+    {
+        // #442: the fixed `<path>.tmp` belonged to whoever got there first — another writer's in-flight temp (or a
+        // crash survivor) must survive this write untouched; this write gets its own random temp instead.
+        var path = Path.Combine(_dir, "web.env");
+        var foreign = path + ".tmp";
+        using (var hold = new FileStream(foreign, FileMode.CreateNew, FileAccess.Write))
+        {
+            hold.Write(Encoding.UTF8.GetBytes("partial"));
+            ServiceFiles.WriteSecretFile(path, "new");
+        }
+
+        Assert.Equal("new", File.ReadAllText(path));
+        Assert.True(File.Exists(foreign), "the foreign temp is not this write's to delete");
+        Assert.Equal("partial", File.ReadAllText(foreign)); // …and not this write's to adopt
+    }
+
+    [Fact]
+    public void Concurrent_writers_of_one_file_never_fail_or_publish_a_torn_document()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return; // rename over a file a reader holds open is a Windows sharing violation by design
+        }
+
+        // #442: the rules CLI and the running client both save routing.json — eight writers of one file while a
+        // reader watches every published generation: nobody throws, nobody sees a torn document, nothing is stranded.
+        var path = Path.Combine(_dir, "routing.json");
+        const int writers = 8;
+        const int writesPerWriter = 200;
+        var pad = new string('x', 4096); // long enough that a truncated publish cannot parse as JSON
+        var failures = new ConcurrentQueue<Exception>();
+        var torn = new ConcurrentQueue<string>();
+        var reads = 0L;
+        using var writersDone = new ManualResetEventSlim(false);
+        var reader = Task.Run(() =>
+        {
+            while (!writersDone.IsSet)
+            {
+                string text;
+                try
+                {
+                    text = File.ReadAllText(path);
+                }
+                catch (FileNotFoundException)
+                {
+                    continue; // the first write has not landed yet
+                }
+
+                try
+                {
+                    using var doc = JsonDocument.Parse(text);
+                    if (!doc.RootElement.TryGetProperty("w", out _) || !doc.RootElement.TryGetProperty("n", out _)
+                        || !doc.RootElement.TryGetProperty("pad", out _))
+                    {
+                        torn.Enqueue(text);
+                    }
+                }
+                catch (JsonException)
+                {
+                    torn.Enqueue(text); // a partial publish — the document was cut mid-write
+                }
+
+                Interlocked.Increment(ref reads);
+            }
+        });
+
+        var tasks = Enumerable.Range(0, writers)
+            .Select(w => Task.Run(() =>
+            {
+                try
+                {
+                    for (var n = 0; n < writesPerWriter; n++)
+                    {
+                        ServiceFiles.WriteSecretFile(path, $$"""{"w":{{w}},"n":{{n}},"pad":"{{pad}}"}""");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    failures.Enqueue(ex);
+                }
+            }))
+            .ToArray();
+
+        Assert.True(Task.WaitAll(tasks, TimeSpan.FromMinutes(2)), "the writers did not finish in time");
+        writersDone.Set();
+        Assert.True(reader.Wait(TimeSpan.FromSeconds(30)), "the reader did not stop in time");
+
+        Assert.Empty(failures);                              // #442: no writer threw — each write owned its own temp
+        Assert.Empty(torn);                                  // #442: every published generation was one complete document
+        Assert.True(reads > 0, "the reader never read a generation");
+        Assert.Empty(Directory.GetFiles(_dir, "*.tmp"));     // #442: nothing left behind — every temp was renamed away
+    }
+
+    [Fact]
+    public void A_failed_rename_leaves_no_temp_behind()
+    {
+        // #442: a directory squatting on the target makes the rename fail — the failure surfaces and the write's own
+        // temp is removed, so a failed save never strands a secret fragment on disk.
+        var path = Path.Combine(_dir, "web.env");
+        Directory.CreateDirectory(path);
+
+        var ex = Record.Exception(() => ServiceFiles.WriteSecretFile(path, "IDNET_WEB_TOKEN=abc\n"));
+
+        Assert.NotNull(ex);                              // the rename failure surfaces to the caller
+        Assert.Empty(Directory.GetFiles(_dir, "*.tmp")); // …and no temp of that write remains
     }
 
     [Fact]

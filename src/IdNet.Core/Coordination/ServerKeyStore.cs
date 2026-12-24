@@ -95,25 +95,8 @@ public static class ServerKeyStore
 
     private static void Persist(string path, KeyPair key)
     {
-        var dir = Path.GetDirectoryName(path);
-        if (dir is { Length: > 0 })
-        {
-            Directory.CreateDirectory(dir);
-        }
-
-        var tmp = path + ".tmp";
-        File.Delete(tmp); // a stale tmp would keep its old mode — the private key must be born 0600
-        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
-        if (!OperatingSystem.IsWindows())
-        {
-            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-        }
-
-        using (var w = new StreamWriter(tmp, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false), options))
-        {
-            w.Write(JsonSerializer.Serialize(new Row { PrivateHex = key.Private.ToHex(), PublicHex = key.Public.ToHex() }, Json) + "\n");
-        }
-
-        File.Move(tmp, path, overwrite: true); // atomic on POSIX: a crash mid-write can't leave a torn server key
+        // #442: the one secret writer — a unique 0600 temp, flushed to disk, then renamed. The bytes are the same
+        // JSON the inline tmp+move writer produced (camelCase row + trailing newline), so an existing key re-saves identically.
+        ServiceFiles.WriteSecretFile(path, JsonSerializer.Serialize(new Row { PrivateHex = key.Private.ToHex(), PublicHex = key.Public.ToHex() }, Json) + "\n");
     }
 }

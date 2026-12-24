@@ -41,9 +41,11 @@ public static class ServiceFiles
         }
     }
 
-    /// <summary>Writes a secret file atomically at 0600 (the <c>ServerKeyStore</c> pattern, #211): a unique-suffixed
-    /// temp file born 0600 inside the same directory, then a rename over the target — a crash mid-write can never leave
-    /// the secret readable by another local user, and a stale temp can never keep an old mode.</summary>
+    /// <summary>Writes a secret file atomically at 0600 (the <c>ServerKeyStore</c> pattern, #211/#442): a temp file with
+    /// a random per-write suffix, born 0600 inside the same directory, flushed to disk, then renamed over the target —
+    /// a crash mid-write can never leave the secret readable by another local user nor publish a torn document, and two
+    /// writers of one file can never delete each other's in-flight temp. A foreign <c>*.tmp</c> sibling is never touched:
+    /// it belongs to another writer or a crashed one, and the <c>*.tmp</c> reclaimers (#237) sweep it once stale.</summary>
     public static void WriteSecretFile(string path, string content)
     {
         var dir = Path.GetDirectoryName(path);
@@ -52,20 +54,29 @@ public static class ServiceFiles
             Directory.CreateDirectory(dir);
         }
 
-        var tmp = path + ".tmp";
-        TryDelete(tmp);
+        // #442: a random per-write suffix — a planted file at the name makes CreateNew fail rather than be reused,
+        // and no writer can unlink or adopt another writer's in-flight temp (the fixed `<path>.tmp` could).
+        var tmp = $"{path}.{Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(6)).ToLowerInvariant()}.tmp";
         var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
         if (!OperatingSystem.IsWindows())
         {
             options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
         }
 
-        using (var w = new StreamWriter(tmp, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false), options))
+        try
         {
-            w.Write(content);
-        }
+            using (var fs = new FileStream(tmp, options))
+            {
+                fs.Write(System.Text.Encoding.UTF8.GetBytes(content)); // UTF-8, no BOM — the old StreamWriter's bytes
+                fs.Flush(flushToDisk: true); // #442: durable before the rename — a power loss cannot publish unwritten blocks
+            }
 
-        File.Move(tmp, path, overwrite: true);
+            File.Move(tmp, path, overwrite: true);
+        }
+        finally
+        {
+            TryDelete(tmp); // only this write's own temp; a no-op after the successful rename
+        }
     }
 
     /// <summary>Copies the running binary to its install path and makes it executable (0755 on Unix). Copying onto
@@ -102,7 +113,7 @@ public static class ServiceFiles
         }
         catch
         {
-            // best effort: the CreateNew below surfaces a real permission problem
+            // best effort — a real problem already surfaced from the write itself
         }
     }
 }

@@ -787,16 +787,19 @@ public class DesktopWebApiTests : IAsyncLifetime
     public async Task Routing_Put_Is_200_And_Live_When_The_File_Cannot_Be_Written()
     {
         // #317: routing.json is a mirror — a disk failure never turns an applied change into a 400. A DIRECTORY squatting
-        // on the atomic writer's temp name makes every save fail on every OS.
-        var squat = _routingPath + ".tmp";
-        Directory.CreateDirectory(squat);
+        // on the target itself makes every save fail at the rename on every OS (#442: the writer's temp is randomly
+        // suffixed now, so only the target can block a save).
+        Directory.CreateDirectory(_routingPath);
         try
         {
+            // The squat's name matches the settings watcher's filter — let its debounced reload (which re-seeds the
+            // same defaults the store already holds) settle before the PUT, so it cannot land between PUT and GET.
+            await Task.Delay(300);
             var put = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"transport":"tcp"}""");
             Assert.Equal(HttpStatusCode.OK, put.StatusCode);
             Assert.Equal("tcp", (await GetJsonAsync("/api/routing")).GetProperty("transport").GetString()); // memory is authoritative
         }
-        finally { Directory.Delete(squat, recursive: true); }
+        finally { Directory.Delete(_routingPath, recursive: true); }
     }
 
     [Theory]

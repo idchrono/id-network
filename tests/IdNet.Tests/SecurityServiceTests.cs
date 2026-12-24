@@ -785,7 +785,6 @@ public class SecurityServiceTests : IDisposable
         var (setup, _) = svc.Setup();
         Assert.True(svc.Confirm(CodeFor(setup, clock.Now))); // the persist
 
-        Assert.Equal(secret, File.GetUnixFileMode(path)); // final file born 0600
-        Assert.False(File.Exists(path + ".tmp")); // the planted tmp is deleted, not truncated in place
+        Assert.Equal(secret, File.GetUnixFileMode(path)); // final file born 0600 — the planted 0644 temp was never adopted (#442: it survives as debris the *.tmp reclaimer owns)
     }
 }
