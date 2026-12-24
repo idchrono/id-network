@@ -4,8 +4,11 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (Overview · Logs · Access · Maintenance), the embedded mesh node as the mesh''s built-in internet exit (always-claimed gateway role, effective on approval), SQLite logging/metrics, data-dir backups and its own self-update from GitHub Releases (it hosts no client downloads since #461).'
 tags: [server, coordination, registry, backups, mesh-node]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-22T22:08:20+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T11:05:12Z }
 sources:
+  - id: spec-433
+    resource: https://github.com/idchrono/id-network/issues/433
+    title: 'Coordination: the presence reaper follows the wall clock and the server node never retries its join — monotonic liveness, retried join'
   - id: spec-412
     resource: https://github.com/idchrono/id-network/issues/412
     title: 'Server: a corrupt backups.json stops startup; an unmounted backup dir loses its index — quarantine, re-index, report the dir unavailable (backups.json.corrupt quarantine + re-index on load, out-of-range interval/keep reset to defaults, .idnet-backup-dir marker gating a configured dir, index kept + writes refused while unavailable, GET /api/backups directoryProblem)'
@@ -731,7 +734,14 @@ hosts remain supported exits alongside the built-in one.
   is bound, `reason` when disabled, `gateway` = up AND the record approved, `exitNat: {ok, reason?}` once the NAT step
   ran). No control surface exists here; the Devices table's gateway approval is the runtime control of the role.
 - **Never fatal.** Every failure path (no `/dev/net/tun`, refused join, registration timeout) logs a
-  `[server-node]` reason and leaves coordination running.
+  `[server-node]` reason and leaves coordination running. A refused join or a silent server is not
+  terminal since [#433](https://github.com/idchrono/id-network/issues/433): the node retries the join
+  on the client supervisor's backoff ladder (`MeshNode.ReconnectBackoff` — 1 s doubling to 30 s) until
+  it succeeds or the server stops, every attempt a fresh `MeshNode` on the same TUN. Between attempts
+  the status surface reads disabled carrying the LAST failure's reason (no new fields on
+  `GET /api/server/mesh`), `Startup` has already settled, and a late success binds the mesh listener
+  through the same `OverlayIpChanged` rebind hook a reassignment rides. The missing-tun failure stays
+  terminal — no registration attempt is ever made.
 - **Revocation consequence.** Revoking the `server` device record evicts the live session and the mesh loses mesh
   admin from inside the network — the UI's mesh listener has no overlay IP to
   bind — until the record is re-added (recovery re-uses the persisted keypair — same node id and IP). The server's
@@ -894,7 +904,7 @@ Plan tcp-data-transport: a node running the **tcp** transport carries all its da
 - **Capability.** `OnRegister` mints `Member.DataToken` (32 random bytes) on every registration and sends it lowercase-hex in `Registered.DataToken`. The token is a required field of `Registered`; a node on the tcp transport always gets one.
 - **Accept** (`TryOpenDataLinkHello` + `AcceptDataLinkAsync`). A `DataLinkHello` is honoured only as the FIRST frame of a connection (inside a control session → close). The server trial-opens that frame under the `link-c2s` key of every active session, newest first — only when it is at most `DataLinkFraming.MaxOpening` = 4096 bytes (`OpenOpening` refuses a longer body before any decrypt, #313); only a hello that opens counts. It then requires the session to still be the member's current one, the hello's node id to be that member and the token to match the current registration's (`CryptographicOperations.FixedTimeEquals`); anything else → diag `data-link: … refused — …` and close (no reply). Success → `DataLinkAccepted` sealed under the session's `link-s2c` key (`DataLinkFraming.SealOpening`), then the connection leaves the control loop.
 - **Bind** (`DataLinkLoopAsync`). The link replaces (and closes) any previous link of that member and clears `ObservedUdp` (relay to a tcp member always goes over its link; nothing is re-broadcast). The member's `DataLink` object owns a bounded `Channel` (1024 frames, `DropOldest`, and since [#213](https://github.com/idchrono/id-network/issues/213) additionally byte-capped at **8 MiB** per link — a queued-frame ledger drops oldest frames until the queue is back under budget, bounding the stalled-consumer memory a 64 KiB-frame flood could pin) and a single writer task (`DataLinkFraming.WriteAsync` on the raw socket) — enqueue never blocks, so a stalled consumer only loses its OWN oldest frames and never stalls relay to other members.
-- **Read loop.** Raw `DataLinkFraming.ReadAsync` frames; each refreshes `LastSeenUtc`; opened under the bound session's link key only (no trial — a UDP-keyed or foreign frame is dropped); a `srcId` other than the bound node → dropped (anti-spoof); `WhoAmI` ignored; everything else → `RelayTo` + `AccountExitTraffic` (+ the additive `TrafficLedger.Tap` byte counter — see [Dashboard](#dashboard-traffic--host-metrics)), i.e. the UDP default branch incl. the same-network check. EOF / protocol error / reset → unbind (only if still the current link).
+- **Read loop.** Raw `DataLinkFraming.ReadAsync` frames; each refreshes the member's liveness stamps (`Touch` — the monotonic `LastSeenTs` and the display-only `LastSeenUtc`, #433); opened under the bound session's link key only (no trial — a UDP-keyed or foreign frame is dropped); a `srcId` other than the bound node → dropped (anti-spoof); `WhoAmI` ignored; everything else → `RelayTo` + `AccountExitTraffic` (+ the additive `TrafficLedger.Tap` byte counter — see [Dashboard](#dashboard-traffic--host-metrics)), i.e. the UDP default branch incl. the same-network check. EOF / protocol error / reset → unbind (only if still the current link).
 - **Teardown.** `RemoveMember` (leave, presence reap, revoke/eviction), the end of the session the link is bound to (re-registration) and `DisposeAsync` close the member's link.
 - **Visibility.** The per-minute stats diag gains `data-link: rx=… relayed=… dropped=…` (dropped also counts queue overflow); `MemberSnapshot.Transport` and the web API's `DeviceStatus.Transport` read `tcp` while a link is bound, else `udp` — the admin UI shows a `tcp` badge ([web-api-contract.md](web-api-contract.md#get-apiclients--configured-clients-iclientadmingetclients--live-presence)).
 - **Load.** Every tcp node's traffic, exit traffic included, transits the server, with one extra TCP connection per tcp node — size VPS bandwidth/CPU accordingly ([deploy-run.md](../guides/deploy-run.md#tcp-data-plane-transport)).

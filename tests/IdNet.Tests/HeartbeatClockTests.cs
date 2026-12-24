@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using IdNet.Core.Coordination;
+using IdNet.Core.Crypto;
 using IdNet.Core.Mesh;
 using IdNet.Core.Tun;
 
@@ -8,7 +10,10 @@ namespace IdNet.Tests;
 /// elapsed time on a monotonic clock, so a system wall-clock step neither silences the heartbeat (backward step — the
 /// server's presence reaper then evicts the node) nor fakes a <c>no-reply</c> reconnect (forward step). The node's
 /// <see cref="MeshNode.Clock"/> seam lets a test step the wall clock (<see cref="TimeProvider.GetUtcNow"/>) while the
-/// monotonic one (<see cref="TimeProvider.GetTimestamp"/>) keeps running for real.</summary>
+/// monotonic one (<see cref="TimeProvider.GetTimestamp"/>) keeps running for real. Spec #433 extends the same discipline
+/// to the SERVER: <see cref="CoordinationServer"/>'s presence reaper, lease age and Online flag read elapsed time on a
+/// <see cref="TimeProvider"/> seam too, so a server clock step can neither mass-evict a pinging fleet nor freeze the
+/// reaper — the tests below step the SERVER's wall clock while a real node keeps pinging.</summary>
 public class HeartbeatClockTests
 {
     /// <summary>A backward step moves "now" an hour before the deadline the supervisor armed. The deadline is re-read
@@ -84,6 +89,69 @@ public class HeartbeatClockTests
     public void ControlPlaneLink_Reads_No_Wall_Clock_Directly()
     {
         var source = File.ReadAllText(Path.Combine(RepositoryRoot(), "src", "IdNet.Core", "Mesh", "ControlPlaneLink.cs"));
+
+        Assert.DoesNotContain("DateTime.UtcNow", source);
+        Assert.Contains("GetTimestamp()", source);
+        Assert.Contains("GetElapsedTime(", source);
+    }
+
+    /// <summary>Spec #433 (server side of #318): the presence reaper, the lease age and the management plane's Online
+    /// flag all measure elapsed time on the server's <see cref="TimeProvider"/> seam. Step the SERVER's wall clock an
+    /// hour forward — a wall-clock reaper would instantly see every member as an hour silent and evict the whole fleet
+    /// — then an hour back (a wall-clock reaper would freeze: elapsed time goes negative). A real node pinging every
+    /// 500 ms must stay in <see cref="CoordinationServer.SnapshotMembers"/> and Online through both steps.</summary>
+    [Fact]
+    public async Task Presence_Reaper_Ignores_Wall_Clock_Steps()
+    {
+        var clock = new SteppedWallClock();
+        await using var fx = MeshServerFixture.Create(presenceTimeout: TimeSpan.FromSeconds(5), time: clock); // 5 s timeout → ~1.7 s sweep period: a wall-clock reaper evicts within the first sweep after the forward step
+        var (tun, _) = LoopbackTun.CreatePair();
+        await using var node = fx.Node(tun, with: o => o with { PingInterval = TimeSpan.FromMilliseconds(500) }); // the node pings on ITS OWN (real) clock — the server's wall clock is what moves
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await node.StartAsync(cts.Token);
+        var nodeIdHex = node.NodeIdHex;
+        Assert.Contains(fx.Server.SnapshotMembers(), m => m.NodeIdHex == nodeIdHex);
+
+        clock.Step(TimeSpan.FromHours(1)); // forward: every LastSeenUtc now looks an hour old — the monotonic stamp does not move
+        await Task.Delay(TimeSpan.FromSeconds(6), cts.Token); // several sweeps: comfortably past the first one a wall-clock reaper would act on
+        Assert.Contains(fx.Server.SnapshotMembers(), m => m.NodeIdHex == nodeIdHex);
+        Assert.Contains(fx.Server.GetDevices(), d => d.NodeIdHex == nodeIdHex && d.Online); // the Online flag rides the same monotonic measurement — it cannot disagree with the reaper
+
+        clock.Step(TimeSpan.FromHours(-1)); // backward: a wall-clock reaper's elapsed time goes negative and the sweep freezes
+        await Task.Delay(TimeSpan.FromSeconds(4), cts.Token);
+        Assert.Contains(fx.Server.SnapshotMembers(), m => m.NodeIdHex == nodeIdHex);
+        Assert.Contains(fx.Server.GetDevices(), d => d.NodeIdHex == nodeIdHex && d.Online);
+    }
+
+    /// <summary>Spec #433's other half: the monotonic reaper still evicts. A member that registers and then goes silent
+    /// on an OPEN socket (the half-open NAT shape — only the reaper can catch it) is reaped on real elapsed time while
+    /// the wall clock never moves: the seam measures elapsed time, it did not switch eviction off.</summary>
+    [Fact]
+    public async Task Presence_Reaper_Still_Evicts_A_Silent_Member()
+    {
+        var clock = new SteppedWallClock(); // never stepped: the wall stays put, the monotonic provider keeps running for real
+        await using var fx = MeshServerFixture.Create(presenceTimeout: TimeSpan.FromSeconds(3), time: clock); // ~1 s sweep period
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var (conn, reg, rej, kp) = await ControlClient.RegisterAsync(fx, "silent", cts.Token);
+        using var silent = conn; // the socket stays open and sends nothing more — only the reaper can evict this member
+        Assert.NotNull(reg);
+        Assert.Null(rej);
+        var nodeIdHex = Identity.Display(kp.Id);
+        Assert.Contains(fx.Server.SnapshotMembers(), m => m.NodeIdHex == nodeIdHex);
+
+        await ControlClient.WaitUntilAsync(() => !fx.Server.SnapshotMembers().Any(m => m.NodeIdHex == nodeIdHex), cts.Token, 15_000); // reaped on monotonic elapsed time, wall clock untouched
+        Assert.DoesNotContain(fx.Server.GetDevices(), d => d.NodeIdHex == nodeIdHex && d.Online);
+    }
+
+    /// <summary>Acceptance criterion (#433): <c>CoordinationServer.cs</c> never reads the wall clock directly — every
+    /// elapsed-time decision (the presence reaper, the lease age, the Online flag) goes through the
+    /// <see cref="TimeProvider"/> seam's <c>GetTimestamp()</c>/<c>GetElapsedTime()</c>, and wall values (the Tai64N
+    /// sanity checks, the displayed LastSeenUtc) through its <c>GetUtcNow()</c>, so a later edit cannot quietly
+    /// reintroduce a step-sensitive eviction.</summary>
+    [Fact]
+    public void CoordinationServer_Reads_No_Wall_Clock_Directly()
+    {
+        var source = File.ReadAllText(Path.Combine(RepositoryRoot(), "src", "IdNet.Core", "Coordination", "CoordinationServer.cs"));
 
         Assert.DoesNotContain("DateTime.UtcNow", source);
         Assert.Contains("GetTimestamp()", source);
