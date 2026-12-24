@@ -4,8 +4,11 @@ title: Exposing the web admin publicly (Nginx Proxy Manager)
 description: The supported public-HTTPS path — Nginx Proxy Manager in front of the loopback admin (host-network or Docker bridge + hostloop DNAT), SSE settings, trusted-proxy headers, NPM hardening and a go-live checklist — plus the upgrade note for the removed built-in TLS (#233).
 tags: [deployment, security, reverse-proxy, nginx, docker, firewall, guide]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T07:15:38+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-24T18:06:38Z }
 sources:
+  - id: spec-439
+    resource: https://github.com/idchrono/id-network/issues/439
+    title: 'Server: an unreadable security.json silently turns 2FA off — fail closed for web sign-in with a named recovery, keep serving'
   - id: spec-424
     resource: https://github.com/idchrono/id-network/issues/424
     title: 'Scripts: documented open-firewall.sh commands omit --tcp/--udp and sudo drops $SSH_CONNECTION — fix them, refuse an unknown SSH port'
@@ -411,7 +414,10 @@ stale block**: it proxies to a port nothing listens on any more.
    burned: restart with a new one and prune/archive the old log files.
 3. **Enroll TOTP BEFORE creating the public proxy host** — Access page (2FA) → setup → confirm
    (`/api/security/totp/setup·confirm`). Once the URL is on the internet, token-only auth means every bot
-   on the net aims at your single static credential; sessions then guard everything under `/api/`.
+   on the net aims at your single static credential; sessions then guard everything under `/api/`. Since
+   [#439](https://github.com/idchrono/id-network/issues/439) the guarantee holds even if `security.json`
+   becomes unusable: the server no longer falls back to token-only — the gate stays up, sign-in is refused
+   with a `503` naming the fix, and the recovery is host access (step 6).
 4. **Put NPM's source IP/CIDR in the trust-proxy list** — live on the Web UI `server access` card (no restart), or scripted (`install-service --trust-proxy`, env override). Without it all login traffic shares one
    lockout bucket (NPM's address): five failures from any attacker 429 *every* admin for 60 s — and join
    links come out as `http://<your domain>/join/<token>`. With it, lockout is per real client and links are
@@ -420,7 +426,14 @@ stale block**: it proxies to a port nothing listens on any more.
    that is exactly `https://<your domain>/join/<token>` (no IP, no `:8787`) and opens from a phone, a backup
    create/download round-trip.
 6. **Know the restore semantics**: archives no longer carry `security.json`, so a restored server answers
-   with 2FA off until you re-enroll (or run once with `--web-totp-reset`).
+   with 2FA off until you re-enroll (or run once with `--web-totp-reset`) — a **missing** file stays
+   "two-factor off", and that is what makes a clean restore work. A file that exists but cannot be used —
+   invalid JSON, zero-length after a crash, or unreadable by the service user after a root-run copy or
+   restore — **fails closed** since [#439](https://github.com/idchrono/id-network/issues/439): the gate
+   stays up, sign-in is refused (`503` naming the fix; one Error line names the failure class), and the
+   process keeps serving everything that does not depend on the admin UI. Recovery is host access: fix the
+   file (readable by the service user, mode 0600) or remove it as root — equivalent to `--web-totp-reset`:
+   two-factor then starts off; re-enroll — and restart.
 7. **Harden the host first**: patching, key-only SSH + fail2ban and the default-deny `scripts/open-firewall.sh` from
    [Host hardening](deploy-run.md#host-hardening-server-vps).
 8. **Dockerized NPM reaches the admin**: compose subnet + `host.docker.internal` pinned, `npm-hostloop.service`

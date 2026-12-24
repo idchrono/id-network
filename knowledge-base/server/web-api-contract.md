@@ -5,8 +5,11 @@ description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links
 tags: [api, web-ui, rest, sse]
 status: stable
 
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-24T15:05:38Z }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-24T18:06:38Z }
 sources:
+  - id: spec-439
+    resource: https://github.com/idchrono/id-network/issues/439
+    title: 'Server: an unreadable security.json silently turns 2FA off — fail closed for web sign-in with a named recovery, keep serving'
   - id: spec-436
     resource: https://github.com/idchrono/id-network/issues/436
     title: 'Server: log search with a backreference or lookaround answers 500, not the documented 400 — also catch NotSupportedException'
@@ -162,10 +165,10 @@ sources:
     title: GET /api/dashboard?range=1h|4h|12h&since= — {generatedAtUtc, host?{gauges from HostSampleStore.Latest, rangeHours, bucketSeconds, history = minute Buckets}, traffic{currentMonth, previousMonth, rows[]}}; names at read time; months = server-local yyyy-MM
   - id: auth-endpoints
     resource: src/IdNet.Server/Web/AuthEndpoints.cs
-    title: Central session gate + /api/auth/status|login + /api/security/* (plan server-web-2fa-totp); /api/auth/status also answers version + uptimeSeconds (plan #83)
+    title: Central session gate + /api/auth/status|login + /api/security/* (plan server-web-2fa-totp); /api/auth/status also answers version + uptimeSeconds (plan #83); login answers the uniform 503 while security.json is unusable (#439)
   - id: security-service
     resource: src/IdNet.Server/SecurityService.cs
-    title: TOTP secret lifecycle, RAM-only session store (30-min sliding TTL), atomic per-source login lockout (TryBeginLogin/EndLogin), TOTP replay guard + server-wide code budget (TryAcceptLoginCode, #314)
+    title: TOTP secret lifecycle, RAM-only session store (30-min sliding TTL), atomic per-source login lockout (TryBeginLogin/EndLogin), TOTP replay guard + server-wide code budget (TryAcceptLoginCode, #314); fail-closed load state — LoadError/FilePath while security.json is unusable (#439)
   - id: totp
     resource: src/IdNet.Core/Security/Totp.cs
     title: Totp.Verify / TryVerify — ±1-step window, constant-time scan; TryVerify reports the matched step (#314)
@@ -257,12 +260,16 @@ are the only `/api/` paths the central session gate exempts; the four `/api/secu
 every other API path (with 2FA off they take the bare admin token — exactly what the enable flow needs to run before
 there are any sessions). Login and the four security routes answer `503` "the security service is not wired on this
 server" when no service is constructed (test-only — the shipped server always wires it); status simply reports
-`totpRequired: false`. Neither secret, code nor session token ever appears in a log line or an error body.
+`totpRequired: false`. Login answers a **second** `503` while `security.json` exists but cannot be used (#439 —
+the fail-closed state; the shape is in [POST /api/auth/login](#post-apiauthlogin--obtain-a-session--token-code-)
+below). Neither secret, code nor session token ever appears in a log line or an error body.
 
 #### GET /api/auth/status — second factor required? + server build stamp (public)
 
 `200 { "totpRequired": <bool>, "version": "<build stamp>", "uptimeSeconds": <int> }` — `totpRequired` is true once TOTP
-has been confirmed enabled. Since plan #83 the answer also carries **`version`** — `AppVersion.Current`, the same
+has been confirmed enabled — and, since [#439](https://github.com/idchrono/id-network/issues/439), also while
+`security.json` exists but cannot be used: the fail-closed state keeps `Enabled` true and the gate up, so this answer
+stays `totpRequired: true` and login answers `503` (below). Since plan #83 the answer also carries **`version`** — `AppVersion.Current`, the same
 `YYYY.MM.DD.HHMMSS` stamp clients verify version parity against, rendered by the SPA header's `#ver` — and
 **`uptimeSeconds`** — whole seconds since the server process started (`Environment.TickCount64 / 1000`, monotonic,
 never negative; the dashboard's uptime tile advances it against the response's arrival time). Both ride the login-gate
@@ -299,6 +306,27 @@ plan admin-public-exposure-hardening task 03). The body is capped at **4 KiB** (
 `MaxRequestBodySize` is lowered before the read, so a larger body — streamed, or advertised by `Content-Length`, which is
 refused without reading it — answers the same uniform `401` and counts as a failed login. A request aborted mid-handler
 counts as a failure too.
+
+**Unusable `security.json` — fail closed (#439).** When `security.json` exists but cannot be used — unreadable by the
+service user (a root-run copy or restore leaves one), invalid JSON, empty (a zero-length file after a crash, a
+whitespace-only file, or a literal `null` document), or `enabled` without a decodable secret — the service holds a
+`LoadError` and fails closed: the gate is up (`Enabled`
+true — `GET /api/auth/status` reports `totpRequired: true`, the bare admin token answers `401` at the gate),
+`TryAcceptLoginCode` refuses every code before any other check (neither the used step nor the code budget moves), and
+login ends the attempt through `EndLoginFailedAsync` — the uniform 1 s delay, counting toward the per-source lockout
+like any failure — and answers
+
+```
+503 { "error": "two-factor state on this server is unreadable — sign-in is disabled until an operator on the host fixes <data>/security.json and restarts the server" }
+```
+
+The token is **not evaluated**: the right and the wrong token get the byte-identical `503`, so the answer is no oracle
+for either. One Error line names the failure class (`unreadable: …`, `not valid JSON`, `empty`, `enabled without a
+decodable secret`) and the recovery — never file bytes or secret material. Recovery is host access: fix the file
+(readable by the service user, mode 0600) or remove it — equivalent to `--web-totp-reset`: two-factor then starts off;
+re-enroll — and restart. The process and everything that does not depend on the admin UI (coordination, relay, join
+links, downloads) keep serving meanwhile. A **missing** file stays two-factor off (fresh install; the documented
+restore semantics depend on it).
 
 **Per-source lockout** (atomic since #314). Admission runs before the body is read: a source that is locked, or whose
 failures inside the 60 s window **plus its logins still in flight** already reach 5, is answered `429` ("too many failed
@@ -364,7 +392,9 @@ consequence **before** the button is pressed (`#security-disable-warning`: "disa
 out every session, including this one"), so the gate bounce is expected, not a surprise.
 
 Recovery without an authenticator: host access + `--web-totp-reset` erases the stored state before startup (one log
-line, idempotent) — there are **no backup codes by design**. TOTP over plain HTTP defends a stolen static token but
+line, idempotent) — there are **no backup codes by design**. An unusable `security.json` keeps the gate up and refuses
+sign-in (`503`, above) until an operator on the host fixes the file or removes it — equivalent to `--web-totp-reset` —
+and restarts (#439). TOTP over plain HTTP defends a stolen static token but
 NOT an on-path attacker sniffing a live login ([security model](../core/security-and-limitations.md#web-management-ui)).
 
 ### The networks area — REMOVED (single-network server)
@@ -1140,7 +1170,7 @@ renders `stale — <reason>` (`#dash-stale` / `#mesh-stale`).
 
 | endpoint | method behind it |
 |---|---|
-| GET /api/auth/status, POST /api/auth/login | Gate-exempt pair: atomic admission `SecurityService.TryBeginLogin` (refused → `429`), 4 KiB body cap, constant-time admin-token compare + `TryAcceptLoginCode(code, tokenOk, out epoch)` (replay guard + code budget) → epoch-checked `TryCreateSession(source, epoch)`; every admitted attempt ends in `EndLogin` / `EndLoginFailedAsync` (public status flag) |
+| GET /api/auth/status, POST /api/auth/login | Gate-exempt pair: atomic admission `SecurityService.TryBeginLogin` (refused → `429`), 4 KiB body cap, constant-time admin-token compare + `TryAcceptLoginCode(code, tokenOk, out epoch)` (replay guard + code budget) → epoch-checked `TryCreateSession(source, epoch)`; every admitted attempt ends in `EndLogin` / `EndLoginFailedAsync` (public status flag); while `security.json` is unusable (`SecurityService.LoadError`, #439) login answers the uniform `503` naming the recovery without evaluating the token, and `TryAcceptLoginCode` refuses every code before any check |
 | POST /api/security/totp/setup·confirm·disable, GET /api/security/status | `SecurityService` (security.json secret lifecycle + RAM session store + per-source lockout; plan server-web-2fa-totp; `Confirm` clears every session, `Disable` honors the replay guard — #314) |
 | GET /api/networks… (any method) | REMOVED — no route (single-network server; the hosted network is not a managed entity) |
 | POST /api/clients, GET /api/clients, DELETE /api/clients/{clientId}, PATCH /api/clients/{clientId}, POST /api/clients/{clientId}/join-link | `IClientAdmin` (clients.json store; `RenameClient` for the rename, `RotateClientIdentity` for the re-issue/replacement and its `EverConnected` projection) + `INetworkRegistry` (presence merge, eviction, ever-seen check) + `JoinLinkStore` (mint/redeem/`ReissueFor`/`ReplaceFor`) + `ClientIdentityRotation.Wire` (evict the rotated identity's live session); `IsEmbeddedServerNode` refuses the server node on DELETE (#315) and on the join-link route (#197) with `409` |

@@ -110,6 +110,18 @@ internal static class AuthEndpoints
                 try { body = await ctx.Request.ReadFromJsonAsync<LoginBody>(ApiResults.Json); }
                 catch (Exception e) when (e is JsonException or InvalidOperationException or BadHttpRequestException) { body = null; } // malformed JSON, a missing/uninferable Content-Type OR an oversized body counts as a failed login, never a 500 that bypasses failure accounting
 
+                // Fail-closed (#439): security.json exists but cannot be used — the gate is up, no code can be
+                // accepted, and the answer must not reveal whether the token was right. End through the uniform
+                // delay (counts toward the per-source lockout) and name the recovery.
+                if (security.LoadError is not null)
+                {
+                    ended = true;
+                    await security.EndLoginFailedAsync(source);
+                    return ApiResults.Err(ctx,
+                        $"two-factor state on this server is unreadable — sign-in is disabled until an operator on the host fixes {security.FilePath} and restarts the server",
+                        StatusCodes.Status503ServiceUnavailable);
+                }
+
                 // Both halves always run: the token compare is constant-time and the code check always scans, so wrong-token
                 // and wrong-code responses cost the same time and carry the same body. While 2FA is off the token alone
                 // logs in (the gate ignores sessions until it goes up, and Confirm clears them when it does). A login

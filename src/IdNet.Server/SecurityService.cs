@@ -128,6 +128,16 @@ public sealed class SecurityService : IDisposable
         get { lock (_gate) { return _enabled; } }
     }
 
+    /// <summary>Set when security.json exists but cannot be used (unreadable, corrupt JSON, empty, or enabled without
+    /// a decodable secret). While set the gate is up, no code is accepted and login answers 503 — the fail-closed state
+    /// that keeps the second factor up until an operator on the host fixes the file. Never contains file bytes or secret
+    /// material (#439).</summary>
+    public string? LoadError { get; private set; }
+
+    /// <summary>The path security.json is read from, or null for an in-memory service. The web layer names this file in
+    /// the 503 recovery message so the operator knows exactly what to fix.</summary>
+    public string? FilePath => _path;
+
     /// <summary>A Setup was issued but not yet confirmed (or expired by restart). Lets the UI offer "confirm" again —
     /// the pending secret survives in RAM until enabled or re-minted.</summary>
     public bool HasPendingSetup
@@ -217,11 +227,12 @@ public sealed class SecurityService : IDisposable
 
     /// <summary>The login verdict for the second factor (#314), given whether the caller's constant-time admin-token
     /// compare matched — the seam the web login endpoint uses, so the secret itself never leaves this class. The TOTP scan
-    /// always runs, for uniform timing. While 2FA is off the token alone decides. While the code budget is spent every
-    /// login is refused. With the correct token, a wrong code or one from an already used step (RFC 6238 §5.2 replay
-    /// guard) spends one unit of the server-wide budget and is refused; otherwise the step is recorded as used and the
-    /// login accepted. A wrong token never touches the used step or the budget, so anonymous guessing can neither burn a
-    /// live code nor lock the operator out.</summary>
+    /// runs for uniform timing, except in the fail-closed load-error state (#439) where the verdict is refused before the
+    /// scan. While 2FA is off the token alone decides. While the code budget is spent every login is refused. With the
+    /// correct token, a wrong code or one from an already used step (RFC 6238 §5.2 replay guard) spends one unit of the
+    /// server-wide budget and is refused; otherwise the step is recorded as used and the login accepted. A wrong token
+    /// never touches the used step or the budget, so anonymous guessing can neither burn a live code nor lock the
+    /// operator out.</summary>
     public bool TryAcceptLoginCode(string? code, bool tokenOk) => TryAcceptLoginCode(code, tokenOk, out _);
 
     /// <summary><see cref="TryAcceptLoginCode(string?, bool)"/> that also returns the session epoch the verdict was made
@@ -232,6 +243,11 @@ public sealed class SecurityService : IDisposable
         lock (_gate)
         {
             epoch = _sessionEpoch;
+            if (LoadError is not null)
+            {
+                return false; // fail closed (#439): no code is accepted and neither the used step nor the budget is touched
+            }
+
             var now = _now();
             bool codeOk = Totp.TryVerify(_secret ?? TimingOnlySecret, code, now.ToUnixTimeSeconds(), out var step);
             if (!_enabled || _secret is null)
@@ -557,30 +573,48 @@ public sealed class SecurityService : IDisposable
 
     // ---- persistence -----------------------------------------------------------------------------
 
-    /// <summary>Reads security.json at construction: missing file = disabled (fresh install). Unreadable or corrupt JSON
-    /// warns and starts disabled rather than killing the server (a corrupt gate must never brick boot). An enabled flag
-    /// whose secret fails to decode is treated as disabled too (a gate with no code can never open).</summary>
+    /// <summary>Reads security.json at construction: missing file = disabled (fresh install). A file that exists but
+    /// cannot be used (unreadable, corrupt JSON, empty, or enabled without a decodable secret) fails closed (#439):
+    /// the gate stays up, no code is accepted, and login answers 503 — the process and everything that does not depend
+    /// on the admin UI keep running. Recovery is host access: fix or remove the file, then restart.</summary>
     private void LoadLocked()
     {
         if (_path is null || !File.Exists(_path))
         {
+            return; // missing file = fresh install, two-factor off
+        }
+
+        string content;
+        try
+        {
+            content = File.ReadAllText(_path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            FailClosed("unreadable: " + ex.Message);
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(content))
+        {
+            FailClosed("empty");
             return;
         }
 
         StoredFile? file;
         try
         {
-            file = JsonSerializer.Deserialize<StoredFile>(File.ReadAllText(_path), Json);
+            file = JsonSerializer.Deserialize<StoredFile>(content, Json);
         }
-        catch (Exception ex) when (ex is JsonException or IOException or NotSupportedException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is JsonException or NotSupportedException)
         {
-            Log(LogLevel.Warn, $"{LogPrefix} security.json is unreadable ({ex.Message}) — starting with two-factor off");
+            FailClosed("not valid JSON");
             return;
         }
 
         if (file is null)
         {
-            Log(LogLevel.Warn, $"{LogPrefix} security.json is empty — starting with two-factor off");
+            FailClosed("empty");
             return;
         }
 
@@ -591,12 +625,22 @@ public sealed class SecurityService : IDisposable
 
         if (!Totp.TryBase32Decode(file.SecretBase32, out var secret))
         {
-            Log(LogLevel.Warn, $"{LogPrefix} security.json says enabled but has no decodable secret — starting with two-factor off");
+            FailClosed("enabled without a decodable secret");
             return;
         }
 
         _secret = secret;
         _enabled = true;
+    }
+
+    /// <summary>Marks the service fail-closed (#439): the gate is up, no code can be accepted, and login answers 503.
+    /// Logs one Error naming the failure class and the recovery — never file bytes or secret material.</summary>
+    private void FailClosed(string errorClass)
+    {
+        _enabled = true;
+        _secret = null;
+        LoadError = errorClass;
+        Log(LogLevel.Error, $"{LogPrefix} security.json is unreadable ({errorClass}) — web sign-in is refused until it is fixed: make it readable by the service user (mode 0600), or remove it / start once with --web-totp-reset (two-factor then starts off; re-enroll), then restart");
     }
 
     /// <summary>Serializes the current state and hands it to the shared atomic writer (<see cref="WriteStoredFile"/>).</summary>
