@@ -64,6 +64,10 @@ public class LanOutageTests
                 lanAddresses: ["192.168.9.9:44444"]); // survives the server sanitizer — it must reach the cache verbatim
             Assert.NotNull(reg);
             await WaitUntilAsync(() => a.GetPeers().Any(p => p.NodeIdHex == Identity.Display(kpM.Id)));
+            await WaitUntilAsync(() =>
+                File.Exists(cachePath)
+                && File.ReadAllText(cachePath).Contains(Identity.Display(kpM.Id))
+                && File.ReadAllText(cachePath).Contains("192.168.9.9:44444"));
 
             Assert.True(File.Exists(cachePath));
             if (!OperatingSystem.IsWindows())
@@ -370,7 +374,12 @@ public class LanOutageTests
             Assert.NotNull(regC);
             var bHex = Identity.Display(kpB.Id);
             var cHex = Identity.Display(kpC.Id);
-            await WaitUntilAsync(() => a1.GetPeers().Any(p => p.NodeIdHex == bHex) && a1.GetPeers().Any(p => p.NodeIdHex == cHex));
+            await WaitUntilAsync(() =>
+                a1.GetPeers().Any(p => p.NodeIdHex == bHex)
+                && a1.GetPeers().Any(p => p.NodeIdHex == cHex)
+                && File.Exists(cachePath)
+                && File.ReadAllText(cachePath).Contains(bHex)
+                && File.ReadAllText(cachePath).Contains(cHex));
 
             await a1.DisposeAsync(); // A goes offline: its view — B and C — sits frozen in the outage cache
 
