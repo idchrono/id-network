@@ -24,6 +24,11 @@ public sealed class DohClient : IDnsTransport
 {
     private const string DnsMediaType = "application/dns-message";
 
+    // One DoH response carries one DNS message (RFC 8484), and a DNS message never exceeds 65 535 bytes (the 16-bit
+    // length prefix of RFC 1035 §4.2.2) — the response buffer is capped at that, so an oversized body fails inside
+    // SendAsync as an ordinary provider failure instead of being buffered whole (issue #435).
+    private const int MaxDnsMessageBytes = 65_535;
+
     private readonly object _gate = new();
     private readonly TimeSpan _timeout;
     private readonly int _retries;
@@ -263,7 +268,7 @@ public sealed class DohClient : IDnsTransport
     {
         if (injected is not null)
         {
-            return new HttpClient(injected, disposeHandler: false); // it may be reused across hot-swaps
+            return new HttpClient(injected, disposeHandler: false) { MaxResponseContentBufferSize = MaxDnsMessageBytes }; // it may be reused across hot-swaps
         }
 
         var handler = new SocketsHttpHandler
@@ -276,7 +281,7 @@ public sealed class DohClient : IDnsTransport
             handler.UseProxy = false; // a pinned client's whole point is a known path to known addresses — a system proxy would re-resolve the host and pick its own route
         }
 
-        return new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan }; // per-attempt deadlines live in ResolveAsync
+        return new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan, MaxResponseContentBufferSize = MaxDnsMessageBytes }; // per-attempt deadlines live in ResolveAsync
     }
 
     private async ValueTask<Stream> ConnectAsync(System.Net.Http.SocketsHttpConnectionContext context, CancellationToken ct)
