@@ -21,7 +21,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     {
         public readonly OverlaySubnet Subnet = OverlaySubnet.Parse(info.Subnet); // validated at boot: a bad CIDR fails fast, not mid-allocation
         public readonly Dictionary<string, Member> Members = new();   // nodeIdHex -> member
-        public readonly Dictionary<string, (string Ip, DateTime Utc)> Leases = new(); // short-lived IP leases for quick reconnects
+        public readonly Dictionary<string, (string Ip, long Ts)> Leases = new(); // short-lived IP leases for quick reconnects — Ts is a monotonic timestamp on the server's TimeProvider (#433): lease age is elapsed time, never a wall-clock subtraction
         public uint NextHost; // 1-based counter into the subnet (first joiner gets base+1)
     }
 
@@ -34,6 +34,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     private readonly KeyPair _serverKey;                    // the server's static X25519 key (server-key.json): the Noise IK responder key every control session authenticates against (plan per-client-keys)
     private readonly Dictionary<string, Tai64NReplayFloor> _lastHandshakeTs = new(); // nodeIdHex -> replay table of ACCEPTED m1 stamps (in memory, guarded by _gate): the floor (newest, advances only forward) plus the stamps accepted inside its 5-min past window — an m1 not newer is dropped silently unless its stamp lies inside that window (#269) and was never accepted before (#313)
     private readonly TimeSpan _presenceTimeout; // members silent longer than this are evicted by the reaper
+    private readonly TimeProvider _time; // (#433) the clock every elapsed-time decision reads — presence freshness (the reaper), lease age and the management plane's Online flag — on MONOTONIC timestamps; wall-clock values (the Tai64N sanity checks, the displayed LastSeenUtc) through GetUtcNow(). TimeProvider.System in production; a test swaps in a provider whose wall clock it can step — the seam #318 gave the client's control link, so a server clock step can neither mass-evict a pinging fleet nor freeze the reaper.
     private readonly TcpListener _tcp;
     private readonly UdpClient _udp;
     private readonly Action<string>? _diag; // optional VERBOSE sink (sniff decisions, UDP/data-link counters) — connection lifecycle lines moved to the always-on _log channel below; null in most tests
@@ -199,13 +200,27 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         public byte[]? DataToken;           // plan tcp-data-transport: fresh per registration, proves a DataLinkHello belongs to this registration
         public volatile DataLink? DataLink; // the bound TCP data-link (plan tcp-data-transport); non-null = deliver this member's frames over it instead of UDP
 
-        /// <summary>Refreshed on every control frame received (incl. pings). The presence reaper evicts members
-        /// silent for longer than the timeout — authoritative liveness even when a NAT blackholes the socket.</summary>
-        public DateTime LastSeenUtc = DateTime.UtcNow;
+        /// <summary>Liveness stamps, both set by <see cref="CoordinationServer.Touch"/> on every frame received
+        /// (incl. pings), at registration and at member creation. The presence reaper evicts members silent for
+        /// longer than the timeout on the MONOTONIC stamp (<see cref="LastSeenTs"/>, #433) — authoritative liveness
+        /// even when a NAT blackholes the socket, and immune to a wall-clock step: a forward step can no longer make
+        /// every member look silent at once, a backward one can no longer freeze the reaper. The wall-clock stamp is
+        /// display-only (the management plane's "last seen" column) — no decision reads it.</summary>
+        public long LastSeenTs;       // monotonic (TimeProvider.GetTimestamp) — the reaper's and the Online flag's basis (#433)
+        public DateTime LastSeenUtc;  // display-only wall stamp (TimeProvider.GetUtcNow) — stamped beside LastSeenTs by Touch
 
         /// <summary>Serializes writes to this member's control stream: broadcasts, registration replies and pongs
         /// all target it from different threads; interleaved frames would corrupt the length-prefixed JSON.</summary>
         public readonly SemaphoreSlim SendGate = new(1, 1);
+    }
+
+    /// <summary>Stamps a member's liveness — the monotonic stamp the reaper and the Online flag read, and the
+    /// wall-clock display stamp beside it (#433). The one place both stamps move: member creation, every inbound
+    /// control frame, registration and data-link traffic.</summary>
+    private void Touch(Member m)
+    {
+        m.LastSeenTs = _time.GetTimestamp();
+        m.LastSeenUtc = _time.GetUtcNow().UtcDateTime;
     }
 
     /// <summary>The datagram half of one member's session (plan per-client-keys): the udp plane (udp-s2c send cipher for the
@@ -368,7 +383,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// <param name="firstFrameTimeout">Bound on ONLY the first control-frame read of each connection: a client that accepts TCP and then sends nothing must not hold an open socket forever. Later reads keep their unbounded behaviour, and DataLinkHello connections are covered too since they also start with a frame. null (default) = 30 s; non-positive = no bound. Nullable because C# parameter defaults must be compile-time constants — same pattern as <paramref name="presenceTimeout"/>.</param>
     /// <param name="traffic">(plan sqlite-storage-and-server-dashboard task 07) Optional per-node byte ledger tapped from both relay paths next to the AccountExitTraffic call sites — its exit subset reconciles with the Devices column while its totals cover all relayed frames. null = tap disabled (every direct-construction test + any host without metrics wiring): one volatile-null check per frame, zero added work.</param>
     /// <param name="floodGuard">(plan server-admission-hardening #213) The admission budget for the coordination ports — new connections, handshakes, rekeys, UDP trial decryptions — plus the per-source throttle for the always-on connection log lines. The gates are unconditional (spec #236 deleted the off switch); null = production defaults (home-lab-generous rates). Read once at construction.</param>
-    public CoordinationServer(HostedNetwork network, KeyPair serverKey, int tcpPort, int udpPort, Func<string, ClientEntry?> clientLookup, Action<string, string>? persistAssignedIp = null, IReadOnlyList<(string NodeIdHex, string Ip)>? assignedIps = null, TimeSpan? presenceTimeout = null, Action<string>? diag = null, Action<IPEndPoint>? endpointObserved = null, Action<LogLevel, string>? log = null, TimeSpan? firstFrameTimeout = null, TrafficLedger? traffic = null, FloodGuardOptions? floodGuard = null)
+    /// <param name="time">(spec #433) The clock every elapsed-time decision reads — presence freshness (the reaper), lease age and the management plane's Online flag — through its MONOTONIC timestamps (GetTimestamp / GetElapsedTime), with wall-clock values (the Tai64N sanity checks, the displayed LastSeenUtc) through GetUtcNow(). TimeProvider.System in production; a test swaps in a provider whose wall clock it can step (HeartbeatClockTests) — the seam #318 gave the client's control link, so a server clock step can neither mass-evict a pinging fleet nor freeze the reaper.</param>
+    public CoordinationServer(HostedNetwork network, KeyPair serverKey, int tcpPort, int udpPort, Func<string, ClientEntry?> clientLookup, Action<string, string>? persistAssignedIp = null, IReadOnlyList<(string NodeIdHex, string Ip)>? assignedIps = null, TimeSpan? presenceTimeout = null, Action<string>? diag = null, Action<IPEndPoint>? endpointObserved = null, Action<LogLevel, string>? log = null, TimeSpan? firstFrameTimeout = null, TrafficLedger? traffic = null, FloodGuardOptions? floodGuard = null, TimeProvider? time = null)
     {
         if (!NetworkInfo.IsSafeLabel(network.Id))
         {
@@ -383,6 +399,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         _endpointObserved = endpointObserved;
         _traffic = traffic; // null = per-node byte tap disabled (see ctor param doc)
         _presenceTimeout = presenceTimeout ?? TimeSpan.FromSeconds(45);
+        _time = time ?? TimeProvider.System; // (#433) the monotonic-liveness seam — production keeps the system clock
         _flood = new FloodGuard(floodGuard ?? new FloodGuardOptions());
         _net = new Net(network);
         if (assignedIps is not null)
@@ -575,7 +592,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                     break; // peer closed
                 }
 
-                self.LastSeenUtc = DateTime.UtcNow; // any frame — including pings — proves the member is alive
+                Touch(self); // any frame — including pings — proves the member is alive (#433: Touch stamps the monotonic liveness stamp the reaper reads)
 
                 switch (msg)
                 {
@@ -766,9 +783,9 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 {
                     // The identity was rotated or revoked while this handshake was in flight — nothing binds.
                 }
-                else if (!Tai64N.IsSane(incoming.Timestamp, DateTime.UtcNow))
+                else if (!Tai64N.IsSane(incoming.Timestamp, _time.GetUtcNow().UtcDateTime))
                 {
-                    refuse = "handshake timestamp too far in the future (client clock more than 5 min ahead)"; // #212: refusing keeps the floor honest — a future stamp must never lock the node out of every later handshake
+                    refuse = "handshake timestamp too far in the future (client clock more than 5 min ahead)"; // #212: refusing keeps the floor honest — a future stamp must never lock the node out of every later handshake; #433: the wall value rides the server's TimeProvider so the seam owns every clock read in this file
                 }
                 else if (_lastHandshakeTs.TryGetValue(keyNodeId, out var floor) && !floor.TryAdmit(incoming.Timestamp, Tai64N.MaxFutureSkew))
                 {
@@ -825,7 +842,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             member.DataToken = RandomNumberGenerator.GetBytes(32); // plan tcp-data-transport: fresh per registration — a previous registration's token no longer opens links
             replaced = member.ControlConn is { } old && old != client ? old : null; // an older live connection of this node: its session is superseded
             member.ControlConn = client;   // (re)bind the live control connection
-            member.LastSeenUtc = DateTime.UtcNow; // the registration IS liveness evidence: a reused member (the #242 race winner) must not carry its pre-rebind stale stamp into the next sweep, or the just-won session would be reaped again one tick later
+            Touch(member); // the registration IS liveness evidence: a reused member (the #242 race winner) must not carry its pre-rebind stale stamp into the next sweep, or the just-won session would be reaped again one tick later (#433: Touch stamps both liveness stamps)
             member.ControlStream = null;   // bound to the new session below, while we hold the send gate
             member.Session = null;
             CloseUdpSessionLocked(member); // the superseded session's datagram keys stop opening anything right now
@@ -960,9 +977,9 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 {
                     refuse = "session superseded";
                 }
-                else if (!Tai64N.IsSane(responder!.Timestamp, DateTime.UtcNow))
+                else if (!Tai64N.IsSane(responder!.Timestamp, _time.GetUtcNow().UtcDateTime))
                 {
-                    refuse = "rekey timestamp too far in the future (client clock more than 5 min ahead)"; // #212: same bound as the connection handshake; nothing is installed and the floor never advances
+                    refuse = "rekey timestamp too far in the future (client clock more than 5 min ahead)"; // #212: same bound as the connection handshake; nothing is installed and the floor never advances (#433: the wall value rides the server's TimeProvider)
                 }
                 else if (_lastHandshakeTs.TryGetValue(member.NodeIdHex, out var floor) && !floor.TryAdmit(responder!.Timestamp, Tai64N.MaxFutureSkew))
                 {
@@ -1034,6 +1051,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         }
         net.Leases.Remove(reg.NodeIdHex);                               // active again — no longer a candidate for reuse by someone else
         var m = new Member(reg.NodeIdHex, reg.PubKeyHex, ip, reg.Hostname, reg.Gateway);
+        Touch(m); // the liveness clock starts fresh at creation (#433) — the stamps carry no wall-clock initializer, Touch is their only writer
         net.Members[reg.NodeIdHex] = m;
         persist = !string.Equals(persisted, ip, StringComparison.Ordinal); // #432: only a changed address is worth a write-back
         return m;
@@ -1068,7 +1086,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         }
 
         net.Leases.Remove(nodeIdHex); // expired or not, it's consumed either way (caller falls back to a fresh allocation when expired)
-        return DateTime.UtcNow - lease.Utc <= LeaseTtl ? lease.Ip : null;
+        return _time.GetElapsedTime(lease.Ts) <= LeaseTtl ? lease.Ip : null; // (#433) monotonic age — a wall-clock step can neither expire a fresh lease early nor keep a stale one alive
     }
 
     /// <summary>A client selected a preferred exit-node gateway. Store the preference — exit routing consults it.</summary>
@@ -1329,7 +1347,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                     break; // clean EOF
                 }
 
-                member.LastSeenUtc = DateTime.UtcNow; // link traffic proves liveness like control frames do
+                Touch(member); // link traffic proves liveness like control frames do (#433)
                 if (!session.TryOpenLink(frame, out var env)) // the bound session's link key — no trial on a link
                 {
                     Interlocked.Increment(ref _linkDropped);
@@ -1527,7 +1545,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 List<(string Id, Member Snap, TcpClient? Conn)> stale = [];
                 lock (_gate)
                 {
-                    stale.AddRange(_net.Members.Values.Where(m => DateTime.UtcNow - m.LastSeenUtc > _presenceTimeout).Select(m => (m.NodeIdHex, m, m.ControlConn)));
+                    stale.AddRange(_net.Members.Values.Where(m => _time.GetElapsedTime(m.LastSeenTs) > _presenceTimeout).Select(m => (m.NodeIdHex, m, m.ControlConn))); // (#433) monotonic elapsed time — a wall-clock step neither mass-evicts a pinging fleet (forward) nor freezes the sweep (backward)
                 }
 
                 foreach (var (id, snap, conn) in stale)
@@ -1582,7 +1600,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 gone = m;
                 overlayIp = m!.OverlayIp; hostname = m.Hostname ?? "";
                 CloseUdpSessionLocked(m); // control EOF / eviction / revoke: UDP lookups for this session miss from now on
-                _net.Leases[nodeIdHex] = (overlayIp, DateTime.UtcNow); // lease the address for a quick reconnect
+                _net.Leases[nodeIdHex] = (overlayIp, _time.GetTimestamp()); // lease the address for a quick reconnect (#433: monotonic stamp — TakeLeaseLocked ages it on the same provider)
                 _traffic?.SetMember(nodeIdHex, present: false, gateway: false); // task 07 mirror: departure clears exit classification under the same gate (pending byte counters survive until TakeDelta)
             }
         }
@@ -1702,8 +1720,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
 
     private DeviceStatus ToStatus(Member m) => new(
         m.NodeIdHex, m.DirectoryName.Length > 0 ? m.DirectoryName : m.Hostname ?? "", m.OverlayIp,
-        Online: DateTime.UtcNow - m.LastSeenUtc <= _presenceTimeout,
-        LastSeenUtc: m.LastSeenUtc,
+        Online: _time.GetElapsedTime(m.LastSeenTs) <= _presenceTimeout, // (#433) the same monotonic measurement the reaper uses — the flag and the eviction can never disagree across a clock step
+        LastSeenUtc: m.LastSeenUtc, // display-only wall stamp (#433): it may jump with a clock step; no decision reads it
         Gateway: m.IsGateway,
         GatewayClaimed: m.GatewayClaimed, // display-only: the UI must see an unapproved claim to offer the toggle (#213)
         ClientVersion: m.ClientVersion ?? "",
