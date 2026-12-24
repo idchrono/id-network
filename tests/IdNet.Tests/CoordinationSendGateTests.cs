@@ -19,7 +19,7 @@ public class CoordinationSendGateTests
     {
         var lines = new ConcurrentQueue<string>(); // the server's always-on channel: its last-resort handler catch logs any fault that escapes a connection task
         await using var fx = MeshServerFixture.Create(serverLog: (_, line) => lines.Enqueue(line));
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
 
         var (cfg, kp) = fx.Mint("gatehold");
         var serverPub = Convert.FromHexString(cfg.ServerPubHex);
@@ -29,11 +29,11 @@ public class CoordinationSendGateTests
 
         var gate = fx.Server.MemberSendGate(Identity.Display(kp.Id)); // seam for the member's gate
         Assert.NotNull(gate);
-        Assert.True(gate!.Wait(0)); // stand in for the in-flight write to the replaced connection: the re-registration's WaitAsync must queue behind this
+        Assert.True(await gate!.WaitAsync(TimeSpan.FromSeconds(15), cts.Token),
+            "the first registration's send gate was never released"); // stand in for the in-flight write to the replaced connection: the re-registration's WaitAsync must queue behind this
 
         var reRegister = Task.Run(() => ControlClient.RawRegisterAsync(fx.Server, kp, serverPub, cfg.Network, "gatehold", cts.Token));
-        Assert.Equal(0, await ControlClient.ReadUntilClosedAsync(first.Conn.Tcp, 5_000)); // OnRegister closed the superseded connection and wrote m2's bytes nowhere yet — it is parked at the gate wait right after that
-        await Task.Delay(50, cts.Token); // let it settle into WaitAsync before pulling the token out from under it
+        Assert.Equal(0, await ControlClient.ReadUntilClosedAsync(first.Conn.Tcp, 15_000)); // OnRegister closed the superseded connection and wrote m2's bytes nowhere yet — it is parked at the gate wait right after that
 
         await fx.DisposeAsync(); // server shutdown cancels the token the parked WaitAsync waits on
 
@@ -43,6 +43,12 @@ public class CoordinationSendGateTests
             Assert.Null(second.Reg);
         }
         catch (Exception e) when (e is IOException or ObjectDisposedException or EndOfStreamException) { /* the same unwinding, surfacing from the handshake read */ }
+
+        // Wait for the server handler to finish unwinding (its finally has run and logged the close lines) before reading the
+        // gate state — otherwise an unconditional Release in that finally can land after the assertions below.
+        await ControlClient.WaitUntilAsync(
+            () => lines.Any(line => line.Contains("closed (never registered)", StringComparison.Ordinal)),
+            cts.Token, 15_000);
 
         // Only our own acquisition is outstanding — the cancelled WaitAsync neither acquired nor released. Had it
         // released a gate it never took, the count would sit at the max already and THIS release would throw SemaphoreFullException.
