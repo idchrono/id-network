@@ -4,8 +4,11 @@ title: macOS client (idnet-client-mac)
 description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, the session resolver on loopback:53 with the active network service''s DNS pointed at it (snapshotted to dns-override.json, restored on teardown/crash, proven through the system resolver), runtime pf anchors (leak guard, exit-node NAT; the app-direct pair and the retired DNS rdr anchor are cleanup-only), per-app routing by socket-owner lookup, userspace termination relay for "this device", launchd service.'
 tags: [macos, client]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-23T18:41:27+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-12-24T04:10:00+05:00 }
 sources:
+  - id: spec-495
+    resource: https://github.com/idchrono/id-network/issues/495
+    title: 'OpenWrt: the DNS redirect proof probes `.invalid`, which dnsmasq answers locally under default `boguspriv` — probe the `.idnet` zone and retry across the dnsmasq restart'
   - id: issue-421
     resource: https://github.com/idchrono/id-network/issues/421
     title: 'macOS: the network-change watch silently never starts — import SystemConfiguration/CoreFoundation by absolute framework path, log the start'
@@ -290,12 +293,14 @@ mDNSResponder obeys: it resolves through the active network service's DNS server
     back, and `dns-override.json` ends up listing exactly the services currently overridden (offline → all restored and
     the file deleted).
   - **It is proven through the system resolver, not assumed.** After the apply, `Engine.ProveSystemDnsRedirect` resolves
-    one fresh `idnet-probe-<16 hex>.invalid` through `Dns.GetHostAddressesAsync` — mDNSResponder, not this process's
-    socket — and requires the session resolver to **count** it (`DnsServer.Counters.Queries`) within 2 s; NXDOMAIN,
+    fresh `idnet-probe-<16 hex>.idnet` names (the resolver's own zone, forwarded by every forwarding resolver; #495 —
+    each name gets a 250 ms attempt window and a new one is re-issued across the 2 s budget) through
+    `Dns.GetHostAddressesAsync` — mDNSResponder, not this process's
+    socket — and requires the session resolver to **count** one (`DnsServer.Counters.Queries`) within 2 s; NXDOMAIN,
     REFUSED and a forwarded answer all count. A miss restores the previous servers **at once**, records the layer word
     `system DNS does not reach the session resolver (…)` and degrades the session to `system` (`observationActive: false`,
-    the layer in `observationInertReason`, the `domain` rows say they are inert) — no retry, because the override was
-    installed and the OS still answered elsewhere. The plain-forwarder source-port escape is gone with the `rdr`: a plain
+    the layer in `observationInertReason`, the `domain` rows say they are inert) — no install retry, because the override
+    was installed and the OS still answered elsewhere. The plain-forwarder source-port escape is gone with the `rdr`: a plain
     entry dials its configured address directly and the OS resolver override never sees it.
   - **Restore.** Disconnect (`TeardownDnsRedirect` → `MacDnsOverride.Remove`) sets every recorded service back to its
     saved list by name, flushes and deletes `dns-override.json`; `cleanup-routing` does the same for a killed session and

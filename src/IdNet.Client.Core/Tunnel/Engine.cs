@@ -282,6 +282,12 @@ public sealed class Engine
     /// (<see cref="IClientPlatform.DnsRedirectUsesSystemResolver"/>). See <see cref="ProveSystemDnsRedirect"/>.</summary>
     internal Func<string, CancellationToken, Task>? SystemDnsProbeSender { get; set; }
 
+    /// <summary>Test seam for the per-attempt cancellation timer of the system-resolver proof (spec #495): null in
+    /// production arms <see cref="CancellationTokenSource.CancelAfter(TimeSpan)"/> with the attempt window; a test may
+    /// suppress the timer so the explicit <c>Cancel()</c> of an abandoned lookup is isolated from the timer race. See
+    /// <see cref="ProveSystemDnsRedirect"/>.</summary>
+    internal Action<CancellationTokenSource, TimeSpan>? SystemDnsProbeAttemptTimer { get; set; }
+
     // ---- client DNS egress seams (plan dns-two-mode-unification) — production keeps the defaults; tests script them -------
 
     /// <summary>Pre-resolves the DoH provider host at connect time (before any TUN/routing/redirection exists). Null = plain
@@ -1604,6 +1610,10 @@ public sealed class Engine
     /// Approach §3: bounded and short — the query has to leave the OS cache and reach us, which takes milliseconds).</summary>
     private static readonly TimeSpan SystemDnsProbeBudget = TimeSpan.FromSeconds(2);
 
+    /// <summary>How long one fresh probe query gets before the next one is issued (spec #495: a transient restart window
+    /// after the platform re-applies its resolver list must not fail the whole proof).</summary>
+    private static readonly TimeSpan SystemDnsProbeAttemptWindow = TimeSpan.FromMilliseconds(250);
+
     /// <summary>Proves the install the way THIS platform's redirect actually works: a system-resolver override is proven by
     /// a query through the OS's own resolver (spec #322), every kernel redirection by #312's loopback-stub dial (or by the
     /// install itself where the platform can read its own state back). Caller holds <c>_dnsGate</c>.</summary>
@@ -1619,32 +1629,79 @@ public sealed class Engine
     }
 
     /// <summary>Proves a system-resolver override THROUGH the system resolver (spec #322, Approach §3 — the macOS form,
-    /// replacing #312's loopback dial there): a fresh <c>idnet-probe-&lt;16 hex&gt;.invalid</c> resolved by the OS's own
-    /// resolver (mDNSResponder — <see cref="System.Net.Dns"/>, never this process's socket) must raise
-    /// <see cref="DnsServer.Counters.Queries"/> within <see cref="SystemDnsProbeBudget"/>. A counter, not a successful
-    /// answer: NXDOMAIN, REFUSED and a forwarded answer all count. A miss throws with
-    /// <see cref="SystemDnsProofLayerWord"/>, which the caller restores the previous servers and degrades on. Sets
-    /// <see cref="Session.DnsRedirectProven"/> on success. Caller holds <c>_dnsGate</c>.</summary>
+    /// replacing #312's loopback dial there): fresh <c>idnet-probe-&lt;16 hex&gt;.idnet</c> queries (spec #495: inside the
+    /// resolver's own zone, which every forwarding resolver must forward, rather than <c>.invalid</c>, which OpenWrt's
+    /// stock dnsmasq answers locally without forwarding) resolved by the OS's own resolver (<see cref="System.Net.Dns"/>,
+    /// never this process's socket) must raise <see cref="DnsServer.Counters.Queries"/> within
+    /// <see cref="SystemDnsProbeBudget"/>. Each fresh name gets a <see cref="SystemDnsProbeAttemptWindow"/> before the next
+    /// one is issued, so a transient restart window cannot fail the proof. A counter, not a successful answer: NXDOMAIN,
+    /// REFUSED and a forwarded answer all count. A miss throws with <see cref="SystemDnsProofLayerWord"/>, which the
+    /// caller restores the previous servers and degrades on. Sets <see cref="Session.DnsRedirectProven"/> on success.
+    /// Caller holds <c>_dnsGate</c>.</summary>
     private void ProveSystemDnsRedirect(Session s, DnsServer liveDns)
     {
         var before = liveDns.Counters.Queries;
-        var name = $"idnet-probe-{Guid.NewGuid().ToString("N")[..16]}.invalid"; // fresh every attempt: no cache may answer for us
         var deadline = DateTime.UtcNow + SystemDnsProbeBudget;
+        var name = "";
         try
         {
-            // Bounded twice: the OS lookup itself (a wedged mDNSResponder must not park the gate) and the counter wait below.
-            // A failing lookup is not a failure of the proof — the resolver's counter is the evidence.
-            var lookup = (SystemDnsProbeSender ?? SendSystemProbeAsync)(name, s.Cts.Token);
-            try { lookup.Wait(SystemDnsProbeBudget); } catch (AggregateException) { /* NXDOMAIN / refused / no resolver — the counter decides */ }
-            while (liveDns.Counters.Queries == before)
+            while (true)
             {
                 s.Cts.Token.ThrowIfCancellationRequested(); // the session is going away — do not hold the gate for the rest of the budget
-                if (DateTime.UtcNow > deadline)
+                var now = DateTime.UtcNow;
+                if (now > deadline)
                 {
                     throw new TimeoutException($"the session resolver never counted the query within {SystemDnsProbeBudget.TotalSeconds:0.#} s");
                 }
 
-                Thread.Sleep(25); // the DNS gate's thread, not the control plane — the install already blocks here
+                name = $"idnet-probe-{Guid.NewGuid().ToString("N")[..16]}.idnet"; // fresh every attempt: no cache may answer for us
+                var attemptWindow = deadline - now < SystemDnsProbeAttemptWindow ? deadline - now : SystemDnsProbeAttemptWindow;
+                var attemptDeadline = now + attemptWindow;
+                using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(s.Cts.Token);
+                if (SystemDnsProbeAttemptTimer is { } armAttemptTimer)
+                {
+                    armAttemptTimer(attemptCts, attemptWindow);
+                }
+                else
+                {
+                    attemptCts.CancelAfter(attemptWindow);
+                }
+                // Bounded twice: the OS lookup itself (a wedged resolver must not park the gate past the attempt window)
+                // and the counter poll below. A failing lookup is not a failure of the proof — the resolver's counter is the evidence.
+                Task? lookup = null;
+                try { lookup = (SystemDnsProbeSender ?? SendSystemProbeAsync)(name, attemptCts.Token); }
+                catch (OperationCanceledException) when (s.Cts.IsCancellationRequested) { throw; }
+                catch { /* the counter decides; the next fresh name covers a transient failure */ }
+                if (lookup is not null)
+                {
+                    // A lookup the attempt window abandons must not surface an unobserved fault later.
+                    _ = lookup.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                    var completed = false;
+                    try { completed = lookup.Wait(attemptWindow); }
+                    catch (AggregateException) { completed = true; /* NXDOMAIN / refused / no resolver — the counter decides */ }
+                    catch (OperationCanceledException) { completed = true; /* the per-attempt or session window closed */ }
+                    if (!completed)
+                    {
+                        attemptCts.Cancel(); // disposal alone removes the timer without signalling the abandoned lookup
+                    }
+                }
+
+                while (liveDns.Counters.Queries == before)
+                {
+                    s.Cts.Token.ThrowIfCancellationRequested();
+                    if (DateTime.UtcNow >= attemptDeadline)
+                    {
+                        break; // this fresh name was not counted — try another one within the budget
+                    }
+
+                    Thread.Sleep(25); // the DNS gate's thread, not the control plane — the install already blocks here
+                }
+
+                if (liveDns.Counters.Queries != before)
+                {
+                    break; // the session resolver counted the probe
+                }
             }
         }
         catch (Exception ex)
@@ -1661,7 +1718,7 @@ public sealed class Engine
     private static async Task SendSystemProbeAsync(string name, CancellationToken ct)
     {
         try { await System.Net.Dns.GetHostAddressesAsync(name, ct).ConfigureAwait(false); }
-        catch (OperationCanceledException) { throw; } // the session is going away — the caller's guard owns it
+        catch (OperationCanceledException) { throw; } // the per-attempt window or the session closing cancelled the lookup — the caller re-issues a fresh probe and its guard owns the session token
         catch { /* the counter decides; a resolution failure is not a wiring failure */ }
     }
 
