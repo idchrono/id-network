@@ -116,22 +116,91 @@ public class SecurityServiceTests : IDisposable
     }
 
     [Fact]
-    public void Corrupt_File_Fails_Soft_To_Disabled()
+    public void Corrupt_File_Fails_Closed_With_A_Load_Error()
     {
         var path = PathFor("security.json");
         File.WriteAllText(path, "{ this is not json");
-        var warnings = new List<string>();
-        var svc = new SecurityService(path, log: (lvl, msg) => warnings.Add($"{lvl}:{msg}"));
-        Assert.False(svc.Enabled);
-        Assert.Contains(warnings, w => w.StartsWith("Warn:"));
+        var lines = new List<string>();
+        var svc = new SecurityService(path, log: (lvl, msg) => lines.Add($"{lvl}:{msg}"));
+        Assert.True(svc.Enabled); // gate stays up — the fail-open is gone (#439)
+        Assert.Equal("not valid JSON", svc.LoadError);
+        Assert.Contains(lines, l => l.StartsWith("Error:") && l.Contains("not valid JSON"));
+        Assert.DoesNotContain(lines, l => l.Contains("{ this is not json")); // no file bytes in the log
+        Assert.False(svc.TryAcceptLoginCode("123456", tokenOk: true)); // no code is accepted, even with the right token
     }
 
     [Fact]
-    public void Enabled_Without_Decodable_Secret_Loads_Disabled()
+    public void Enabled_Without_Decodable_Secret_Fails_Closed()
     {
         var path = PathFor("security.json");
         File.WriteAllText(path, """{"enabled":true,"secretBase32":"!!!"}""");
-        Assert.False(new SecurityService(path).Enabled); // a gate with no code can never open — refuse to arm it
+        var lines = new List<string>();
+        var svc = new SecurityService(path, log: (lvl, msg) => lines.Add($"{lvl}:{msg}"));
+        Assert.True(svc.Enabled); // gate stays up (#439)
+        Assert.Equal("enabled without a decodable secret", svc.LoadError);
+        Assert.Contains(lines, l => l.StartsWith("Error:") && l.Contains("enabled without a decodable secret"));
+        Assert.False(svc.TryAcceptLoginCode("123456", tokenOk: true)); // the token alone must not open the gate
+    }
+
+    [Fact]
+    public void Empty_File_Fails_Closed()
+    {
+        var path = PathFor("security.json");
+        File.WriteAllText(path, ""); // zero-length file after a crash
+        var lines = new List<string>();
+        var svc = new SecurityService(path, log: (lvl, msg) => lines.Add($"{lvl}:{msg}"));
+        Assert.True(svc.Enabled); // gate stays up (#439)
+        Assert.Equal("empty", svc.LoadError);
+        Assert.Contains(lines, l => l.StartsWith("Error:") && l.Contains("empty"));
+        Assert.False(svc.TryAcceptLoginCode("123456", tokenOk: true)); // the token alone must not open the gate
+    }
+
+    [Fact]
+    public void Unreadable_File_Fails_Closed()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // no POSIX mode bits on Windows — the "service user cannot read it" state is built with chmod (the suite's host is Linux; the production analogue is a file that lost its read permission)
+        }
+
+        var path = PathFor("security.json");
+        File.WriteAllText(path, "{}");
+        var lines = new List<string>();
+        try
+        {
+            File.SetUnixFileMode(path, UnixFileMode.None); // 000 (#439): the file exists but the service user cannot read it
+
+            try
+            {
+                File.ReadAllText(path);
+                return; // the OS still lets this process read it (root runner / mode bits not enforced) — the denied read cannot be produced here
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException) { /* precondition holds: the read is refused */ }
+
+            var svc = new SecurityService(path, log: (lvl, msg) => lines.Add($"{lvl}:{msg}"));
+            Assert.True(svc.Enabled); // gate stays up (#439)
+            Assert.StartsWith("unreadable:", svc.LoadError);
+            Assert.Single(lines, l => l.StartsWith("Error:") && l.Contains("unreadable")); // exactly one Error line, naming the class
+            Assert.DoesNotContain(lines, l => l.Contains("{}")); // no file bytes in the log
+            Assert.False(svc.TryAcceptLoginCode("123456", tokenOk: true)); // no code is accepted, even with the right token
+        }
+        finally
+        {
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite); // restore so the temp dir cleanup is not surprised
+        }
+    }
+
+    [Fact]
+    public void Null_Document_Fails_Closed()
+    {
+        var path = PathFor("security.json");
+        File.WriteAllText(path, "null"); // the literal JSON null: it parses, but deserializes to a null document (#439)
+        var lines = new List<string>();
+        var svc = new SecurityService(path, log: (lvl, msg) => lines.Add($"{lvl}:{msg}"));
+        Assert.True(svc.Enabled); // gate stays up (#439)
+        Assert.Equal("empty", svc.LoadError);
+        Assert.Contains(lines, l => l.StartsWith("Error:") && l.Contains("empty"));
+        Assert.False(svc.TryAcceptLoginCode("123456", tokenOk: true)); // the token alone must not open the gate
     }
 
     // ---- TOTP lifecycle --------------------------------------------------------------------------
