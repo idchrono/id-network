@@ -211,6 +211,71 @@ public class DnsServerTests
         }
     }
 
+    [Fact]
+    public void Sio_Udp_ConnReset_Is_The_Windows_Control_Code()
+    {
+        // Spec #434: SIO_UDP_CONNRESET is _WSAIOW(IOC_VENDOR, 12) = IOC_IN | IOC_VENDOR | 12 = 0x9800000C. The
+        // pre-fix 0x98000018 (_WSAIOW(IOC_VENDOR, 24)) is a DIFFERENT code — Windows rejected the IOControl and the
+        // empty catch swallowed it, so the tuning never applied. Pinned on every runner: the constant itself is
+        // platform-independent (only its effect is Windows-gated, in the test below).
+        Assert.Equal(unchecked((int)0x9800000C), DnsServer.SioUdpConnReset); // unchecked: the literal exceeds int.MaxValue
+    }
+
+    [Fact]
+    public async Task Windows_Resolver_Socket_Ignores_Icmp_Port_Unreachable()
+    {
+        // Spec #434 regression: pre-fix (f4a65376) the resolver socket's send to a closed port made its NEXT receive
+        // fail with ConnectionReset (WSAECONNRESET) — the tuning used the wrong control code, so Windows refused it.
+        // With SIO_UDP_CONNRESET (0x9800000C, 4-byte FALSE) the socket ignores the ICMP port-unreachable and the
+        // receive simply times out. Windows-gated like the rest of the platform pinning: off Windows datagram
+        // sockets never surface ICMP errors this way, so the test returns early.
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var reg = new InMemoryNetworkRegistry();
+        int deadPort;
+        using (var probe = new System.Net.Sockets.UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
+        {
+            deadPort = ((IPEndPoint)probe.Client.LocalEndPoint!).Port;
+        } // disposed — the port has no listener: a send to it draws an ICMP port-unreachable
+
+        var captured = new List<System.Net.Sockets.Socket>();
+        await using var dns = new DnsServer(reg, 0, socketTuner: captured.Add); // NOT started — no receive loop competes for the socket
+        var socket = Assert.Single(captured);
+
+        socket.SendTo([1], new IPEndPoint(IPAddress.Loopback, deadPort)); // draws the ICMP port-unreachable at this socket
+        socket.ReceiveTimeout = 500;
+        EndPoint remote = new IPEndPoint(IPAddress.Any, 0); // ReceiveFrom only takes ref EndPoint
+        var ex = Assert.Throws<System.Net.Sockets.SocketException>(() => socket.ReceiveFrom(new byte[64], ref remote));
+        Assert.Equal(System.Net.Sockets.SocketError.TimedOut, ex.SocketErrorCode); // ConnectionReset here == the tuning is still wrong
+    }
+
+    [Fact]
+    public async Task Windows_Tuning_Failure_Is_Diagnosed_And_Never_Fails_The_Bind()
+    {
+        // Spec #434: the pre-fix shape swallowed a refused SIO_UDP_CONNRESET tuning behind an empty catch, so the
+        // failure was invisible. The ctor's catch now emits one diag line instead — and the bind still never fails
+        // because of tuning (#171's loop survives the receive faults anyway, they just stop being prevented). Pinned
+        // by closing the socket in the seam before the tuning runs: the Windows IOControl then throws
+        // ObjectDisposedException and the ctor must complete with the line in the diag sink. Windows-gated like the
+        // rest of the platform pinning — off Windows the tuning block never runs, so the test returns early.
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var reg = new InMemoryNetworkRegistry();
+        var diag = new List<string>();
+        await using var dns = new DnsServer(reg, 0,
+            diag: diag.Add,
+            socketTuner: socket => socket.Close()); // closed before the tuning — IOControl then throws
+
+        Assert.True(dns.Port > 0); // the bind survived the refused tuning — port 0 resolved to an ephemeral one
+        Assert.Contains(diag, line => line.Contains("could not disable SIO_UDP_CONNRESET on the resolver socket", StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData("Alice Laptop", "alice-laptop")]
     [InlineData("my_host!!", "my-host")]

@@ -574,14 +574,23 @@ public sealed class DnsServer : IAsyncDisposable
             // instead — the loop's catch-all stays the safety net, not the mechanism. .NET exposes no enum member for
             // the control code (the runtime never disables it itself), so it goes raw. Best effort: a tuning failure
             // must never fail the bind.
-            try { _udp.Client.IOControl(SioUdpConnReset, new byte[] { 0 }, null); }
-            catch { /* the loop survives these faults since #171 anyway */ }
+            try { _udp.Client.IOControl(SioUdpConnReset, [0, 0, 0, 0], null); }
+            catch (Exception e)
+            {
+                // Spec #434: the pre-fix shape swallowed the failure behind an empty catch, so a refused tuning was
+                // invisible — one line makes it visible; the bind still never fails because of tuning (the #171 loop
+                // survives the faults anyway, they just stop being prevented).
+                _diag?.Invoke($"dns: could not disable SIO_UDP_CONNRESET on the resolver socket: {e.Message} — receive faults stay possible");
+            }
         }
     }
 
-    /// <summary><c>SIO_UDP_CONNRESET</c> (0x98000018) — <see cref="IOControlCode"/> has no member for it; input
-    /// <c>0</c> disables the ConnectionReset surfacing of ICMP port-unreachables on Windows datagram sockets.</summary>
-    private const IOControlCode SioUdpConnReset = unchecked((IOControlCode)0x98000018);
+    /// <summary><c>SIO_UDP_CONNRESET</c> — <c>_WSAIOW(IOC_VENDOR, 12)</c> = <c>IOC_IN (0x80000000) | IOC_VENDOR
+    /// (0x18000000) | 12</c> = <c>0x9800000C</c> (spec #434: the pre-fix <c>0x98000018</c> is <c>_WSAIOW(IOC_VENDOR,
+    /// 24)</c>, a different code — Windows rejected the call and the catch swallowed it, so the tuning never applied).
+    /// <see cref="IOControlCode"/> has no member for it; the 4-byte BOOL input <c>FALSE</c> (<c>[0, 0, 0, 0]</c>)
+    /// disables the ConnectionReset surfacing of ICMP port-unreachables on Windows datagram sockets.</summary>
+    internal const int SioUdpConnReset = unchecked((int)0x9800000C);
 
     public void Start()
     {
