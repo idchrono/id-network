@@ -90,6 +90,11 @@ switch (args[0])
 // ---- serve -------------------------------------------------------------------------
 int Serve(string[] a)
 {
+    // The process clock behind /api/auth/status's uptimeSeconds (#437): starts the moment serving begins, so the field
+    // counts from THIS server's start — Environment.TickCount64 counts from the host's boot, which survives restarts and
+    // showed days of host uptime after a systemctl restart. Handed to the web host below (WebOptions.Uptime).
+    var processClock = System.Diagnostics.Stopwatch.StartNew();
+
     // Removed built-in TLS deploy pins (spec #252): the subsystem is gone, so a unit or script still passing them must not
     // boot silently without TLS. Reject the flag wherever it appears in this invocation — the generic unknown-option arm
     // above only inspects args[0], while a unit's ExecStart carries the pin after --tcp/--udp/--data/--web-port (the
@@ -507,7 +512,9 @@ int Serve(string[] a)
                     // The temporary-files inventory behind the Maintenance card (spec #237 S4).
                     Temp: new IdNet.Server.Maintenance.TempFilesService(dataDir, backups),
                     // The Server updates card (spec #461): GET/POST /api/server/update* + the server-update SSE record.
-                    ServerUpdate: serverUpdate)
+                    ServerUpdate: serverUpdate,
+                    // The uptime clock behind /api/auth/status's uptimeSeconds (#437): the process clock from the top of Serve.
+                    Uptime: () => processClock.Elapsed)
                 { Host = webBind }; // settings.json webHost (default loopback) — the Web UI bind card persists the next boot's value here
                 web = new IdNet.Server.Web.WebServer(webOptions);
                 var effectiveBind = webBind;
