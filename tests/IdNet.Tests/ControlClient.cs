@@ -173,12 +173,13 @@ internal sealed class MeshServerFixture : IAsyncDisposable
         TrafficLedger? traffic = null, // plan sqlite-storage-and-server-dashboard task 07: wire the additive per-node byte tap (null = disabled, every pre-feature caller unchanged)
         TimeSpan? firstFrameTimeout = null, // bound on the first frame (m1 / data-link hello); null = the server's 30 s default
         Action<IdNet.Core.Logging.LogLevel, string>? serverLog = null, // the server's always-on lifecycle channel (refusal reasons land here)
-        FloodGuardOptions? floodGuard = null) // plan #213: admission budget override (null = production defaults; tests shrink rates or the log window — gates are unconditional since spec #236)
+        FloodGuardOptions? floodGuard = null, // plan #213: admission budget override (null = production defaults; tests shrink rates or the log window — gates are unconditional since spec #236)
+        TimeProvider? time = null) // spec #433: the server's clock seam — a test steps the wall clock while the monotonic one keeps running (null = TimeProvider.System)
     {
         var networks = new NetworkStore(null);
         var serverKey = KeyPair.Generate(); // a fresh server static key per fixture, like a first boot minting server-key.json
         var clients = new ClientStore(null, serverKey.Public);
-        return Build(networks, clients, serverKey, tcpPort, udpPort, presenceTimeout, serverDiag, traffic, firstFrameTimeout, serverLog, floodGuard);
+        return Build(networks, clients, serverKey, tcpPort, udpPort, presenceTimeout, serverDiag, traffic, firstFrameTimeout, serverLog, floodGuard, time);
     }
 
     /// <summary>Build a server around EXISTING stores — e.g. the same ClientStore across a restart, so minted records
@@ -196,9 +197,10 @@ internal sealed class MeshServerFixture : IAsyncDisposable
         TrafficLedger? traffic = null,
         TimeSpan? firstFrameTimeout = null,
         Action<IdNet.Core.Logging.LogLevel, string>? serverLog = null,
-        FloodGuardOptions? floodGuard = null)
+        FloodGuardOptions? floodGuard = null,
+        TimeProvider? time = null)
     {
-        var server = new CoordinationServer(networks.Snapshot(), serverKey, tcpPort, udpPort, clients.FindByNodeId, persistAssignedIp: clients.SetAssignedIp, assignedIps: clients.GetAssignedIps(), presenceTimeout: presenceTimeout, diag: serverDiag, traffic: traffic, firstFrameTimeout: firstFrameTimeout, log: serverLog, floodGuard: floodGuard);
+        var server = new CoordinationServer(networks.Snapshot(), serverKey, tcpPort, udpPort, clients.FindByNodeId, persistAssignedIp: clients.SetAssignedIp, assignedIps: clients.GetAssignedIps(), presenceTimeout: presenceTimeout, diag: serverDiag, traffic: traffic, firstFrameTimeout: firstFrameTimeout, log: serverLog, floodGuard: floodGuard, time: time);
         server.Start();
         clients.ClientRevoked += e => server.EvictMember(e.NodeIdHex); // production wiring: drop the live session
         clients.ClientGatewayApprovalChanged += e => server.UpdateGatewayApproval(e.NodeIdHex, e.Approved); // production wiring (#213): the live entry follows the record approval

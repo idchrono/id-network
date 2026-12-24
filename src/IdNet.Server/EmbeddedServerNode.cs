@@ -178,7 +178,8 @@ public sealed record ServerNodeIdentity(string NodeKeyHex, string ClientId, stri
 }
 
 /// <summary>Lifecycle of the embedded server node as the status surface sees it (plan server-embedded-exit-node step 2.3):
-/// disabled (never started / failed), starting (bootstrap + registration in flight), up (registered, overlay IP held,
+/// disabled (never started, failed — or a join attempt failed: between retries the state stays disabled carrying the
+/// LAST failure's reason, #433), starting (bootstrap + registration in flight), up (registered, overlay IP held,
 /// and serving the mesh-bound surfaces).</summary>
 public enum ServerNodeStatus { Disabled, Starting, Up }
 
@@ -247,7 +248,10 @@ public sealed record ExitNatEvidence(bool IpForwardOn, bool NatChainPresent, boo
 /// NON-FATAL: the node stays registered and Up with a recorded, logged reason (egress is broken, the node is not). Launched
 /// unconditionally from Program.cs Serve() — there is NO enable/disable path by plan decision (revoking the approval is the
 /// runtime control). NEVER fatal: any failure (no /dev/net/tun, refused join, registration timeout) degrades to a logged
-/// <c>[server-node]</c> state and coordination keeps running untouched.</summary>
+/// <c>[server-node]</c> state and coordination keeps running untouched. A refused join or a silent server is no longer
+/// terminal either (#433): the join retries on <see cref="MeshNode.ReconnectBackoff"/>'s ladder (1 s doubling to 30 s)
+/// until it succeeds or the server stops — between attempts the state reads Disabled with the last failure's reason,
+/// and a late success reaches the mesh listener through <see cref="OverlayIpChanged"/>.</summary>
 public sealed class EmbeddedServerNode : IAsyncDisposable
 {
     /// <summary>Budget for the first registration — same 15 s overlay-IP wait the client engine uses (Engine.PumpAsync).</summary>
@@ -274,9 +278,14 @@ public sealed class EmbeddedServerNode : IAsyncDisposable
     public string? NodeIdHex => _nodeIdHex;
     private volatile string? _nodeIdHex;
 
-    /// <summary>Completes once startup has settled either way (Up or Disabled) — it never faults, so awaiting is always safe. The
-    /// overlay-IP watch keeps running on its own task after this; Program.cs fire-and-forgets Startup.</summary>
-    public Task Startup => _startup ?? Task.CompletedTask;
+    /// <summary>Completes once startup has settled its FIRST state — Up, or the first join failure (#433): a node
+    /// retrying its join no longer holds Program.cs's await hostage. It never faults, so awaiting is always safe;
+    /// a node that joins LATE (after a failure settled it Disabled) raises <see cref="OverlayIpChanged"/> instead —
+    /// the mesh listener's rebind hook. The FULL startup task — retries included — is <see cref="_startup"/>, which
+    /// DisposeAsync awaits.</summary>
+    public Task Startup => _startupSettled.Task;
+
+    private readonly TaskCompletionSource _startupSettled = new(TaskCreationOptions.RunContinuationsAsynchronously); // (#433) settles on the FIRST settled state — Up or the first join failure — so Program.cs's await never blocks on a retrying node; a late success follows through OverlayIpChanged
 
     private readonly Action<LogLevel, string>? _log; // leveled lifecycle lines ([server-node]) — always on in production
     private readonly Action<string>? _nodeDiag;     // MeshNode's own event diag (the caller routes it to the debug level, like every other diag sink)
@@ -288,9 +297,11 @@ public sealed class EmbeddedServerNode : IAsyncDisposable
     private readonly TimeSpan _registrationTimeout;
     private readonly CancellationTokenSource _cts = new();
 
-    private Task? _startup;                         // assigned by Launch before it returns — Startup reads it after that point only
+    private Task? _startup;                         // the FULL startup task (retries included, #433) — assigned by Launch before it returns; DisposeAsync awaits it, Startup reads the earlier-settled _startupSettled instead
     private Task? _watch;                           // the overlay-IP reassignment loop (assigned once the node is up; cancelled via _cts)
     private volatile MeshNode? _node;               // set once constructed, disposed in DisposeAsync (MeshNode does not dispose the tun)
+    private CancellationTokenSource? _attemptCts;   // (#433) the in-flight join attempt's linked CTS — cancelled to tear a failed attempt down; disposed by DisposeAsync when the server stops mid-attempt
+    private string? _lastFailureReason;             // (#433) the reason NoteJoinFailure last logged — a repeat of the same reason logs Debug, a first or changed reason Warn
     private ITun? _tun;                             // owned from creation on: our device to close alongside the node
     private int _disposed;                          // 0/1 via Interlocked — Serve()'s finally and test teardown can both reach DisposeAsync
     private bool _natAttempted;                     // set before the setup runs (success or throw): only then does dispose drain its chains
@@ -307,7 +318,9 @@ public sealed class EmbeddedServerNode : IAsyncDisposable
     /// load-or-create the identity through <see cref="ServerNodeIdentity.TryLoadOrCreate"/>, join our own server over loopback with <see cref="DataTransport.Tcp"/> — through the same
     /// Noise IK control session as every client (its own record + <paramref name="serverPub"/>, plan per-client-keys), then apply
     /// host shape and the exit NAT once the overlay IP is up. Never throws: expected failures land as Disabled + a
-    /// logged reason.</summary>
+    /// logged reason. A refused join or a silent server is not terminal (#433): the join retries on
+    /// <see cref="MeshNode.ReconnectBackoff"/>'s ladder until it succeeds or the server stops; <see cref="Startup"/>
+    /// settles on the FIRST settled state and a late success raises <see cref="OverlayIpChanged"/>.</summary>
     /// <param name="serverPub">The server's static public key (server-key.json): the handshake key the node dials, exactly like a
     /// client config's <c>serverPubHex</c>.</param>
     /// <param name="log">Leveled lifecycle lines ([server-node]) — always on in production: up/IP reassigned/NAT on Info,
@@ -388,9 +401,11 @@ public sealed class EmbeddedServerNode : IAsyncDisposable
         }
     }
 
-    /// <summary>The whole startup sequence — identity, tun, registration, host shape, exit NAT, then the
-    /// overlay-IP watch. Any failure before "up" ends in <see cref="Disable"/>, except the NAT setup whose failure is only
-    /// recorded (the node stays Up); this method never propagates anything to <see cref="_startup"/>.</summary>
+    /// <summary>The whole startup sequence — identity, tun, the join (retried on <see cref="MeshNode.ReconnectBackoff"/>'s
+    /// ladder until it succeeds or the server stops, #433), host shape, exit NAT, then the overlay-IP watch. Any failure
+    /// before "up" ends in <see cref="Disable"/>, except the NAT setup whose failure is only recorded (the node stays Up)
+    /// and a failed join attempt between retries, which lands as <see cref="NoteJoinFailure"/> (Disabled + the reason
+    /// while the next attempt waits); this method never propagates anything to <see cref="_startup"/>.</summary>
     private async Task RunAsync(ClientStore clients, string dataDir, byte[] serverPub, int tcpPort, int udpPort)
     {
         State.SetStarting(); // observable while bootstrap + registration are in flight; a failure flips it back to Disabled with the reason
@@ -408,31 +423,77 @@ public sealed class EmbeddedServerNode : IAsyncDisposable
             var tun = _createTun(); // production: LinuxTun — a TunException here (no /dev/net/tun, no CAP_NET_ADMIN) is THE degradation case: logged disabled state below, server keeps serving
             _tun = tun;             // owned from creation on: MeshNode never disposes the ITun it was handed
 
-            var node = new MeshNode(KeyPair.FromPrivate(Convert.FromHexString(identity.NodeKeyHex)), serverPub, tun, new MeshNode.Options(
-                ServerControlTcp: new IPEndPoint(IPAddress.Loopback, tcpPort), // our own CoordinationServer over loopback — the same sealed IK control session as every client (there is no plain control mode)
-                ServerUdp: new IPEndPoint(IPAddress.Loopback, udpPort),        // unused while the tcp data-link holds; WhoAmI probing stays silent on this transport (MeshNode.WhoAmILoopAsync skips it under Tcp)
-                Transport: DataTransport.Tcp,                                  // frames ride the data-link to our own server, which relays them like every other member's (the data plane is relay-only) — no UDP presence on loopback
-                AdvertiseGateway: true,                                        // the built-in exit: the claim is ALWAYS advertised; the effective role is claim && approval (#213) — inactive until the operator approves the `server` record
-                FullTunnel: false,                                             // never a default route from here: this node forwards members' packets, it never routes the host's own traffic through the tunnel
-                NetworkId: NetworkInfo.DefaultNetworkId, Name: identity.Name, Diag: _nodeDiag));
-            _node = node;
-
-            // The Engine.PumpAsync pattern: surface the REAL registration fault instead of letting it masquerade as an overlay-IP timeout. OverlayIp is set by ApplyRegistration during StartAsync.
-            var startTask = node.StartAsync(_cts.Token);
-            var ipWait = NetConfig.WaitForOverlayIpAsync(() => node.OverlayIp, _registrationTimeout); // the same "registered" signal clients poll for
-            if (await Task.WhenAny(startTask, ipWait).ConfigureAwait(false) == startTask && startTask.IsFaulted)
+            // (#433) The join retries on the client supervisor's own ladder (MeshNode.ReconnectBackoff: 1 s doubling to
+            // 30 s) until it succeeds or the server stops: a refused join (admission budget spent, device revoked…) or a
+            // silent server no longer strands the node Disabled forever. Every attempt is a fresh MeshNode on the SAME
+            // tun (the failed one is disposed before the next dials); between attempts the state reads Disabled with the
+            // LAST failure's reason and Startup has already settled — a late success reaches the mesh listener through
+            // OverlayIpChanged below. Terminal failures (no identity, no tun, a cancelled stop) never reach this loop.
+            MeshNode? node = null;
+            IPAddress? ip = null;
+            var attempt = 0;
+            while (true)
             {
-                var reason = FailureReason(startTask); // null when the fault was our own cancellation — a graceful stop, not an error
-                if (reason is not null)
+                attempt++;
+                var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token); // the attempt's own cancellation — cancelled to tear a failed attempt down without touching the node's shutdown token
+                _attemptCts = attemptCts;
+                node = new MeshNode(KeyPair.FromPrivate(Convert.FromHexString(identity.NodeKeyHex)), serverPub, tun, new MeshNode.Options(
+                    ServerControlTcp: new IPEndPoint(IPAddress.Loopback, tcpPort), // our own CoordinationServer over loopback — the same sealed IK control session as every client (there is no plain control mode)
+                    ServerUdp: new IPEndPoint(IPAddress.Loopback, udpPort),        // unused while the tcp data-link holds; WhoAmI probing stays silent on this transport (MeshNode.WhoAmILoopAsync skips it under Tcp)
+                    Transport: DataTransport.Tcp,                                  // frames ride the data-link to our own server, which relays them like every other member's (the data plane is relay-only) — no UDP presence on loopback
+                    AdvertiseGateway: true,                                        // the built-in exit: the claim is ALWAYS advertised; the effective role is claim && approval (#213) — inactive until the operator approves the `server` record
+                    FullTunnel: false,                                             // never a default route from here: this node forwards members' packets, it never routes the host's own traffic through the tunnel
+                    NetworkId: NetworkInfo.DefaultNetworkId, Name: identity.Name, Diag: _nodeDiag));
+                _node = node;
+
+                // The Engine.PumpAsync pattern: surface the REAL registration fault instead of letting it masquerade as an overlay-IP timeout. OverlayIp is set by ApplyRegistration during StartAsync.
+                var startTask = node.StartAsync(attemptCts.Token);
+                var ipWait = NetConfig.WaitForOverlayIpAsync(() => node.OverlayIp, _registrationTimeout); // the same "registered" signal clients poll for
+                if (await Task.WhenAny(startTask, ipWait).ConfigureAwait(false) == startTask && startTask.IsFaulted)
                 {
-                    Disable(reason);
-                    return;
+                    var reason = FailureReason(startTask); // null when the fault was our own cancellation — a graceful stop, not an error
+                    if (reason is not null)
+                    {
+                        if (!await FailAttemptAsync(node, attemptCts, startTask, reason, attempt).ConfigureAwait(false))
+                        {
+                            return; // stopped mid-backoff: the graceful stop owns the state from here
+                        }
+
+                        continue; // next rung of the ladder
+                    }
+                    // reason null: the fault was our own cancellation — fall through to the stopped-before-registration check below (terminal)
                 }
+
+                ip = _cts.IsCancellationRequested ? null : await ipWait.ConfigureAwait(false); // registered (ip set), budget expired (null), or stopped before that
+                if (ip is null)
+                {
+                    if (_cts.IsCancellationRequested)
+                    {
+                        Disable("stopped before registration completed"); // terminal: DisposeAsync cancelled us — the ladder stops with the process
+                        return;
+                    }
+
+                    // The budget expired without an overlay IP (#433): our own server refused the join or did not answer —
+                    // the same retryable shape as a faulted StartAsync, so it climbs the ladder instead of settling Disabled.
+                    if (!await FailAttemptAsync(node, attemptCts, startTask, $"no overlay IP within {(int)_registrationTimeout.TotalSeconds} s — our own server refused the join or did not answer on loopback", attempt).ConfigureAwait(false))
+                    {
+                        return; // stopped mid-backoff
+                    }
+
+                    continue;
+                }
+
+                // Registered. StartAsync may still be running (the data-link comes up after registration and its
+                // supervisor retries on its own schedule) — observe its eventual completion so a cancellation fault at
+                // teardown never lands unobserved.
+                _ = ObserveAsync(startTask);
+                break;
             }
 
-            var ip = _cts.IsCancellationRequested ? null : await ipWait.ConfigureAwait(false); // registered (ip set), budget expired (null), or stopped before that
-            if (_cts.IsCancellationRequested && ip is null) { Disable("stopped before registration completed"); return; }
-            if (ip is null) { Disable($"no overlay IP within {(int)_registrationTimeout.TotalSeconds} s — our own server refused the join or did not answer on loopback"); return; }
+            if (node is null || ip is null)
+            {
+                return; // unreachable today — the loop breaks only with a registered node + IP; keeps the up sequence's null analysis honest
+            }
 
             // Host shape: address + aggregate overlay-subnet route ONLY (ServerNodeIface.Configure → NetConfig.ConfigureInterface):
             // no default route, no DNS. Skipped entirely when the tun factory was overridden so tests never touch host routing;
@@ -480,6 +541,15 @@ public sealed class EmbeddedServerNode : IAsyncDisposable
             State.SetUp(ip); // the status surface (step 2.3) reads this
             _log?.Invoke(LogLevel.Info, $"[server-node] server node up at {ip}");
             _watch = Task.Run(() => WatchIpAsync(node, tun, ip), _cts.Token);
+
+            // (#433) A LATE success: Startup already settled Disabled on the first join failure, so Program.cs's await
+            // returned without binding — raise the mesh listener's rebind hook with the address the node now holds. On a
+            // first-attempt success Startup has NOT settled yet (this method is still running), so the event stays silent
+            // and Program.cs binds from the settled Up state exactly as before.
+            if (_startupSettled.Task.IsCompleted)
+            {
+                RaiseOverlayIpChanged(ip);
+            }
         }
         catch (OperationCanceledException) when (_cts.IsCancellationRequested)
         {
@@ -488,6 +558,10 @@ public sealed class EmbeddedServerNode : IAsyncDisposable
         catch (Exception ex) // ANY failure — no tun, refused join, corrupt key, store trouble: a logged disabled state, never fatal to the coordination process (AC)
         {
             Disable(ex.Message.Length > 0 ? ex.Message : ex.GetType().Name);
+        }
+        finally
+        {
+            _startupSettled.TrySetResult(); // the first settled state is final for Startup (#433): Up here, or whatever Disable/NoteJoinFailure already landed — idempotent either way
         }
     }
 
@@ -560,7 +634,60 @@ public sealed class EmbeddedServerNode : IAsyncDisposable
     private void Disable(string reason)
     {
         State.SetDisabled(reason);
+        _startupSettled.TrySetResult(); // Startup settles on the FIRST settled state (#433) — idempotent when NoteJoinFailure already settled it
         _log?.Invoke(LogLevel.Warn, $"[server-node] embedded server node unavailable — {reason}");
+    }
+
+    /// <summary>Records a failed join attempt WITHOUT ending the node (#433): Disabled with the reason while the next
+    /// attempt waits on its <see cref="MeshNode.ReconnectBackoff"/> rung, Startup settles on this first state, and the
+    /// log line warns on the first failure or a changed reason — repeats of the same reason log at Debug so a long
+    /// outage does not spam Warn.</summary>
+    private void NoteJoinFailure(string reason)
+    {
+        State.SetDisabled(reason);
+        _startupSettled.TrySetResult();
+        if (string.Equals(reason, _lastFailureReason, StringComparison.Ordinal))
+        {
+            _log?.Invoke(LogLevel.Debug, $"[server-node] embedded server node unavailable — {reason}");
+        }
+        else
+        {
+            _lastFailureReason = reason;
+            _log?.Invoke(LogLevel.Warn, $"[server-node] embedded server node unavailable — {reason}");
+        }
+    }
+
+    /// <summary>Tears a failed join attempt down (#433) and records it: cancel the attempt's linked CTS (its StartAsync
+    /// and data-link supervisor unwind), drain the task, dispose the attempt's MeshNode — sockets only; the tun is shared
+    /// across attempts and stays ours — then note the failure so the status surface reads Disabled with the reason while
+    /// the next attempt waits out its rung. Returns false when the stop landed mid-backoff (the graceful path owns the
+    /// state from there); true when the ladder may climb.</summary>
+    private async Task<bool> FailAttemptAsync(MeshNode node, CancellationTokenSource attemptCts, Task startTask, string reason, int attempt)
+    {
+        attemptCts.Cancel();
+        try { await startTask.ConfigureAwait(false); } catch { /* the faulted task IS the reason we are retrying */ }
+        try { await node.DisposeAsync().ConfigureAwait(false); } catch { /* closing a dead attempt's sockets — nothing left to do about it */ }
+        _node = null;
+        _attemptCts?.Dispose();
+        _attemptCts = null;
+        NoteJoinFailure(reason);
+        try
+        {
+            await Task.Delay(MeshNode.ReconnectBackoff(attempt), _cts.Token).ConfigureAwait(false);
+            return true; // the rung elapsed — dial again
+        }
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+        {
+            return false; // stopped mid-backoff — DisposeAsync is on it
+        }
+    }
+
+    /// <summary>Swallows a task's eventual completion or fault (#433): the registered attempt's StartAsync can still be
+    /// running when the up sequence proceeds (the data-link supervisor retries on its own schedule), and its cancellation
+    /// fault at teardown must never land unobserved.</summary>
+    private static async Task ObserveAsync(Task task)
+    {
+        try { await task.ConfigureAwait(false); } catch { /* teardown cancellation — the node is going down anyway */ }
     }
 
     /// <summary>The real registration fault from a faulted StartAsync task — its root exception's message, so the disabled
@@ -570,7 +697,8 @@ public sealed class EmbeddedServerNode : IAsyncDisposable
         startTask.Exception?.Flatten().InnerExceptions.FirstOrDefault(e => e is not OperationCanceledException)?.Message;
 
     /// <summary>Stops the server node with the process (Program.cs Serve()'s shutdown path, alongside web/server):
-    /// cancel the watch + registration loops, wait for startup to settle, close control + data-link sockets and close
+    /// cancel the watch + registration loops, wait for the FULL startup task (retries included, #433 — a node mid-ladder
+    /// unwinds on the cancel), close control + data-link sockets and close
     /// our tun device, then drain the exit-NAT rules it installed (one best-effort teardown, only when the setup was
     /// actually attempted — a node that failed before that step, or a non-Linux host, never touches iptables; the setup
     /// is idempotent, so a crash that leaves chains re-converges on the next start). Idempotent; best-effort all the way
@@ -583,12 +711,23 @@ public sealed class EmbeddedServerNode : IAsyncDisposable
         }
 
         _cts.Cancel();
-        try { await Startup.ConfigureAwait(false); } catch { /* startup failures already landed as a disabled state */ }
+        var run = _startup;   // the FULL startup task (retries included) — Startup settles earlier, on the first state (#433)
+        if (run is not null)
+        {
+            try { await run.ConfigureAwait(false); } catch { /* startup failures already landed as a disabled state */ }
+        }
         try { if (_watch is { } w) { await w.ConfigureAwait(false); } } catch { /* the watch never faults out of itself */ }
         var node = _node;   // visible after the awaits: written by RunAsync, which has settled — happens-before via the tasks
         if (node is not null)
         {
             try { await node.DisposeAsync().ConfigureAwait(false); } catch { /* closing on the way down — nothing left to do about it */ } // closes control socket → server sees us leave cleanly
+        }
+
+        var attemptCts = _attemptCts; // (#433) an attempt still in flight when the server stopped: its linked CTS is ours to close (RunAsync has settled — nothing writes it now)
+        if (attemptCts is not null)
+        {
+            _attemptCts = null;
+            try { attemptCts.Dispose(); } catch { /* best effort */ }
         }
 
         var tun = _tun;     // ours, never MeshNode's: close it here or the kernel device leaks until process exit
