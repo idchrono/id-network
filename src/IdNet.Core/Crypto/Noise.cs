@@ -15,7 +15,7 @@ namespace IdNet.Core.Crypto;
 ///     ss = DH(sA,sR)  (mutual static binding — completing requires the matching private statics)
 ///     ee = DH(eA,eB)  (forward secrecy from ephemerals)
 ///     k2 = HKDF(salt = "idnet-k2", ikm = es || ss || ee, info = ∅)
-///     transcript = SHA256(ProtoName || eA || eB || sA)   — also bound into the first data frame.
+///     transcript = SHA256(ProtoName || eA || eB || sA)   — the AAD of m2's tag only; NOT bound into transport frames (crypto-and-handshake.md, Known gaps #1).
 ///
 /// HKDF is HKDF-SHA256 (RFC 5869), 32-byte output. The label rides in the SALT slot (third positional argument of
 /// <see cref="Crypto.Hkdf"/>), with empty info — every shipped build derives k1/k2 this way, so it stays exactly so.

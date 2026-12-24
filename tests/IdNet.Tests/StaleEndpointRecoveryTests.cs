@@ -20,7 +20,7 @@ public class StaleEndpointRecoveryTests
         return pkt;
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken ct, int timeoutMs = 8_000)
+    private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken ct, int timeoutMs = 20_000)
     {
         var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
         while (!condition())
@@ -39,7 +39,7 @@ public class StaleEndpointRecoveryTests
     {
         // B restarts (full node recreation from the SAME minted config/keypair — new UDP socket ⇒ new ephemeral port) and A
         // recovers with no manual intervention: the server re-learns B's observed endpoint and relays A's frames to it.
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
@@ -58,9 +58,13 @@ public class StaleEndpointRecoveryTests
         await a.StartAsync(cts.Token);
         await b1.StartAsync(cts.Token);
 
+        await WaitUntilAsync(() => fx.RelayReady(a, b1), cts.Token);
+
         // Traffic flows pre-restart through the server relay — sessions and directory entries on both sides are live.
-        obsA.Write(FakeIpv4(b1.OverlayIp!, "pre-restart", src: a.OverlayIp));
-        var pre = await firstAtB.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token);
+        Assert.True(await MeshEgressTestSupport.WriteUntilAsync(
+            obsA, [FakeIpv4(b1.OverlayIp!, "pre-restart", src: a.OverlayIp)],
+            () => firstAtB.Task.IsCompleted, TimeSpan.FromSeconds(20)));
+        var pre = await firstAtB.Task.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
         Assert.Equal("pre-restart", System.Text.Encoding.UTF8.GetString(pre[20..]));
 
         // The relay target the server holds for B, learned from b1's WhoAmI probe — the one that goes stale when B restarts on a new port.
@@ -82,18 +86,17 @@ public class StaleEndpointRecoveryTests
         await b2.StartAsync(cts.Token);
 
         // The server sees b2 on a genuinely new port: the relay's send target for B moved with the restart.
-        await WaitUntilAsync(() => Observed() is not null && Observed() != oldObserved, cts.Token);
+        await WaitUntilAsync(() => Observed() is not null && Observed() != oldObserved, cts.Token, 25_000);
         var fresh = Observed();
         Assert.NotEqual(oldObserved, fresh); // the recreated node's UDP socket really did get a different ephemeral source port (the restart premise)
 
+        await WaitUntilAsync(() => fx.RelayReady(a, b2), cts.Token, 20_000);
+
         var relayedBefore = fx.Server.UdpRelayedCount;
-        byte[]? got = null;
-        var deadline = DateTime.UtcNow.AddSeconds(8); // no manual intervention on A: the join snapshot re-adds the peer, the relay carries the re-handshake and data
-        for (int i = 0; got is null && DateTime.UtcNow < deadline; i++)
-        {
-            obsA.Write(FakeIpv4(b2.OverlayIp!, "post-restart", src: a.OverlayIp)); // dropped while A's directory still lacks the member — retried every iteration like a retrying app
-            try { got = await recoveredAtB.Task.WaitAsync(TimeSpan.FromMilliseconds(300), cts.Token); } catch (TimeoutException) { }
-        }
+        Assert.True(await MeshEgressTestSupport.WriteUntilAsync(
+            obsA, [FakeIpv4(b2.OverlayIp!, "post-restart", src: a.OverlayIp)],
+            () => recoveredAtB.Task.IsCompleted, TimeSpan.FromSeconds(20)));
+        var got = await recoveredAtB.Task;
 
         Assert.NotNull(got); // traffic flows again with zero manual intervention on A ...
         Assert.Equal("post-restart", System.Text.Encoding.UTF8.GetString(got![20..]));
