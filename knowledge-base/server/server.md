@@ -4,8 +4,11 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (Overview · Logs · Access · Maintenance), the embedded mesh node as the mesh''s built-in internet exit (always-claimed gateway role, effective on approval), SQLite logging/metrics, data-dir backups and its own self-update from GitHub Releases (it hosts no client downloads since #461).'
 tags: [server, coordination, registry, backups, mesh-node]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T11:59:24Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T17:24:18Z }
 sources:
+  - id: spec-438
+    resource: https://github.com/idchrono/id-network/issues/438
+    title: 'Server: SIGTERM is swallowed while the web UI runs and skips the orderly shutdown without it — handle SIGTERM like Ctrl+C'
   - id: spec-433
     resource: https://github.com/idchrono/id-network/issues/433
     title: 'Coordination: the presence reaper follows the wall clock and the server node never retries its join — monotonic liveness, retried join'
@@ -201,7 +204,7 @@ sources:
     title: 'Strip the built-in internet exit: the server''s embedded mesh node loses the gateway role'
   - id: program
     resource: src/IdNet.Server/Program.cs
-    title: idnet-server wiring — embedded server-node launch + mesh listener bind/rebind; generated admin code persisted 0600 to <data>/web-token (atomic) + the one Warn naming the path, operator code never on disk (plan #81); startup banner carries the ssh -L tunnel hint line under the web ui line (plan #83)
+    title: idnet-server wiring — embedded server-node launch + mesh listener bind/rebind; generated admin code persisted 0600 to <data>/web-token (atomic) + the one Warn naming the path, operator code never on disk (plan #81); startup banner carries the ssh -L tunnel hint line under the web ui line (plan #83); SIGTERM joins SIGINT/SIGQUIT on the one orderly-shutdown CTS, the finally ends with a `stopped.` Info line (#438)
   - id: webserver
     resource: src/IdNet.Server/Web/WebServer.cs
     title: WebServer.StartMeshListener — the mesh admin listener
@@ -251,9 +254,16 @@ server.Start();                 // binds TCP listener + starts accept loop and U
 serverNode = EmbeddedServerNode.Launch(...); // always-on embedded mesh node — the server's ONE mesh member:
                                              // the overlay IP the web UI's mesh listener binds, plus the built-in exit (gateway claim always on; effective on approval; NAT for the process lifetime)
 // ... server.TcpPort / server.UdpPort expose the actual bound ports ...
+using var cts = new CancellationTokenSource(); // ONE token for every stop signal (#438)
+Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); }; // Ctrl+C — SIGINT, SIGQUIT on Unix
+using var sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; ServerLog.Info("SIGTERM received — shutting down"); cts.Cancel(); }); // #438 — the client's pattern (ClientHost); Windows too, no OS guard
+// the wait wakes on cts, then the finally — the same orderly path for all three signals:
 await serverNode.DisposeAsync();  // the node leaves the mesh first (clean PeerLeft), then the rest
 await server.DisposeAsync();    // cancels loops, stops listeners
+ServerLog.Info("stopped.");     // the orderly path completed (#438) — the last line before ServerLog.Shutdown()'s drain
 ```
+
+**Orderly shutdown — every stop signal runs it (#438).** SIGTERM is what `kill <pid>`, `systemctl kill` and container runtimes send; before #438 it reached neither shutdown path: with the web UI up, each Kestrel host's `ConsoleLifetime` swallowed it (a `StopApplication()` nobody observes) and the process ran on until the supervisor SIGKILLed it, and without the web UI the runtime's default SIGTERM ended the process at once. In both cases the `finally` never ran — the embedded node never left the mesh (no clean `PeerLeft`), its exit NAT was not torn down, and the traffic counters' final flush and the log drain were skipped. Since #438 the handler cancels the same CTS as Ctrl+C after logging `SIGTERM received — shutting down`, so **SIGINT, SIGQUIT and SIGTERM all run the one orderly path**: the embedded node leaves the mesh first, then the web hosts, the self-update checker, the security service, the coordination server and the traffic persister's final flush, then the `stopped.` Info line and `ServerLog.Shutdown()`'s drain — exit 0. The registration is the client's cross-platform pattern (`PosixSignalRegistration`, as in `ClientHost`), supported on Windows too (console control events), with no OS guard. The unit's `KillSignal=SIGINT` stays — both signals now take the same path. A shutdown that hangs now hangs on SIGTERM too: the supervisor's stop timeout (`TimeoutStopSec = 10`) and SIGKILL end it exactly as they end a hung SIGINT shutdown.
 
 **Per-client exit-node preference.** A client may send a `select-gateway` control message with its preferred
 exit-node's node id (or null to clear); the server stores it on that member (`Member.PreferredGatewayNodeId`) so the
