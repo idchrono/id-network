@@ -605,6 +605,26 @@ public class UpdateServiceOffMeshTests
             Assert.Contains(needle, svc.Error, StringComparison.Ordinal); // …naming the signature failure specifically
         }
     }
+
+    [Fact]
+    public async Task An_Invalid_Pinned_Key_Rejects_The_Offer_Instead_Of_Throwing()
+    {
+        // #429: the key is valid hex and 32 bytes but NOT a valid Ed25519 point — BouncyCastle throws
+        // ArgumentException("invalid public key") when it builds the parameters. That construction used to sit
+        // outside UpdateSigning.TryVerify's try, so the throw escaped the check: the trigger loop swallowed it
+        // at Debug level and recorded nothing, and the card kept its stale state. The gate must answer the
+        // ordinary fail-closed rejection instead — Error naming "does not verify", the recorded rejected outcome.
+        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => "https://dl.example.test/downloads/" };
+        svc.ReleaseKeyProvider = () => new string('f', 64); // the invalid pin — ff…ff decodes, but is not an Ed25519 point
+        svc.ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.SignedJson(Newer, ("linux-x64", "idnet-client-linux-x64", "aa"))); // a correctly signed manifest — the KEY is what is invalid
+
+        await svc.CheckAsync(); // must not throw
+
+        Assert.Equal(UpdateService.Status.Error, svc.State);
+        Assert.Null(svc.Update);
+        Assert.Contains("does not verify", svc.Error, StringComparison.Ordinal);
+        Assert.Equal(UpdateService.OutcomeRejected, svc.LastCheck?.Outcome);
+    }
 }
 
 /// <summary>A TLS-failing source seen by the CHECK (the production fetch, no seam): the silence rule survives — the check

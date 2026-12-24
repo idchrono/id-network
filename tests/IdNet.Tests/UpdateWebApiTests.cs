@@ -258,6 +258,32 @@ public class UpdateWebApiTests
     }
 
     [Fact]
+    public async Task Post_Check_With_An_Invalid_Pinned_Key_Lands_A_Visible_Rejection()
+    {
+        // #429: an invalid release key (valid hex, NOT a valid Ed25519 point) must reject a correctly signed
+        // manifest VISIBLY. Before the fix the check threw out of UpdateSigning.TryVerify, DesktopApp caught it
+        // at Debug level with no RecordCheck, and "check now" answered the stale snapshot instead of the
+        // documented rejection — the card never learned the pin was broken.
+        await using var fx = new Fixture();
+        // The start-of-life check of the guarded real root settles first (its result is recorded; the press below drives its own).
+        await ControlClient.WaitUntilAsync(() => fx.App.Updates.LastCheck is not null, CancellationToken.None, 10_000);
+        fx.App.Updates.ReleaseKeyProvider = () => new string('f', 64); // ff…ff — decodes to 32 bytes, is not an Ed25519 point
+        fx.App.Updates.SourceProvider = () => "https://dl.example.test/downloads/";
+        fx.App.Updates.ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.SignedJson(Newer, ("linux-x64", "idnet-client-linux-x64", "aa")));
+        await fx.App.Updates.CheckAsync(); // the service-level rejection stands before the endpoint is pressed (settle → drive → press)
+
+        var res = await fx.SendAsync(HttpMethod.Post, "/api/update/check"); // "check now" — the trigger answers the snapshot, whatever a check stands
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        using (var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync()))
+        {
+            var body = doc.RootElement;
+            Assert.Equal("error", body.GetProperty("state").GetString()); // the rejection is VISIBLE — not a stale "up-to-date"…
+            Assert.Contains("does not verify", body.GetProperty("error").GetString(), StringComparison.Ordinal); // …naming the signature failure…
+            Assert.Equal("rejected", body.GetProperty("lastCheck").GetProperty("outcome").GetString()); // …with the recorded outcome behind it
+        }
+    }
+
+    [Fact]
     public async Task Get_Update_Strips_Credentials_Out_Of_A_Failed_Fetch_Detail()
     {
         await using var fx = new Fixture();
