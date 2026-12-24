@@ -299,6 +299,7 @@ publish_win() { # -> $OUT/idnet-client-win.exe (win-x64, Windows 10/11 x64) — 
 
 publish_openwrt() { # -> $OUT/idnet-client-openwrt-arm64 (linux-musl; cross-compiles from any host, no extra toolchain)
   local rid name oextra
+  # shellcheck disable=SC2043 # one RID on purpose — OpenWrt is arm64-only (#387); the loop keeps the per-arch structure for future RIDs
   for rid in linux-musl-arm64; do
     case "$rid" in
       linux-musl-arm64) name="idnet-client-openwrt-arm64" ;;

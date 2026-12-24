@@ -4,8 +4,11 @@ title: Deploy and run
 description: 'End-to-end deployment: server install (INSTALL.md one-liner or install-service by hand), the GitHub Actions release (the official update feed — the only update source since spec #461; the one-time manifest-key and APK release keystore mint, spec #405), VPS hardening, client join, verification, revocation, transport and log-level choice, backups, update/rollback (the server updates itself from the web UI), and the one-time move to GitHub-only updates (#461).'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T07:15:38+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T08:58:00+05:00 }
 sources:
+  - id: spec-425
+    resource: https://github.com/idchrono/id-network/issues/425
+    title: 'CI: run scripts/tests/*.test.sh, the PowerShell install harness and shellcheck on every pull request — repair the red build-release test'
   - id: spec-424
     resource: https://github.com/idchrono/id-network/issues/424
     title: 'Scripts: documented open-firewall.sh commands omit --tcp/--udp and sudo drops $SSH_CONNECTION — fix them, refuse an unknown SSH port'
@@ -50,7 +53,7 @@ sources:
     title: The tag-triggered release workflow — tag-shape guard (no 'v' prefix), a master→stable / develop→dev (prerelease) channel guard (the tagged commit must lie on one branch's first-parent chain — ancestry would make a develop tag stable once the release PR merged), dotnet + vitest + scripts/tests harness gates (SDK from global.json, Node 24), the APK release keystore decoded from IDNET_ANDROID_KEYSTORE_B64 (missing → the run fails), ONE build.sh --release --android --sign-android pass (an empty committed IDNET_ANDROID_CERT_SHA256 fails it closed), the keystore deleted (if always), ReleaseManifest signing, gh release create release/* (dotfiles stay out; a dev tag adds --prerelease); a red run publishes nothing and is re-run on the same tag
   - id: ci-workflow
     resource: .github/workflows/ci.yml
-    title: 'The verification workflow (pull requests, every push to develop, manual dispatch) — five parallel gates (dotnet-tests: android workload + NuGet-cached dotnet test; web-ui-tests: both vitest suites concurrently on Node 24; release-build: android workload + ONE build.sh --release pass over every release platform; script-tests: scripts/tests/run-all.sh; script-tests-windows: the install.ps1 harness) fanned into the verify aggregator, which the repository ruleset requires for merges into develop and master; SDK from global.json; per-job timeouts; NO manifest signing and NO release publishing'
+    title: 'The verification workflow (pull requests, every push to develop, manual dispatch) — five parallel gates (dotnet-tests: android workload + NuGet-cached dotnet test; web-ui-tests: both vitest suites concurrently on Node 24; release-build: android workload + ONE build.sh --release pass over every release platform; script-tests: scripts/tests/run-all.sh + shellcheck --severity=warning over every tracked shell script; script-tests-windows: the install.ps1 harness) fanned into the verify aggregator, which the repository ruleset requires for merges into develop and master; SDK from global.json; per-job timeouts; NO manifest signing and NO release publishing'
   - id: sdk-pin
     resource: global.json
     title: The .NET SDK pin both workflows and local builds resolve — 10.0.100 with rollForward latestFeature (the newest installed 10.0.x, never the runner's preinstalled 11.x)
@@ -209,7 +212,10 @@ job, so both TFMs sit in the graph — and restore fails NETSDK1147 without it, 
 (both vitest suites concurrently, Node 24), `release-build` (the android workload + the verification build),
 `script-tests` (`scripts/tests/run-all.sh` — every hermetic `scripts/tests/*.test.sh` harness: the `build.sh
 --release` layout, the GitHub Release install bootstraps, `open-firewall.sh`, the `.githooks/pre-commit` hook (#423);
-the server-rendered bootstrap and `update-server.sh` harnesses were deleted with their subjects in #461)
+the server-rendered bootstrap and `update-server.sh` harnesses were deleted with their subjects in #461 — plus
+`shellcheck --severity=warning` over `.githooks/pre-commit`, `install/*.sh`, `scripts/*.sh` and
+`scripts/tests/*.sh` (#425; the server-rendered templates under `src/IdNet.Server/Web/installers/` hold placeholders
+that are not valid shell until rendered, so they stay out of scope, and shellcheck ships with the runner host)
 and `script-tests-windows` (the `install.ps1` harness on a Windows runner) — fanned into the `verify` aggregator (it
 fails on any gate result other than success; a new gate only joins its `needs`). The four Linux test/build gates
 (`dotnet-tests`, `web-ui-tests`, `release-build`, `script-tests`) run on the repository's **self-hosted runner**

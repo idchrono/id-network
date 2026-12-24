@@ -21,7 +21,9 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 REAL_SHA256SUM="$(command -v sha256sum)"
 SH_BIN="$(command -v sh)"
+# shellcheck disable=SC2034 # read by the install.sh checks' eval strings below — shellcheck does not scan eval'd text
 MANIFEST_URL='https://github.com/idchrono/id-network/releases/latest/download/manifest.json'
+# shellcheck disable=SC2034 # read by the install.sh checks' eval strings below — shellcheck does not scan eval'd text
 RELEASES_URL='https://github.com/idchrono/id-network/releases/latest'
 VERSION='2026.12.01.120000'
 
@@ -253,6 +255,7 @@ run_script() { # $1 = script path, rest = arguments after sh -s --
     FAKE_IPTABLES_KIND="$FAKE_IPTABLES_KIND" \
     IDNET_INSTALL_TEST_ROOT="$TEST_ROOT" \
     "$SH_BIN" -s -- "$@" < "$script" >"$WORK/stdout" 2>"$WORK/stderr"
+  # shellcheck disable=SC2034 # RC is the global the checks read in their eval strings
   RC=$?
   OUT="$(cat "$WORK/stdout")"
   ERR="$(cat "$WORK/stderr")"

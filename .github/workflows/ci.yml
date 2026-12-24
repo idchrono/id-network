@@ -1,7 +1,8 @@
 name: ci
 
 # Verification for pull requests and for develop: the gates the release runs — the dotnet suite, the two vitest suites,
-# the scripts/tests harnesses — plus ONE scripts/build.sh --release pass that cross-compiles every release platform,
+# the scripts/tests harnesses and shellcheck over every shell script — plus ONE scripts/build.sh --release pass that
+# cross-compiles every release platform,
 # WITHOUT signing a manifest or publishing anything. Releases are cut only by release.yml (a version tag on a commit
 # merged into master/develop); this workflow proves a PR green before it merges and re-verifies develop after each merge.
 #
@@ -118,7 +119,10 @@ jobs:
         run: ./scripts/build.sh --release --android --out release
 
   # The hermetic bash harnesses of the release and install scripts — the build.sh --release layout, the GitHub Release
-  # install bootstraps, open-firewall.sh: fakes on PATH, no network, no root, seconds in total.
+  # install bootstraps, open-firewall.sh: fakes on PATH, no network, no root, seconds in total. Plus shellcheck over
+  # every tracked shell script at warning severity (#425) — the server-rendered templates under
+  # src/IdNet.Server/Web/installers/ hold placeholders that are not valid shell until rendered, so they stay out of
+  # scope. shellcheck ships with the runner host (an apt package), like pwsh ships with the Windows gate.
   script-tests:
     runs-on: [self-hosted, linux, x64, idnet]
     timeout-minutes: 10
@@ -127,6 +131,9 @@ jobs:
 
       - name: Shell harnesses (scripts/tests/*.test.sh)
         run: bash scripts/tests/run-all.sh
+
+      - name: shellcheck (warnings and errors)
+        run: shellcheck --severity=warning .githooks/pre-commit install/*.sh scripts/*.sh scripts/tests/*.sh
 
   # The PowerShell bootstrap Windows users pipe from INSTALL.md (install/install.ps1). Its harness stubs the web,
   # hashing, elevation and the artifact run, so it needs nothing but PowerShell 7 on a Windows host.
