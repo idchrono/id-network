@@ -463,6 +463,27 @@ public class LogsWebApiTests : IAsyncLifetime
         Assert.Contains("invalid regular expression", System.Text.Json.JsonDocument.Parse(await bad.Content.ReadAsStringAsync()).RootElement.GetProperty("error").GetString());
     }
 
+    [Theory]
+    [InlineData(@"(a)\1")]           // backreference
+    [InlineData("(?=a)b")]          // positive lookahead
+    [InlineData("(?<!debug)error")] // negative lookbehind
+    [InlineData("(?>a)")]           // atomic group
+    [InlineData("a(?(b)c|d)")]      // conditional
+    [InlineData("(a{1000}){1000}")] // automaton beyond the engine's node limit
+    public async Task Re_Unsupported_Constructs_Get_400_Not_500(string pattern)
+    {
+        // #436: the NonBacktracking engine reports these as NotSupportedException, which the ArgumentException-only catch used to let
+        // escape as an empty 500 — every route must answer the documented 400 with the unsupported-construct wording instead.
+        const string expected = "bad 'q' — unsupported regular expression (log search runs a linear-time engine: no backreferences, lookarounds, atomic groups or conditionals, and no very large repetitions)";
+        foreach (var route in new[] { "/api/logs", "/api/logs/download", "/api/logs/archive" })
+        {
+            using var res = await _http.SendAsync(Req(HttpMethod.Get, $"{route}?re=1&q={Uri.EscapeDataString(pattern)}"));
+            Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode); // a 500 here is the regression this pins.
+            var err = System.Text.Json.JsonDocument.Parse(await res.Content.ReadAsStringAsync()).RootElement.GetProperty("error").GetString();
+            Assert.Equal(expected, err);
+        }
+    }
+
     [Fact]
     public async Task Bad_Cursor_Limit_And_Sort_Are_400s_With_Established_Wording()
     {

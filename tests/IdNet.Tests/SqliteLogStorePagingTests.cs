@@ -286,6 +286,23 @@ public class SqliteLogStorePagingTests : IDisposable
     }
 
     [Fact]
+    public void Unsupported_Regex_Construct_Pages_Empty_Instead_Of_Throwing()
+    {
+        // #436: the NonBacktracking engine reports constructs it cannot run (backreference, lookaround, atomic group, conditional,
+        // oversized automaton) as NotSupportedException — like an invalid pattern they answer the empty page, never a throw.
+        var store = OpenStore();
+        SeedDay(store, Day19, 3);
+
+        foreach (var pattern in new[] { @"(a)\1", "(?=a)b", "(?<!debug)error", "(?>a)", "a(?(b)c|d)", "(a{1000}){1000}" })
+        {
+            var page = store.QueryBackward(new LogPageQuery(Contains: pattern, Regex: true));
+            Assert.Empty(page.Entries);
+            Assert.Null(page.NextCursor);
+            Assert.False(page.WorkCapped);
+        }
+    }
+
+    [Fact]
     public void Clock_Skew_Out_Of_Order_Timestamps_Page_In_Write_Order()
     {
         // A clock adjustment makes ts run backwards mid-day. The SQLite store's (day DESC, id DESC) keyset pages by physical reverse-append

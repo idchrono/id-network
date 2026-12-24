@@ -195,8 +195,9 @@ public sealed class SqliteLogStore : ILogStore
     /// <para/>Filters port the retired paged path verbatim: inclusive UTC window (any DateTimeKind; inverted matches
     /// nothing), explicit <see cref="LogPageQuery.Levels"/> set membership when non-null (empty set matches nothing), then over the message
     /// only Exclude-must-NOT-match AND Contains-must-match under ordinal/case-insensitive chosen by <c>CaseSensitive</c>, with Regex=true
-    /// compiling NonBacktracking (+IgnoreCase unless CaseSensitive) against the message — an invalid pattern answers the empty page like
-    /// the reader. Text predicates run C#-side while streaming (SQLite has no Unicode-correct OrdinalIgnoreCase folding nor REGEXP); the
+    /// compiling NonBacktracking (+IgnoreCase unless CaseSensitive) against the message — an invalid or engine-unsupported pattern
+    /// (the linear-time engine refuses backreferences, lookarounds, atomic groups, conditionals and oversized automata) answers the
+    /// empty page like the reader. Text predicates run C#-side while streaming (SQLite has no Unicode-correct OrdinalIgnoreCase folding nor REGEXP); the
     /// window and level set ride in SQL. Limit clamps to <c>[1, DefaultMaxEntries]</c> with non-positive falling back to the default.
     /// Like the file version a page that fills at <c>Limit</c> always carries a cursor even if nothing older remains (the next fetch comes
     /// back empty with a null cursor). Work caps stop a scan mid-page with what matched so far, <c>WorkCapped = true</c> and a resumable
@@ -227,9 +228,9 @@ public sealed class SqliteLogStore : ILogStore
 
                 regex = new Regex(q.Contains!, options);
             }
-            catch (ArgumentException)
+            catch (Exception e) when (e is ArgumentException or NotSupportedException)
             {
-                return (results, null, false); // invalid pattern: documented as "no matches" — the endpoint pre-validates syntax.
+                return (results, null, false); // invalid or engine-unsupported pattern: documented as "no matches" — the endpoints pre-validate both.
             }
         }
 
