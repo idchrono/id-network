@@ -4,8 +4,11 @@ title: Client and server install (install-service / uninstall-service, GitHub in
 description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client, on the OpenWrt router client (procd + UCI lifecycle, #380) and on idnet-server; the script install surface is INSTALL.md + the static GitHub Release bootstraps under install/ (install.sh|install.ps1|install-server.sh|install-openwrt.sh — read releases/latest/download/manifest.json, SHA-256 verify, hand over to install-service; spec #386), the only one since spec #461 removed the server-rendered /downloads/ bootstraps with the downloads feature; the server installer runs the service as root by default (confined unit, ReadWritePaths= for the binary dir, the chown migration on --force) and accepts the retired --dl flags with a warning; plus the retired shell installers/deploy scripts.'
 tags: [client, server, install, deploy, systemd, launchd, windows-service, procd, openwrt]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-12-22T12:00:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T01:09:44Z }
 sources:
+  - id: spec-497
+    resource: https://github.com/idchrono/id-network/issues/497
+    title: 'Release: drop the develop→prerelease channel — only master tags publish, and the two existing prereleases are deleted'
   - id: spec-461
     resource: https://github.com/idchrono/id-network/issues/461
     title: 'GitHub Releases as the only update source — the server-rendered /downloads/ bootstraps and publish-release are gone; install-service runs the server as root by default (ReadWritePaths= for --prefix, chown -R root:root of the data dir, re-owned on --force), --dl/--no-dl/--dl-dir accepted and ignored with a warning'
@@ -406,9 +409,9 @@ OpenWrt arm64 (root shell — OpenWrt's shell is root, so no `sudo`; an x86_64 r
 #394). `INSTALL.md` also carries the root/elevated
 requirement, the Android APK link (`https://github.com/idchrono/id-network/releases/latest`), the re-run-to-update rule
 (installed binary replaced in place; unit/plist/service args, settings and data kept), the flag pass-through examples
-(`sh -s -- …`, `$env:IDNET_JOIN`), and the stable-only note (`releases/latest` serves only stable `master` releases;
-prereleases from `develop` stay out; Linux arm64 has no official artifact and `install.sh` stops with a clear
-no-artifact message).
+(`sh -s -- …`, `$env:IDNET_JOIN`), and the stable-only note (`releases/latest` serves only stable `master` releases —
+releases are cut only from `master`, so there are no prereleases to skip; Linux arm64 has no official artifact and
+`install.sh` stops with a clear no-artifact message).
 
 The four scripts under `install/` are self-contained (safe to pipe to `sh`/`iex`, no sibling sourcing) and carry **no
 baked offers and no `?base=` parameter** (unlike the retired page bootstraps below): each reads

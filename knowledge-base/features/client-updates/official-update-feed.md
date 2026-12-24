@@ -4,8 +4,11 @@ title: Official update feed (GitHub Releases)
 description: 'A release is built and published by GitHub Actions: pushing a version tag builds every release platform in one pass and publishes a GitHub Release whose signed manifest.json is the OFFICIAL UPDATE FEED — since spec #461 the ONLY update source: every client check and the server''s own self-update check fetch it and verify it against the built-in release key (UpdateFeeds.OfficialRoot + ReleasePublicKeyHex, the #210 signature rule fail-closed; no announcement, no per-server key). This page also holds the manifest shape and the #210 signature format (moved here from the retired downloads-endpoint page). The manifest carries absolute releases/download URLs (DownloadArtifact.Url); tools/IdNet.ReleaseManifest signs it in CI with the IDNET_RELEASE_SIGN_KEY secret; it lists the desktop/Android clients, the OpenWrt arm64 client and the Linux x64 server (spec #386), and the static GitHub install scripts under install/ + INSTALL.md read it. The repository must stay public.'
 tags: [client, server, updates, releases, ci, github-actions, security]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T10:19:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T09:57:36Z }
 sources:
+  - id: spec-497
+    resource: https://github.com/idchrono/id-network/issues/497
+    title: 'Release: drop the develop→prerelease channel — only master tags publish, and the two existing prereleases are deleted'
   - id: spec-426
     resource: https://github.com/idchrono/id-network/issues/426
     title: 'Release: a v-prefixed tag starts no release run, so the tag guard never reports it — also trigger on v[0-9]* and state the format'
@@ -53,7 +56,7 @@ sources:
     title: Docs-contract + static script assertions (README/INSTALL.md commands, raw paths exist, manifest URL equals UpdateFeeds.OfficialRoot + manifest.json, no {{…}} placeholders, install-service logic) plus scripts/tests/github-install.test.sh and .ps1 runtime harnesses
   - id: release-workflow
     resource: .github/workflows/release.yml
-    title: The tag-triggered release workflow — the tag-shape guard (no 'v' prefix), the master→stable / develop→dev (prerelease) channel guard (the tagged commit must lie on one branch's first-parent chain), the dotnet + vitest + scripts/tests harness gates (SDK from global.json, Node 24), the APK release keystore decoded from the IDNET_ANDROID_KEYSTORE_B64 secret, ONE build.sh --release --android --sign-android pass (signer pinned by the committed IDNET_ANDROID_CERT_SHA256; empty → fails closed), the keystore deleted, the manifest signing, gh release create release/* (dotfiles stay out; stable adds --latest, a dev tag --prerelease --latest=false)
+    title: The tag-triggered release workflow — the tag-shape guard (no 'v' prefix), the stable-only channel guard (releases are cut only from master — the tagged commit must lie on origin/master's first-parent chain), the dotnet + vitest + scripts/tests harness gates (SDK from global.json, Node 24), the APK release keystore decoded from the IDNET_ANDROID_KEYSTORE_B64 secret, ONE build.sh --release --android --sign-android pass (signer pinned by the committed IDNET_ANDROID_CERT_SHA256; empty → fails closed), the keystore deleted, the manifest signing, gh release create release/* --latest (dotfiles stay out; every release is an ordinary/stable one)
   - id: issue-210
     resource: https://github.com/idchrono/id-network/issues/210
     title: 'Client updates: signed downloads manifest — offer/hash must be vouched, not self-attested (the signature format the official feed still uses)'
@@ -83,8 +86,8 @@ The server hosts no client downloads, announces nothing about updates and has no
 
 - **`OfficialRoot`** — `https://github.com/idchrono/id-network/releases/latest/download/`: GitHub serves the latest
   ORDINARY (stable) release's `manifest.json` asset there (302 → CDN; the default handlers follow the redirect).
-  `releases/latest` skips prereleases, and the release workflow marks a `develop`-tagged release as a prerelease — so
-  the official feed only ever points at `master`-tagged **stable** builds.
+  `releases/latest` skips prereleases, and the release workflow cuts releases only from `master` (a tag on `develop`
+  or any other commit is refused without publishing) — so the official feed only ever points at **stable** builds.
 - **`OfficialReleasePublicKeyHex`** — the public half of the project's release-signing key (minted once; the private
   half lives only in the CI secret `IDNET_RELEASE_SIGN_KEY` + an offline backup). Every official-feed manifest is
   signed with the matching seed in CI (`tools/IdNet.ReleaseManifest`).
@@ -193,11 +196,11 @@ Trigger: `push: tags: ['[0-9]*', 'v[0-9]*']` with a guard that the tag matches `
 version stamp, NO `v` prefix (clients compare stamps ordinally via `AppVersion.Compare`, and GitHub serves the assets
 at `releases/download/<tag>/<file>`). A `v`-prefixed tag starts a run that fails at this guard — the trigger admits it
 only so the refusal is visible (#426; before that, a `v…` tag started no run at all and the guard's error could never
-fire) — delete it (`git push --delete origin <tag>`) and push the bare tag. **Channel guard:** the tagged commit must
-lie on `origin/master`'s first-parent chain → a **stable** release, or on `origin/develop`'s → a **dev** prerelease
-(`git rev-list --first-parent`); any other commit stops the run without publishing. First-parent, not ancestry: the
-`develop` → `master` release PR makes every `develop` commit an ancestor of `master`, so `merge-base --is-ancestor`
-published a `develop` tag as stable.
+fire) — delete it (`git push --delete origin <tag>`) and push the bare tag. **Channel guard:** releases are cut only
+from `master` — the tagged commit must lie on `origin/master`'s first-parent chain (`git rev-list --first-parent`); a
+tag on `develop` or any other commit stops the run without publishing (there is no prerelease/dev channel).
+First-parent, not ancestry: the `develop` → `master` release PR makes every `develop` commit an ancestor of `master`,
+so a plain-ancestry check would publish a `develop` tag as stable.
 `ubuntu-latest` (every platform cross-compiles from Linux via `scripts/build.sh`), `permissions: contents: write`, a
 60-minute job ceiling. Steps: checkout (full history) + tag-shape guard → channel guard → setup-dotnet from the root
 `global.json` + `dotnet workload install android` → `dotnet test tests/IdNet.Tests -c Release` (`TMPDIR` pinned to the
@@ -207,8 +210,8 @@ keystore decoded from the `IDNET_ANDROID_KEYSTORE_B64` secret (unset → `::erro
 `./scripts/build.sh --release --version "$TAG" --android --sign-android --out release` pass (signer pinned by the
 committed `IDNET_ANDROID_CERT_SHA256`; empty → the step fails before building) → the keystore file deleted
 (`if: always()`) → the manifest tool signs with
-`IDNET_RELEASE_SIGN_KEY` → `gh release create "$TAG" --latest release/*` (a **dev** tag gets `--prerelease
---latest=false` instead). Release assets: the 6 canonical artifacts (+ the original `idnet-server`) + `manifest.json`;
+`IDNET_RELEASE_SIGN_KEY` → `gh release create "$TAG" --latest release/*` (every release is an ordinary/stable one).
+Release assets: the 6 canonical artifacts (+ the original `idnet-server`) + `manifest.json`;
 `release/*` leaves dotfiles out, because GitHub renames an asset whose name starts with a dot (`.release-stamp` used to
 land as `default.release-stamp`). A red run publishes nothing (the publish is the last step): re-run the workflow on
 the same tag. The workflow never deploys to the VPS: the server installs a new release from its own
