@@ -4,8 +4,11 @@ title: Deploy and run
 description: 'End-to-end deployment: server install (INSTALL.md one-liner or install-service by hand), the GitHub Actions release (the official update feed — the only update source since spec #461; the one-time manifest-key and APK release keystore mint, spec #405), VPS hardening, client join, verification, revocation, transport and log-level choice, backups, update/rollback (the server updates itself from the web UI), and the one-time move to GitHub-only updates (#461).'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-12-24T05:23:58+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T07:15:38+05:00 }
 sources:
+  - id: spec-424
+    resource: https://github.com/idchrono/id-network/issues/424
+    title: 'Scripts: documented open-firewall.sh commands omit --tcp/--udp and sudo drops $SSH_CONNECTION — fix them, refuse an unknown SSH port'
   - id: spec-423
     resource: https://github.com/idchrono/id-network/issues/423
     title: 'Scripts: the pre-commit hook re-stages whole files and commits unstaged edits — refuse partially staged files the formatter would touch'
@@ -47,7 +50,7 @@ sources:
     title: The tag-triggered release workflow — tag-shape guard (no 'v' prefix), a master→stable / develop→dev (prerelease) channel guard (the tagged commit must lie on one branch's first-parent chain — ancestry would make a develop tag stable once the release PR merged), dotnet + vitest + scripts/tests harness gates (SDK from global.json, Node 24), the APK release keystore decoded from IDNET_ANDROID_KEYSTORE_B64 (missing → the run fails), ONE build.sh --release --android --sign-android pass (an empty committed IDNET_ANDROID_CERT_SHA256 fails it closed), the keystore deleted (if always), ReleaseManifest signing, gh release create release/* (dotfiles stay out; a dev tag adds --prerelease); a red run publishes nothing and is re-run on the same tag
   - id: ci-workflow
     resource: .github/workflows/ci.yml
-    title: The verification workflow (pull requests, every push to develop, manual dispatch) — five parallel gates (dotnet-tests: android workload + NuGet-cached dotnet test; web-ui-tests: both vitest suites concurrently on Node 24; release-build: android workload + ONE build.sh --release pass over every release platform; script-tests: scripts/tests/run-all.sh; script-tests-windows: the install.ps1 harness) fanned into the verify aggregator, which the repository ruleset requires for merges into develop and master; SDK from global.json; per-job timeouts; NO manifest signing and NO release publishing
+    title: 'The verification workflow (pull requests, every push to develop, manual dispatch) — five parallel gates (dotnet-tests: android workload + NuGet-cached dotnet test; web-ui-tests: both vitest suites concurrently on Node 24; release-build: android workload + ONE build.sh --release pass over every release platform; script-tests: scripts/tests/run-all.sh; script-tests-windows: the install.ps1 harness) fanned into the verify aggregator, which the repository ruleset requires for merges into develop and master; SDK from global.json; per-job timeouts; NO manifest signing and NO release publishing'
   - id: sdk-pin
     resource: global.json
     title: The .NET SDK pin both workflows and local builds resolve — 10.0.100 with rollForward latestFeature (the newest installed 10.0.x, never the runner's preinstalled 11.x)
@@ -135,7 +138,7 @@ sources:
 
   - id: open-firewall-script
     resource: scripts/open-firewall.sh
-    title: default-deny host firewall run on the target — ufw (ssh plain allow first, idnet ports, in on idnetE* — no downloads port since #40, --trust-proxy → web port, default deny incoming / allow outgoing, enable last), else firewalld permanent rules + trusted zone + rich rules, else a manual note; --dry-run (plan vps-external-security-hardening)
+    title: default-deny host firewall run on the target — ufw (ssh plain allow first, idnet ports, in on idnetE* — no downloads port since #40, --trust-proxy → web port, default deny incoming / allow outgoing, enable last), else firewalld permanent rules + trusted zone + rich rules, else a manual note; --dry-run (plan vps-external-security-hardening); --tcp/--udp required, an unknown ssh port refused instead of a 22 fallback, run without an outer sudo — it elevates each firewall call itself (#424)
   - id: build-script
     resource: scripts/build.sh
     title: --release emits the canonical client AND server artifact names + .release-stamp; the git-keyed reuse markers live here now (spec #215, server names spec #234); the APK's release signing from IDNET_ANDROID_* inputs, --sign-android + the apksigner signer check and the versionCode derived from the version stamp (spec #405)
@@ -373,7 +376,7 @@ enrol).
 
 ## 2. Start the server (on the VPS)
 
-Open **both** TCP and UDP for the control/data ports in your firewall (defaults `7443`) — `--firewall` does it on the
+Open **both** TCP and UDP for the control/data ports in your firewall (defaults `7443`) — `scripts/open-firewall.sh` does it on the
 host as part of a default-deny setup, see [Host hardening](#host-hardening-server-vps). The server needs **no
 shared secret** to admit clients (they are minted in the admin UI): on first start it mints its own X25519 key
 (`<data>/server-key.json`) and every client authenticates it in a per-client session handshake — see
@@ -462,7 +465,7 @@ supported alternative or addition
   loopback instead and the card shows the `bind failed` notice with the reason until a new address is saved and the
   server restarted —
   plain HTTP, so front it with TLS and keep 2FA on, and remember a
-  default-deny `--firewall` still keeps the port closed unless you allow it. Since plan
+  default-deny `scripts/open-firewall.sh` still keeps the port closed unless you allow it. Since plan
   [#83](https://github.com/idchrono/id-network/issues/83) the startup banner itself spells the recipe under the
   `web ui` line: `(remote access: ssh -L <port>:127.0.0.1:<port> <host>  then open http://127.0.0.1:<port>)`, with
   `<host>` a literal the operator replaces. The pinned admin token is the only guard; pin one at install with
@@ -935,23 +938,25 @@ sudo fail2ban-client status sshd             # jail active, "Currently banned" g
 If a machine of yours with a static address could keep failing auth (a stale key in a script), add that address to
 `ignoreip` too.
 
-### Firewall: `--firewall` is default-deny
+### Firewall: `scripts/open-firewall.sh` is default-deny
 
-[`scripts/open-firewall.sh`](../../scripts/open-firewall.sh) is streamed to the target over ssh stdin (`sudo sh -s -- …`,
-no copy left behind) **after** the install and the first start, so the mesh TUN already exists. It turns the host firewall into **default-deny incoming** with exactly this allow-set:
+[`scripts/open-firewall.sh`](../../scripts/open-firewall.sh) is streamed to the target over ssh stdin (`sh -s -- --tcp 7443 --udp 7443 …`,
+no copy left behind) **after** the install and the first start, so the mesh TUN already exists. Run it as root, or as a
+user with passwordless sudo — the script elevates each firewall call itself, and an outer `sudo` would drop `$SSH_CONNECTION`.
+It turns the host firewall into **default-deny incoming** with exactly this allow-set:
 
 ```bash
-ssh root@<host> 'sudo sh -s' < scripts/open-firewall.sh                                  # no reverse proxy
-ssh root@<host> 'sudo sh -s -- --trust-proxy 172.31.99.0/24' < scripts/open-firewall.sh  # + dockerized NPM → admin web port
-ssh root@<host> 'sudo sh -s -- --web-allow 192.168.1.0/24' < scripts/open-firewall.sh    # LAN admin bind + the matching allow
+ssh root@<host> 'sh -s -- --tcp 7443 --udp 7443' < scripts/open-firewall.sh                                   # no reverse proxy
+ssh root@<host> 'sh -s -- --tcp 7443 --udp 7443 --trust-proxy 172.31.99.0/24' < scripts/open-firewall.sh       # + dockerized NPM → admin web port
+ssh root@<host> 'sh -s -- --tcp 7443 --udp 7443 --web-allow 192.168.1.0/24' < scripts/open-firewall.sh         # LAN admin bind + the matching allow
 ```
 
 ufw (preferred when installed) — the rules in the order they are applied:
 
 | # | ufw command | why |
 |---|---|---|
-| 1 | `ufw allow <ssh-port>/tcp` | **first**, so the session running the script is never cut off. Port = the server port of the current ssh connection (`$SSH_CONNECTION`, expanded on the target before sudo, so ssh-config aliases and `--port` work), else `22`. A plain allow, **not** `ufw limit`: a deploy opens dozens of short un-multiplexed ssh sessions and `ufw limit` drops a source after 6 connections in 30 s — it would lock out your own deploy. Brute force is handled by key-only auth + fail2ban (above) |
-| 2 | `ufw allow <tcp>/tcp` · `ufw allow <udp>/udp` | idnet control / data ports (`--tcp` / `--udp`, default `7443`) |
+| 1 | `ufw allow <ssh-port>/tcp` | **first**, so the session running the script is never cut off. Port = the last field of `$SSH_CONNECTION` in the **non-sudo** shell (ssh-config aliases and `--port` work), or `--ssh-port`; when neither is there the script refuses (exit 2) before any firewall call — an outer `sudo` drops `$SSH_CONNECTION`, which is why the commands above run it without one. A plain allow, **not** `ufw limit`: a deploy opens dozens of short un-multiplexed ssh sessions and `ufw limit` drops a source after 6 connections in 30 s — it would lock out your own deploy. Brute force is handled by key-only auth + fail2ban (above) |
+| 2 | `ufw allow <tcp>/tcp` · `ufw allow <udp>/udp` | idnet control / data ports — `--tcp` / `--udp` are **required** (no default): the server's ports, `7443` unless `install-service` was given others |
 | 3 | `ufw allow in on idnetE0` | everything from mesh peers: the admin web UI on the overlay IP, ping. One rule per `idnetE*` interface present; when none exists yet, `idnetE0` with a note |
 | 4 | `ufw allow proto tcp from <cidr> to any port <web-port>` | one per `--trust-proxy` value — a reverse proxy whose traffic reaches the loopback admin port, e.g. [NPM in Docker](web-admin-public-exposure.md#nginx-proxy-manager-in-docker-bridge-network) — and one per `--web-allow` value, the firewall-only allow for a non-loopback bind (the Web UI bind setting; it grants no forwarded-header trust) |
 | 5 | `ufw default deny incoming` · `ufw default allow outgoing` | the policy; the routed (FORWARD) policy is left untouched — FORWARD is already `DROP` with idnet's/Docker's own jumps |
@@ -965,7 +970,7 @@ script — remove it by hand (`sudo ufw delete allow 8789/tcp`).
   ports, the TUN(s) into the
   `trusted` zone, a rich rule per `--trust-proxy` / `--web-allow` (`ipv4`/`ipv6` by the value),
   then `--reload`; the public zone is already default-deny. **Neither**: the script prints what to open and exits 0.
-- **Idempotent**: re-running `--firewall` (every redeploy) adds no duplicate rules — ufw/firewalld skip existing ones.
+- **Idempotent**: re-running `scripts/open-firewall.sh` (every redeploy) adds no duplicate rules — ufw/firewalld skip existing ones.
   A rule you added by hand stays.
 - **Docker-published ports bypass ufw.** A `ports:` mapping (e.g. NPM's `80:80` / `443:443`) is DNATed in the nat
   table and goes through FORWARD/`DOCKER-USER`, never ufw's INPUT chain — so 80/443 of a dockerized proxy stay
@@ -976,7 +981,7 @@ script — remove it by hand (`sudo ufw delete allow 8789/tcp`).
   every member reaches it through the server relay (a mesh member is never on the server's LAN; LAN-direct does not apply).
 - **Cloud firewall**: still open the idnet ports (and 80/443 for a reverse proxy) in the
   provider's firewall if it
-  has one — `--firewall` only manages the host.
+  has one — `scripts/open-firewall.sh` only manages the host.
 - **Preview** without changing anything — the script has its own `--dry-run` (it prints every `ufw`/`firewall-cmd`
   call it would make):
 
