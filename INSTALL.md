@@ -81,7 +81,7 @@ $env:IDNET_JOIN = 'https://<server>/join/<token>'; irm https://raw.githubusercon
 ## Stable releases only
 
 The script commands read `https://github.com/idchrono/id-network/releases/latest/download/manifest.json`, which GitHub
-serves only for stable (`master`) releases — prereleases from `develop` are skipped. For a prerelease or a manual
-download, use the [releases page](https://github.com/idchrono/id-network/releases/latest). Linux arm64 has no official
+serves only for stable (`master`) releases — releases are cut only from `master`, so there are no prereleases to skip.
+For a manual download, use the [releases page](https://github.com/idchrono/id-network/releases/latest). Linux arm64 has no official
 release artifact yet: `install.sh` stops with a clear no-artifact message on that platform instead of selecting the
 wrong architecture.

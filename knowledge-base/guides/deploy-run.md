@@ -4,8 +4,11 @@ title: Deploy and run
 description: 'End-to-end deployment: server install (INSTALL.md one-liner or install-service by hand), the GitHub Actions release (the official update feed — the only update source since spec #461; the one-time manifest-key and APK release keystore mint, spec #405), VPS hardening, client join, verification, revocation, transport and log-level choice, backups, update/rollback (the server updates itself from the web UI), and the one-time move to GitHub-only updates (#461).'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-23T13:32:00Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T01:09:44Z }
 sources:
+  - id: spec-497
+    resource: https://github.com/idchrono/id-network/issues/497
+    title: 'Release: drop the develop→prerelease channel — only master tags publish, and the two existing prereleases are deleted'
   - id: spec-423
     resource: https://github.com/idchrono/id-network/issues/423
     title: 'Scripts: the pre-commit hook re-stages whole files and commits unstaged edits — refuse partially staged files the formatter would touch'
@@ -44,7 +47,7 @@ sources:
     title: 'Releases via GitHub Actions: the official client update feed moves to GitHub Releases, verified by a built-in project release key — the server is untouched; server updates stay manual from the release assets'
   - id: release-workflow
     resource: .github/workflows/release.yml
-    title: The tag-triggered release workflow — tag-shape guard (no 'v' prefix), a master→stable / develop→dev (prerelease) channel guard (the tagged commit must lie on one branch's first-parent chain — ancestry would make a develop tag stable once the release PR merged), dotnet + vitest + scripts/tests harness gates (SDK from global.json, Node 24), the APK release keystore decoded from IDNET_ANDROID_KEYSTORE_B64 (missing → the run fails), ONE build.sh --release --android --sign-android pass (an empty committed IDNET_ANDROID_CERT_SHA256 fails it closed), the keystore deleted (if always), ReleaseManifest signing, gh release create release/* (dotfiles stay out; a dev tag adds --prerelease); a red run publishes nothing and is re-run on the same tag
+    title: The tag-triggered release workflow — tag-shape guard (no 'v' prefix), a stable-only channel guard (releases are cut only from master — the tagged commit must lie on origin/master's first-parent chain; a tag on develop or any other commit is refused without publishing; ancestry would make a develop tag stable once the release PR merged), dotnet + vitest + scripts/tests harness gates (SDK from global.json, Node 24), the APK release keystore decoded from IDNET_ANDROID_KEYSTORE_B64 (missing → the run fails), ONE build.sh --release --android --sign-android pass (an empty committed IDNET_ANDROID_CERT_SHA256 fails it closed), the keystore deleted (if always), ReleaseManifest signing, gh release create release/* --latest (dotfiles stay out; every release is an ordinary/stable one); a red run publishes nothing and is re-run on the same tag
   - id: ci-workflow
     resource: .github/workflows/ci.yml
     title: The verification workflow (pull requests, every push to develop, manual dispatch) — five parallel gates (dotnet-tests: android workload + NuGet-cached dotnet test; web-ui-tests: both vitest suites concurrently on Node 24; release-build: android workload + ONE build.sh --release pass over every release platform; script-tests: scripts/tests/run-all.sh; script-tests-windows: the install.ps1 harness) fanned into the verify aggregator, which the repository ruleset requires for merges into develop and master; SDK from global.json; per-job timeouts; NO manifest signing and NO release publishing
@@ -162,8 +165,9 @@ secret.
 > gives you coordination, relay and the admin UI in one SSH trip; the web UI also answers on the mesh
 > via its own `server` node, and that node is the mesh's built-in internet exit — always claiming the gateway
 > role, effective once you approve its device in the web UI (Devices). Releases ALSO ride GitHub Actions: pushing a
-> version tag on a commit merged into `master` (→ stable) or `develop` (→ dev) builds every platform and publishes a
-> GitHub Release whose signed `manifest.json` is the official update feed (spec #378) — since spec #461 the **only**
+> version tag on a commit of `master`'s first-parent chain builds every platform and publishes a GitHub Release whose
+> signed `manifest.json` is the official update feed (spec #378; releases are cut only from `master` — a tag on
+> `develop` or any other commit is refused without publishing) — since spec #461 the **only**
 > update source: clients update from it by themselves and the server updates itself from the web UI's **Server
 > updates** card; pull requests get a verification build + tests with no publishing
 > ([Release via GitHub Actions](#release-via-github-actions-the-official-client-update-feed-spec-378)). Moving an
@@ -194,10 +198,10 @@ APK build passes a versionCode derived from the version stamp (`-p:ApplicationVe
 Pushing a version tag builds every release platform in ONE pass and publishes a GitHub Release whose signed
 `manifest.json` becomes the **official update feed** — the built-in root (`UpdateFeeds.OfficialRoot`) every client
 and, since spec #461, the server itself check — the only update source ([official update feed](../features/client-updates/official-update-feed.md)).
-A release is cut **only from a commit of `master` or `develop`**: a tag on `master` publishes a **stable** release
-(the one `releases/latest` serves), a tag on `develop` publishes a **dev** release (marked prerelease, so it stays out
-of `releases/latest`); a tag on any other commit is refused without publishing. Pull
-requests instead get a **verification build + tests with no publishing** — `.github/workflows/ci.yml`, which also
+A release is cut **only from `master`**: a tag on a commit of `master`'s first-parent chain publishes the **stable**
+release (the one `releases/latest` serves); a tag on `develop` — or any other commit — is refused without publishing
+(there is no prerelease/dev channel).
+Pull requests instead get a **verification build + tests with no publishing** — `.github/workflows/ci.yml`, which also
 re-verifies `develop` on every push (post-merge, and it seeds the default-branch caches every PR run can restore) and
 runs on manual dispatch: since [#395](https://github.com/idchrono/id-network/issues/395) the gates run as parallel
 jobs — `dotnet-tests` (the android workload + the TMPDIR-pinned `dotnet test` behind a NuGet cache; #395 first shipped
@@ -289,17 +293,19 @@ Per release:
 
 ```bash
 # the tag IS the version stamp — YYYY.MM.DD.HHMM, NO 'v' prefix (clients compare stamps ordinally,
-# and GitHub serves the assets at releases/download/<tag>/<file>). Tag a commit of master (→ a stable release)
-# or develop (→ a dev prerelease) — normally the branch tip, a PR merge commit; the guard refuses any other commit.
+# and GitHub serves the assets at releases/download/<tag>/<file>). Tag a commit of master's first-parent chain
+# — normally the branch tip, a PR merge commit; releases are cut only from master, so the guard refuses a tag
+# on develop or any other commit.
 git tag 2027.01.15.1200 && git push origin 2027.01.15.1200
 ```
 
 `.github/workflows/release.yml` then runs on the tag (`ubuntu-latest` — every platform cross-compiles from Linux via
 `scripts/build.sh`): tag-shape guard (`^\d{4}\.\d{2}\.\d{2}\.\d{4}$`) → **channel guard** (`git rev-list
---first-parent`: the tagged commit must lie on `origin/master`'s first-parent chain → **stable**, else on
-`origin/develop`'s → **dev**, else the run stops without publishing; first-parent, not ancestry, because the
-`develop` → `master` release PR makes every `develop` commit an ancestor of `master` — and the sync PR the reverse —
-so the old `merge-base --is-ancestor` check published a `develop` tag, or a re-run of one, as stable) → `dotnet test tests/IdNet.Tests -c Release` + the two vitest suites +
+--first-parent origin/master`: the tagged commit must lie on `origin/master`'s first-parent chain — releases are cut
+only from master; a tag on `develop`'s chain, or anywhere else, stops the run without publishing; first-parent, not
+ancestry, because the `develop` → `master` release PR makes every `develop` commit an ancestor of `master` — and the
+sync PR the reverse — so a plain-ancestry check would publish a `develop` tag, or a re-run of one, as stable) →
+`dotnet test tests/IdNet.Tests -c Release` + the two vitest suites +
 `scripts/tests/run-all.sh` (the release gate — the SDK from `global.json`, Node 24; `TMPDIR` is pinned to the
 runner-owned temp dir so the profile-store tests' 0700 chmod never lands on the root-owned `/tmp`) → the APK release
 keystore is decoded from `IDNET_ANDROID_KEYSTORE_B64` into `$RUNNER_TEMP/idnet-release.p12` under `umask 077` (an
@@ -310,15 +316,15 @@ come from the step's `env:` — `IDNET_ANDROID_KEY_ALIAS: idnet-release`, the pa
 the pinned `IDNET_ANDROID_CERT_SHA256`, empty → the step fails before building) → the keystore file is deleted
 (`if: always()`) →
 `tools/IdNet.ReleaseManifest` signs `manifest.json` with `IDNET_RELEASE_SIGN_KEY` (sha256 + size of the released bytes,
-absolute `releases/download/<tag>/<file>` URLs) → `gh release create "$TAG" --latest release/*` (a **dev** tag
-gets `--prerelease --latest=false` instead) — the release carries the 6 canonical artifacts (+ the original `idnet-server`) + `manifest.json`;
+absolute `releases/download/<tag>/<file>` URLs) → `gh release create "$TAG" --latest release/*` (every release is an
+ordinary/stable one — there is no prerelease channel) — the release carries the 6 canonical artifacts (+ the original `idnet-server`) + `manifest.json`;
 `.release-stamp` stays out (GitHub renames an asset whose name starts with a dot, so it used to land as a meaningless
 `default.release-stamp`). A red run publishes nothing — `gh release create` is the last step — so a gate that failed
 on a flake is recovered by re-running the workflow on the same tag (Actions → the run → Re-run jobs); no new tag.
 
-Notes: **stable vs dev** — a `master` tag is an ordinary release and is what `releases/latest` (the official feed's
-root) serves; a `develop` tag is a **prerelease** and stays out of `releases/latest`, so the official feed only ever
-points at stable builds (dev releases are still listed under Releases, for testing); **linux-arm64 and
+Notes: **stable only** — every release is cut from `master` and is an ordinary release, which `releases/latest` (the
+official feed's root) serves; there is no prerelease/dev channel — a tag on `develop` or any other commit is refused
+without publishing, so the official feed only ever points at stable builds; **linux-arm64 and
 server-linux-arm64 are out of the release by decision** (returning one is one CI pass + a manifest entry + a row in
 the tool's table, nothing else — such machines record the `no-artifact` outcome and silently stay up-to-date); the
 release key is long-lived — a clean rotation needs a future `nextKey`-aware build (the manifest carries a single

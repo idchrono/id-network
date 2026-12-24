@@ -85,7 +85,7 @@ All binaries are self-contained single files — no .NET install is needed on th
 ## Install
 
 Install or update idnet on Linux, macOS, Windows, a Linux server or OpenWrt with one copyable command per platform —
-see [INSTALL.md](INSTALL.md). Prefer a manual download or a prerelease? The
+see [INSTALL.md](INSTALL.md). Prefer a manual download? The
 [releases page](https://github.com/idchrono/id-network/releases/latest) carries every stable build (Android APK
 included); the script commands follow the latest stable release.
 
