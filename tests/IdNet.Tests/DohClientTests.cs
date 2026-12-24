@@ -7,9 +7,9 @@ namespace IdNet.Tests;
 
 /// <summary>DohClient (plan dns-over-https) against a scripted in-memory handler: the RFC 8484 request shape
 /// (POST + application/dns-message + the raw wire-format body), the wire-format round-trip through DnsWire, the
-/// retry/timeout policy, the error-only stats, and the hot-swap (UpdateUrl) behaviour. No sockets —
-/// the internal constructor injects the handler, so the SO_MARK path (ConnectCallback) stays out of scope here;
-/// the platform-bypass seam gets one real-socket test below.</summary>
+/// retry/timeout policy, the error-only stats, the oversized-response cap (issue #435), and the hot-swap (UpdateUrl)
+/// behaviour. No sockets — the internal constructor injects the handler, so the SO_MARK path (ConnectCallback) stays
+/// out of scope here; the platform-bypass seam gets one real-socket test below.</summary>
 public class DohClientTests
 {
     private const string Url = "https://doh.test/dns-query";
@@ -57,6 +57,53 @@ public class DohClientTests
         };
 
         public static HttpResponseMessage Status(HttpStatusCode code) => new(code) { Content = new ByteArrayContent([]) };
+    }
+
+    /// <summary>A read-only stream that fabricates <see cref="TotalBytes"/> bytes of filler in ≤<see cref="ChunkBytes"/>
+    /// pieces and counts every byte served. The DoH client must abandon it once its response-buffer cap (65 535) trips —
+    /// long before the whole body is consumed (issue #435).</summary>
+    private sealed class CountingBodyStream : Stream
+    {
+        public const long TotalBytes = 16L * 1024 * 1024; // 16 MiB — far beyond any DNS message
+        private const int ChunkBytes = 8192; // served in pieces, like a chunked body
+
+        private long _served;
+
+        /// <summary>The bytes actually read from this stream — the test's assertion target.</summary>
+        public long BytesRead => _served;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false; // no length, no seeking — the unbounded streaming shape
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+        public override int Read(Span<byte> buffer)
+        {
+            var chunk = (int)Math.Min(Math.Min(TotalBytes - _served, buffer.Length), ChunkBytes);
+            if (chunk <= 0)
+            {
+                return 0; // EOF
+            }
+
+            buffer[..chunk].Clear(); // zeros: never a DNS response (no QR flag), so an uncapped read ends in a parse failure
+            _served += chunk;
+            return chunk;
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return ValueTask.FromResult(Read(buffer.Span));
+        }
+
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Write(ReadOnlySpan<byte> buffer) => throw new NotSupportedException();
     }
 
     /// <summary>A query + the NOERROR/A response a well-behaved provider would return for it (id echoed).</summary>
@@ -128,6 +175,50 @@ public class DohClientTests
         Assert.Null(bytes);
         Assert.Equal(1, client.Stats.ErrorCount);
         Assert.Contains("unparseable", client.Stats.LastErrorMessage);
+    }
+
+    [Fact]
+    public async Task An_Oversized_Body_Is_A_Recorded_Failure()
+    {
+        // 70 000 bytes with a declared Content-Length — beyond the 65 535-byte DNS-message cap, so SendAsync rejects
+        // the body before buffering it (issue #435): an ordinary recorded provider failure, not an unbounded allocation.
+        var oversized = new byte[70_000]; // zeros — never a DNS response, but the cap rejects it before parsing
+        var handler = new ScriptedHandler([req => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(oversized)
+            {
+                Headers = { ContentType = new MediaTypeHeaderValue("application/dns-message"), ContentLength = oversized.Length },
+            },
+        }]);
+        using var client = Client(handler);
+
+        var (q, _) = Pair(1, "example.com", IPAddress.Loopback);
+        var bytes = await client.ResolveAsync(q, CancellationToken.None);
+
+        Assert.Null(bytes);
+        Assert.Equal(1, client.Stats.ErrorCount); // one attempt (retries: 0), one recorded error
+        Assert.StartsWith("DoH request failed:", client.Stats.LastErrorMessage);
+    }
+
+    [Fact]
+    public async Task An_Oversized_Streamed_Body_Fails_Without_Buffering_It_All()
+    {
+        // A provider streaming 16 MiB with no Content-Length — the unbounded, chunked shape that a Content-Length-only
+        // check would miss. The buffer cap must trip inside SendAsync's buffering, so the stream is abandoned after
+        // roughly one buffer-full instead of being read whole (issue #435; the regression pin for f4a65376).
+        var body = new CountingBodyStream();
+        var handler = new ScriptedHandler([req => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StreamContent(body) { Headers = { ContentType = new MediaTypeHeaderValue("application/dns-message") } },
+        }]);
+        using var client = Client(handler);
+
+        var (q, _) = Pair(1, "example.com", IPAddress.Loopback);
+        var bytes = await client.ResolveAsync(q, CancellationToken.None);
+
+        Assert.Null(bytes);
+        Assert.Equal(1, client.Stats.ErrorCount);
+        Assert.True(body.BytesRead < 1024 * 1024, $"read {body.BytesRead} of the 16 MiB body — the cap did not stop the buffering");
     }
 
     [Fact]
