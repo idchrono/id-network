@@ -205,6 +205,14 @@ public sealed class ServerInstallService
             }
         }
 
+        // #441: a control character in an option would split the unit's Environment= line or the web.env assignment
+        // systemd reads, so the parse refuses it with exit 2 before anything is written.
+        var refusal = ControlCharRefusal(o, tokenStdin is not null ? "--web-token-stdin" : "--web-token-file");
+        if (refusal is not null)
+        {
+            return (null, refusal);
+        }
+
         return (o, null);
     }
 
@@ -233,6 +241,56 @@ public sealed class ServerInstallService
     /// <summary>Spec #461: the one warning a retired downloads flag earns — accepted so an existing deploy command keeps working.</summary>
     internal static string LegacyFlagWarning(string flag) =>
         $"warning: {flag} is ignored — the server no longer hosts client downloads (clients update from GitHub Releases)";
+
+    /// <summary>#441: the <c>web.env</c> line for a pinned admin token. systemd's env-file parser drops a backslash in
+    /// an unquoted value and reads a leading quote as a quote start, so a token holding whitespace, a quote, a
+    /// backslash, a backtick or a dollar is written double-quoted with exactly the escapes the parser unescapes inside
+    /// double quotes (<c>\"</c>, <c>\\</c>, `` \` `` and <c>\$</c> — systemd's own SHELL_NEED_ESCAPE set); a plain token
+    /// stays byte-identical to the unquoted form every install wrote before.</summary>
+    internal static string WebEnvLine(string token)
+    {
+        if (token.IndexOfAny([' ', '\t', '"', '\'', '\\', '`', '$']) < 0)
+        {
+            return $"IDNET_WEB_TOKEN={token}\n";
+        }
+
+        var escaped = token
+            .Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("\"", "\\\"", StringComparison.Ordinal)
+            .Replace("`", "\\`", StringComparison.Ordinal)
+            .Replace("$", "\\$", StringComparison.Ordinal);
+        return $"IDNET_WEB_TOKEN=\"{escaped}\"\n";
+    }
+
+    /// <summary>#441: refuses a control character (below 0x20 or 0x7F) in an install option whose value lands in the
+    /// rendered unit or <c>web.env</c> — a CR/LF would split the <c>Environment=</c> line or the env-file assignment and
+    /// inject the rest as directives. Null when every value is a clean single line, else the refusal naming the first
+    /// offending option (the retired <c>--dl-dir</c> is exempt: its value is consumed and dropped, never written).</summary>
+    private static string? ControlCharRefusal(ServerInstallOptions o, string tokenOption)
+    {
+        foreach (var (option, value) in new[] { ("--prefix", o.Prefix), ("--unit", o.Unit), ("--run-as", o.RunAs), ("--data", o.DataDir) })
+        {
+            if (SystemdUnit.HasControlChar(value))
+            {
+                return $"{option} must be a single line without control characters";
+            }
+        }
+
+        foreach (var proxy in o.TrustProxy)
+        {
+            if (SystemdUnit.HasControlChar(proxy))
+            {
+                return "--trust-proxy must be a single line without control characters";
+            }
+        }
+
+        if (o.WebToken is { } token && SystemdUnit.HasControlChar(token))
+        {
+            return $"{tokenOption} must be a single line without control characters";
+        }
+
+        return null;
+    }
 
     private static bool Next(string[] args, ref int i, out string? value)
     {
@@ -367,7 +425,7 @@ public sealed class ServerInstallService
                 if (o.WebToken is not null)
                 {
                     ServiceFiles.EnsureDirectory(EtcIdnetDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-                    ServiceFiles.WriteSecretFile(WebEnvFile, $"IDNET_WEB_TOKEN={o.WebToken}\n");
+                    ServiceFiles.WriteSecretFile(WebEnvFile, WebEnvLine(o.WebToken));
                 }
 
                 // The built-in exit always runs: an existing install gains/keeps its forwarding persistence BEFORE the
@@ -398,7 +456,7 @@ public sealed class ServerInstallService
             ServiceFiles.EnsureDirectory(EtcIdnetDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             if (o.WebToken is not null)
             {
-                ServiceFiles.WriteSecretFile(WebEnvFile, $"IDNET_WEB_TOKEN={o.WebToken}\n");
+                ServiceFiles.WriteSecretFile(WebEnvFile, WebEnvLine(o.WebToken));
             }
 
             var forwardingError = EnsureForwardingPersistence();

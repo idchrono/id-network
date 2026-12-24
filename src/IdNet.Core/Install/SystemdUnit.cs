@@ -7,8 +7,11 @@ namespace IdNet.Core.Install;
 /// the retired shell installer wrote for both roles, now produced by the binaries themselves (spec #215).</summary>
 /// <remarks>Pure text, no disk and no process: the installer writes the result to <c>/etc/systemd/system/&lt;name&gt;.service</c>
 /// and the unit test pins the exact bytes, so a silently dropped hardening line fails CI instead of a deployed host.
-/// Argument quoting follows systemd's unit-file rules (whitespace and quotes force double quotes, <c>%</c> is escaped
-/// as <c>%%</c>) — a join URL with <c>&amp;</c> or <c>%</c> must survive intact.</remarks>
+/// Argument quoting follows systemd's unit-file rules (whitespace, quotes or a backslash force double quotes, <c>%</c> is
+/// escaped as <c>%%</c>) — a join URL with <c>&amp;</c> or <c>%</c> must survive intact. <c>Environment=</c> entries go
+/// through the same rules via <see cref="QuoteEnvironment"/> (#441): systemd splits an unquoted assignment on whitespace
+/// and expands <c>%</c> specifiers even inside quotes, so a data dir with a space must not split the line in two and a
+/// percent must not come back as a specifier; control characters are refused, never rendered.</remarks>
 public static class SystemdUnit
 {
     /// <summary>Renders the full unit text, newline-terminated, with a fixed section and directive order.</summary>
@@ -84,7 +87,7 @@ public static class SystemdUnit
 
         foreach (var env in d.Environment)
         {
-            sb.Append("Environment=").Append(OneLine(env)).Append('\n');
+            sb.Append("Environment=").Append(QuoteEnvironment(env)).Append('\n');
         }
 
         if (d.EnvironmentFile is { Length: > 0 } envFile)
@@ -110,17 +113,57 @@ public static class SystemdUnit
     /// <summary>The unit file path for a unit name (the installers' default <c>/etc/systemd/system</c>).</summary>
     public static string UnitPath(string name) => $"/etc/systemd/system/{name}.service";
 
-    /// <summary>Quotes one systemd argument: only whitespace/quotes force quoting, and <c>%</c> is always doubled
-    /// (systemd expands <c>%</c> specifiers even inside quotes).</summary>
+    /// <summary>Quotes one systemd argument: whitespace, quotes or a backslash force quoting, and <c>%</c> is always
+    /// doubled (systemd expands <c>%</c> specifiers even inside quotes). A lone backslash in an unquoted argument is
+    /// eaten by systemd's unescaping (#441), so it quotes too.</summary>
     public static string QuoteArgument(string arg)
     {
         var escaped = arg.Replace("%", "%%", StringComparison.Ordinal);
-        if (escaped.Length == 0 || escaped.IndexOfAny([' ', '\t', '"', '\'']) >= 0)
+        if (escaped.Length == 0 || escaped.IndexOfAny([' ', '\t', '"', '\'', '\\']) >= 0)
         {
             return "\"" + escaped.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";
         }
 
         return escaped;
+    }
+
+    /// <summary>Quotes one <c>Environment=</c> assignment (<c>K=V</c>) the way systemd reads it back (#441): <c>%</c>
+    /// is always doubled (specifiers are expanded even inside quotes), and an assignment holding whitespace, a quote
+    /// or a backslash is wrapped in double quotes with <c>\</c> and <c>"</c> escaped — the same rules as
+    /// <see cref="QuoteArgument"/>, so a plain assignment stays byte-identical. Control characters (below 0x20 or
+    /// 0x7F) cannot survive a unit line — a CR/LF would end the assignment and inject the rest as directives — and
+    /// are refused, never rendered.</summary>
+    /// <exception cref="ArgumentException">The assignment holds a control character.</exception>
+    public static string QuoteEnvironment(string assignment)
+    {
+        if (HasControlChar(assignment))
+        {
+            throw new ArgumentException("an environment assignment must be a single line without control characters", nameof(assignment));
+        }
+
+        var escaped = assignment.Replace("%", "%%", StringComparison.Ordinal);
+        if (escaped.Length == 0 || escaped.IndexOfAny([' ', '\t', '"', '\'', '\\']) >= 0)
+        {
+            return "\"" + escaped.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";
+        }
+
+        return escaped;
+    }
+
+    /// <summary>#441: whether <paramref name="text"/> holds a character systemd cannot carry in a unit line or an
+    /// env-file value — below 0x20 (CR, LF, tab, …) or 0x7F (DEL). The installers refuse these at parse time with
+    /// exit 2; <see cref="QuoteEnvironment"/> throws on them as the renderer-level guard.</summary>
+    public static bool HasControlChar(string text)
+    {
+        foreach (var c in text)
+        {
+            if (c < 0x20 || c == 0x7F)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static string ExecLine(ServiceDescriptor d)

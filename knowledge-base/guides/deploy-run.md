@@ -4,11 +4,14 @@ title: Deploy and run
 description: 'End-to-end deployment: server install (INSTALL.md one-liner or install-service by hand), the GitHub Actions release (the official update feed — the only update source since spec #461; the one-time manifest-key and APK release keystore mint, spec #405), VPS hardening, client join, verification, revocation, transport and log-level choice, backups, update/rollback (the server updates itself from the web UI), and the one-time move to GitHub-only updates (#461).'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T09:57:36Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T19:15:01Z }
 sources:
   - id: spec-497
     resource: https://github.com/idchrono/id-network/issues/497
     title: 'Release: drop the develop→prerelease channel — only master tags publish, and the two existing prereleases are deleted'
+  - id: spec-441
+    resource: https://github.com/idchrono/id-network/issues/441
+    title: 'Install: systemd Environment= values and the web.env token are written unescaped — quote and %-escape them, refuse control characters'
   - id: spec-426
     resource: https://github.com/idchrono/id-network/issues/426
     title: 'Release: a v-prefixed tag starts no release run, so the tag guard never reports it — also trigger on v[0-9]* and state the format'
@@ -492,7 +495,12 @@ supported alternative or addition
   `<host>` a literal the operator replaces. The pinned admin token is the only guard; pin one at install with
   `--web-token-stdin` / `--web-token-file` (sent over ssh stdin, never argv/logs) — on the target it lands in
   **`/etc/idnet/web.env`** (`0600 root:root`, written atomically); units read it via `EnvironmentFile=-/etc/idnet/web.env`,
-  so it appears in no `ExecStart` / `ps` anymore. Without a pinned code the server generates one, logs it **masked**
+  so it appears in no `ExecStart` / `ps` anymore. The token is written byte-identical `IDNET_WEB_TOKEN=<token>`
+  unquoted unless it holds whitespace, a quote, a backslash, a backtick or `$` — then it is double-quoted with
+  backslash escapes for exactly those four characters (the set systemd's env-file parser unescapes inside double
+  quotes), so the pinned code survives the round trip; a token or a `--data`/`--trust-proxy` value carrying a control
+  character is refused at parse time (exit 2), nothing installed (#441).
+  Without a pinned code the server generates one, logs it **masked**
   in every log line (`admin code: S3cr…` — first 4 chars + …) and persists it 0600 to **`<data>/web-token`** (one
   startup `Warn` names the path; the file is re-minted on every unpinned start —
   [#81](https://github.com/idchrono/id-network/issues/81)): still pin your own to keep one code across restarts. An operator-supplied code under 16 chars warns once at startup (≥32 random recommended).
