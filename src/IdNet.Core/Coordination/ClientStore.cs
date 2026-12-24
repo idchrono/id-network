@@ -63,6 +63,7 @@ public sealed class ClientStore : IClientAdmin
 
     private readonly object _gate = new();
     private readonly List<Row> _rows = new();
+    private int _persistCount; // #432 test seam: completed clients.json writes (see PersistCount)
     private readonly string? _path;
     private readonly int _tcpPort, _udpPort;
     private readonly string _serverPubHex; // the server's static X25519 public key (session handshake), stamped into every generated config
@@ -372,7 +373,9 @@ public sealed class ClientStore : IClientAdmin
     }
 
     /// <summary>Persists an assigned overlay IP for a client so it survives server restarts. The coordination server
-    /// calls this after allocating (or reusing) an IP at registration time.</summary>
+    /// calls this after allocating (or reusing) an IP at registration time. Setting the address the record already
+    /// holds is a no-op — no write (#432: a reconnect reuses its persisted address, and rewriting the whole file for
+    /// it would put disk latency on the registration path).</summary>
     public void SetAssignedIp(string nodeIdHex, string ip)
     {
         lock (_gate)
@@ -381,6 +384,11 @@ public sealed class ClientStore : IClientAdmin
             if (row is null || row.Revoked)
             {
                 return;
+            }
+
+            if (string.Equals(row.AssignedIp, ip, StringComparison.Ordinal))
+            {
+                return; // #432: already persisted — a reconnect writes nothing
             }
 
             row.AssignedIp = ip;
@@ -440,6 +448,11 @@ public sealed class ClientStore : IClientAdmin
         }
     }
 
+    /// <summary>Test seam (#432): the number of clients.json writes this store has performed — one per completed
+    /// <see cref="PersistLocked"/> with a path. Proves a no-op SetAssignedIp (address unchanged) writes nothing.
+    /// Production never reads it.</summary>
+    internal int PersistCount => _persistCount;
+
     private void PersistLocked()
     {
         if (_path is null)
@@ -450,5 +463,6 @@ public sealed class ClientStore : IClientAdmin
         // #211: via the secret writer — the file is born 0600 (the device inventory, fingerprints and revocation flags
         // were world-readable under the umask write) and published atomically, no crash window.
         ServiceFiles.WriteSecretFile(_path, JsonSerializer.Serialize(new StoredFile { Clients = [.. _rows] }, Json) + "\n");
+        _persistCount++; // #432: the write-count seam counts completed writes only (callers hold _gate)
     }
 }

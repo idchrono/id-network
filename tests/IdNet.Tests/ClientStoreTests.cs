@@ -292,6 +292,34 @@ public class ClientStoreTests
     }
 
     [Fact]
+    public void SetAssignedIp_Skips_The_Write_When_The_Address_Is_Unchanged()
+    {
+        // #432: a reconnect reuses the address its record already holds — rewriting clients.json for it would put
+        // disk latency on the registration path, so the write happens only when the address actually changed.
+        var path = TempPath();
+        try
+        {
+            var store = NewStore(path);
+            var cfg = CreateIn(store);
+            var entry = store.FindByNodeId(Identity.Display(KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex)).Id))!;
+            var writes = store.PersistCount; // the record itself was written once by CreateClient
+
+            store.SetAssignedIp(entry.NodeIdHex, "100.64.0.7");
+            Assert.Equal(writes + 1, store.PersistCount); // a changed address is written
+            Assert.Equal("100.64.0.7", store.FindByNodeId(entry.NodeIdHex)!.AssignedIp);
+
+            store.SetAssignedIp(entry.NodeIdHex, "100.64.0.7");
+            Assert.Equal(writes + 1, store.PersistCount); // the same address again: nothing written
+            Assert.Equal("100.64.0.7", store.FindByNodeId(entry.NodeIdHex)!.AssignedIp); // and the value stays
+
+            store.SetAssignedIp(entry.NodeIdHex, "100.64.0.8");
+            Assert.Equal(writes + 2, store.PersistCount); // a different address is written again
+            Assert.Equal("100.64.0.8", store.FindByNodeId(entry.NodeIdHex)!.AssignedIp);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public void Rotate_Of_A_Joined_Record_Keeps_Metadata_And_Assigned_Ip_And_Fires_Once()
     {
         // #197: a joined identity may be rotated on purpose (the admin confirmed the replacement). The record keeps what
