@@ -218,6 +218,12 @@ public sealed class UpdateService
     /// <summary>The manifest fetch seam (<see cref="CheckAsync"/>): given a manifest URL, return its JSON text or null on ANY failure (HTTP error, TLS failure, timeout). Unset = the production bounded http(s) GET default.</summary>
     internal Func<string, Task<string?>>? ManifestFetcher { get; set; }
 
+    /// <summary>Scripts the key this check verifies the manifest's signature against (spec #461: production always the built-in
+    /// <see cref="UpdateFeeds.ReleasePublicKeyHex"/> — the only trust anchor, nothing sets it; a test seam, not one of the key
+    /// pins #461 retired). Tests swap in a stand-in or an invalid key (#429: a key that is valid hex but not a valid Ed25519
+    /// point must fail closed at the gate — "does not verify" — never throw out of the check).</summary>
+    internal Func<string?> ReleaseKeyProvider { get; set; } = () => UpdateFeeds.ReleasePublicKeyHex;
+
     // Where tests stage downloads so cleanup assertions are deterministic against a known dir instead of the shared OS temp.
     internal string? TempDirectory { get; set; }
 
@@ -422,7 +428,7 @@ public sealed class UpdateService
             return;
         }
 
-        var rejection = UpdateOffers.VerifyOffer(manifest, offer, manifestBase, rid, announcement: null, UpdateFeeds.ReleasePublicKeyHex); // spec #461: the built-in release key is the only trust anchor — no announcement, no profile pin; the #210 signature rule stays fail-closed
+        var rejection = UpdateOffers.VerifyOffer(manifest, offer, manifestBase, rid, announcement: null, ReleaseKeyProvider()); // spec #461: the built-in release key is the only trust anchor — no announcement, no profile pin; the #210 signature rule stays fail-closed
         if (rejection is not null)
         {
             RejectOffer(rejection); // records OutcomeRejected itself — the wording lives in Error
