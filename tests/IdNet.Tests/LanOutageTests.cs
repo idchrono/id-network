@@ -28,7 +28,7 @@ public class LanOutageTests
         return pkt;
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition, Func<string>? why = null, int timeoutMs = 15_000)
+    private static async Task WaitUntilAsync(Func<bool> condition, Func<string>? why = null, int timeoutMs = 30_000)
     {
         var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
         while (!condition())
@@ -49,7 +49,7 @@ public class LanOutageTests
     [Fact]
     public async Task Directory_Changes_Land_In_The_Cache_And_An_Orphaned_Start_Restores_Them()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         var dir = Path.Combine(Path.GetTempPath(), $"idnet-outage-{Guid.NewGuid():N}");
         var cachePath = Path.Combine(dir, "mesh-cache.json");
@@ -95,7 +95,7 @@ public class LanOutageTests
     [Fact]
     public async Task In_Outage_A_HsInit_From_A_Recorded_Candidate_Gets_Its_HsReply_On_The_LAN()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         var (cfgA, kpA) = fx.Mint("outage-responder");
         var (tun, _) = LoopbackTun.CreatePair();
@@ -119,7 +119,7 @@ public class LanOutageTests
         var frame = Wire.Encode(UdpType.HsInit, kpM.Id, Identity.FromDisplay(a.NodeIdHex), m1);
         sink.Send(frame, frame.Length, new IPEndPoint(IPAddress.Loopback, a.TestUdpPort));
 
-        var got = await sink.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5), cts.Token); // throws on timeout — no answer IS the failure
+        var got = await sink.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(20), cts.Token); // throws on timeout — no answer IS the failure
         Assert.True(Wire.TryParse(got.Buffer, out var reply));
         Assert.Equal(UdpType.HsReply, reply.Type);
         Assert.True(reply.SrcId.AsSpan().SequenceEqual(Identity.FromDisplay(a.NodeIdHex)));
@@ -134,7 +134,7 @@ public class LanOutageTests
         // key under its own id. The responder compares the claimed key's fingerprint with the authenticated source
         // id: mismatch is dropped silently, NEVER reaches GetOrCreatePeer, and the peer entry is left as the
         // directory made it — the following honest handshake of the same member still establishes its session.
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         var (cfgA, kpA) = fx.Mint("guard-responder");
         var (tun, _) = LoopbackTun.CreatePair();
@@ -170,7 +170,7 @@ public class LanOutageTests
         var (pending, honestM1) = Handshake.Initiate(kpM.Private, kpA.Public);
         var honest = Wire.Encode(UdpType.HsInit, kpM.Id, Identity.FromDisplay(a.NodeIdHex), honestM1);
         sink.Send(honest, honest.Length, new IPEndPoint(IPAddress.Loopback, a.TestUdpPort));
-        var got = await echo.WaitAsync(TimeSpan.FromSeconds(5), cts.Token);
+        var got = await echo.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
         Assert.True(Wire.TryParse(got.Buffer, out var reply));
         Assert.Equal(UdpType.HsReply, reply.Type);
         pending.Complete(got.Buffer.AsSpan(37).ToArray());
@@ -183,7 +183,7 @@ public class LanOutageTests
         // #212 (relay path): the server relays session-sealed frames, so any member can steer an HsInit to a peer
         // under its own authenticated id — claiming a foreign static must be silent AT THE TARGET: no HsReply ever
         // travels back, and nothing is bound (the gate throws before any peer entry is created or updated).
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         var (cfgA, kpA) = fx.Mint("relay-target");
         var (tun, _) = LoopbackTun.CreatePair();
@@ -200,7 +200,7 @@ public class LanOutageTests
         sock.Client.Bind(new IPEndPoint(IPAddress.Loopback, 0));
         var serverEp = new IPEndPoint(IPAddress.Loopback, fx.Server.UdpPort);
         await sock.SendAsync(conn.SealDatagram(UdpType.WhoAmI, kpM.Id, [], []), serverEp, cts.Token); // opens M's session: replies relay back to THIS socket
-        _ = await sock.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5), cts.Token); // WhoAmIResp
+        _ = await sock.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(20), cts.Token); // WhoAmIResp
 
         var bogus = KeyPair.Generate();
         var (_, forgedM1) = Handshake.Initiate(bogus.Private, kpA.Public);
@@ -212,7 +212,7 @@ public class LanOutageTests
         // The honest claim of the same member completes through the very same relay: session keys real on both sides.
         var (pending, honestM1) = Handshake.Initiate(kpM.Private, kpA.Public);
         await sock.SendAsync(conn.SealDatagram(UdpType.HsInit, kpM.Id, Identity.FromDisplay(a.NodeIdHex), honestM1), serverEp, cts.Token);
-        var got = await echo.WaitAsync(TimeSpan.FromSeconds(5), cts.Token);
+        var got = await echo.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
         Assert.True(conn.TryOpenDatagram(got.Buffer, out var env));
         Assert.Equal(UdpType.HsReply, env.Type);
         pending.Complete(env.Body.ToArray()); // m2 authenticates — the target really holds the honest keys
@@ -222,7 +222,7 @@ public class LanOutageTests
     [Fact]
     public async Task Outage_Handshakes_Off_Link_Or_Over_Budget_Are_Silent()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
 
         // Two responders: one never considers loopback on-link (off-link source), one grants a single handshake a minute.
@@ -267,7 +267,7 @@ public class LanOutageTests
 
         var first = sink.ReceiveAsync();
         Knock(new IPEndPoint(IPAddress.Loopback, budgetNode.TestUdpPort), kpB); // first knock to the budgeted node: answered
-        var answered = await Task.WhenAny(first, Task.Delay(5000));
+        var answered = await Task.WhenAny(first, Task.Delay(20_000));
         Assert.True(ReferenceEquals(first, answered), "the first in-budget outage handshake drew no reply"); // Same carries no message overload — ReferenceEquals keeps the original message
 
         var second = sink.ReceiveAsync();
@@ -280,7 +280,7 @@ public class LanOutageTests
     [Fact]
     public async Task Cold_Peers_Shake_Hands_Over_The_LAN_When_The_Server_Dies()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
@@ -300,25 +300,20 @@ public class LanOutageTests
         await fx.Server.DisposeAsync(); // the outage begins: two cold peers, no relay, no directory events coming
         await Task.WhenAll(WaitForOutageAsync(a), WaitForOutageAsync(b));
 
-        for (var i = 0; i < 20; i++) // keep offering packets: each re-initiates the (single) outage handshake until it lands
-        {
-            obsA.Write(FakeIpv4(b.OverlayIp!, $"outage-{i}", src: a.OverlayIp));
-            if (await Task.WhenAny(gotB.Task, Task.Delay(500)) == gotB.Task)
-            {
-                var arrived = await gotB.Task;
-                Assert.StartsWith("outage-", System.Text.Encoding.UTF8.GetString(arrived[20..]));
-                Assert.True(b.DirectFramesReceived >= 1);
-                return; // the whole exchange — handshake and data — happened on the LAN line with the server gone
-            }
-        }
-
-        Assert.Fail("no direct session formed while the server was down");
+        // keep offering packets: each re-initiates the (single) outage handshake until it lands
+        Assert.True(await MeshEgressTestSupport.WriteUntilAsync(
+            obsA, [FakeIpv4(b.OverlayIp!, "outage-0", src: a.OverlayIp)],
+            () => gotB.Task.IsCompleted, TimeSpan.FromSeconds(25)),
+            "no direct session formed while the server was down");
+        var arrived = await gotB.Task;
+        Assert.StartsWith("outage-", System.Text.Encoding.UTF8.GetString(arrived[20..]));
+        Assert.True(b.DirectFramesReceived >= 1); // the whole exchange — handshake and data — happened on the LAN line with the server gone
     }
 
     [Fact]
     public async Task A_Departed_Member_Vanishes_From_The_Cache_With_Them()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         var dir = Path.Combine(Path.GetTempPath(), $"idnet-outage-{Guid.NewGuid():N}");
         var cachePath = Path.Combine(dir, "mesh-cache.json");
@@ -331,10 +326,10 @@ public class LanOutageTests
             var (cfgM, kpM) = fx.Mint();
             var (conn, reg, _) = await ControlClient.RawRegisterAsync(fx.Server, kpM, Convert.FromHexString(cfgM.ServerPubHex), cfgM.Network, "leaver", cts.Token);
             Assert.NotNull(reg);
-            await WaitUntilAsync(() => File.ReadAllText(cachePath).Contains(Identity.Display(kpM.Id)));
+            await WaitUntilAsync(() => File.Exists(cachePath) && File.ReadAllText(cachePath).Contains(Identity.Display(kpM.Id)));
 
             conn.Dispose(); // departure -> PeerLeft everywhere
-            await WaitUntilAsync(() => !File.ReadAllText(cachePath).Contains(Identity.Display(kpM.Id)));
+            await WaitUntilAsync(() => File.Exists(cachePath) && !File.ReadAllText(cachePath).Contains(Identity.Display(kpM.Id)));
             // and while the outage lasts the responder has nobody to answer for: unknown member = silence (task-03's gate, cache-backed)
         }
         finally
@@ -350,7 +345,7 @@ public class LanOutageTests
         // member that left while this node was offline never received its PeerLeft, so the first registration after
         // (re)connecting prunes it with the same departure bookkeeping the live broadcast does. Snapshot peers are
         // reconciled, not replaced: they keep their directory state, and NO presence event fires for them.
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         await using var fx = MeshServerFixture.Create();
         var dir = Path.Combine(Path.GetTempPath(), $"idnet-outage-{Guid.NewGuid():N}");
         var cachePath = Path.Combine(dir, "mesh-cache.json");

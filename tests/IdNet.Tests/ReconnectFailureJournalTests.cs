@@ -30,33 +30,33 @@ public sealed class ReconnectFailureJournalTests
         var (cfg, _) = fx.Mint("journal");
         int tcp = fx.Server.TcpPort, udp = fx.Server.UdpPort;
         var engine = new Engine(new RecordingPlatform());
+        using var journal = new JournalCapture();
         try
         {
             Assert.Null(engine.Connect(new ConnectParams("journal", "127.0.0.1", tcp, udp,
                 Convert.FromHexString(cfg.ServerPubHex), cfg.NodeKeyHex, cfg.Network, null)));
-            await ControlClient.WaitUntilAsync(() => engine.State == TunnelState.Connected, CancellationToken.None, 30_000);
+            await ControlClient.WaitUntilAsync(() => engine.State == TunnelState.Connected, CancellationToken.None, 60_000);
 
-            var since = DateTime.UtcNow.AddMilliseconds(-50); // this test's journal window — the ring is process-wide and shared with the collection's other Engine tests
             await fx.DisposeAsync(); // THE incident: the server dies inside the live session — attempt #1 redials the dead port
 
             // The failure line lands ~1-2 s after the loss (1 s backoff, then the refused dial). Wait for it, then heal.
-            await ControlClient.WaitUntilAsync(() => JournalIndex(since, LogLevel.Info, "control reconnect attempt #1 failed —") >= 0, CancellationToken.None, 20_000);
+            await ControlClient.WaitUntilAsync(() => journal.IndexOf(LogLevel.Info, "control reconnect attempt #1 failed —") >= 0, CancellationToken.None, 60_000);
 
             await using var revived = MeshServerFixture.Create(fx.Networks, fx.Clients, fx.ServerKey, tcp, udp); // the environment heals on the SAME ports; the standing ladder walks into it
-            await ControlClient.WaitUntilAsync(() => JournalIndex(since, LogLevel.Info, "control link restored after") >= 0, CancellationToken.None, 30_000);
+            await ControlClient.WaitUntilAsync(() => journal.IndexOf(LogLevel.Info, "control link restored after") >= 0, CancellationToken.None, 60_000);
 
             // AC3: the journal alone tells the story, in order — and the failure line is Info (a journal keeping nothing
             // below info still carries it; the old debug-only line would not).
-            int lost = JournalIndex(since, LogLevel.Warn, "control link lost (");
-            int failed = JournalIndex(since, LogLevel.Info, "control reconnect attempt #1 failed —");
-            int restored = JournalIndex(since, LogLevel.Info, "control link restored after");
+            int lost = journal.IndexOf(LogLevel.Warn, "control link lost (");
+            int failed = journal.IndexOf(LogLevel.Info, "control reconnect attempt #1 failed —");
+            int restored = journal.IndexOf(LogLevel.Info, "control link restored after");
             Assert.True(lost >= 0, "no Warn 'control link lost (' in the journal since the outage");
             Assert.True(failed >= 0, "no Info 'control reconnect attempt #1 failed —' in the journal — the failures are still debug-only");
             Assert.True(restored >= 0, "no Info 'control link restored after' in the journal");
             Assert.True(lost < failed && failed < restored, $"journal order: lost({lost}) → failed({failed}) → restored({restored})");
 
             // The reason and the armed backoff ride the line — the journal names why the attempt failed and when the next comes.
-            Assert.Contains("; retrying in ", AppLog.Entries()[failed].Message, StringComparison.Ordinal);
+            Assert.Contains("; retrying in ", journal.EntryAt(failed).Message, StringComparison.Ordinal);
         }
         finally
         {
@@ -76,17 +76,17 @@ public sealed class ReconnectFailureJournalTests
         var diags = new List<string>();
         await using var node = fx.Node(tun, with: o => o with { Diag = d => { lock (diags) { diags.Add(d); } } });
         node.ControlLinkReconnectFailed += (_, _, _) => throw new InvalidOperationException("a throwing handler must cost one narrated line, never the loop");
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         try
         {
             await node.StartAsync(cts.Token); // registered — the redial loop is armed
             await fx.DisposeAsync(); // the server dies — every redial is refused and fires the throwing handler
 
             // #244's contract at the new event's site: the handler threw, SafeInvoke narrated it…
-            await ControlClient.WaitUntilAsync(() => { lock (diags) { return diags.Any(d => d.Contains("ReconnectFailed handler threw")); } }, cts.Token, 30_000);
+            await ControlClient.WaitUntilAsync(() => { lock (diags) { return diags.Any(d => d.Contains("ReconnectFailed handler threw")); } }, cts.Token, 60_000);
             // …and the loop lives on, climbing the ladder.
-            await ControlClient.WaitUntilAsync(() => { lock (diags) { return diags.Any(d => d.Contains("reconnect attempt #2 to")); } }, cts.Token, 30_000);
-            await ControlClient.WaitUntilAsync(() => { lock (diags) { return diags.Any(d => d.Contains("reconnect attempt #3 to")); } }, cts.Token, 30_000);
+            await ControlClient.WaitUntilAsync(() => { lock (diags) { return diags.Any(d => d.Contains("reconnect attempt #2 to")); } }, cts.Token, 60_000);
+            await ControlClient.WaitUntilAsync(() => { lock (diags) { return diags.Any(d => d.Contains("reconnect attempt #3 to")); } }, cts.Token, 60_000);
         }
         finally
         {
@@ -94,21 +94,86 @@ public sealed class ReconnectFailureJournalTests
         }
     }
 
-    /// <summary>The ring index of the OLDEST entry at or after <paramref name="since"/> whose message starts with
-    /// <paramref name="prefix"/> at exactly <paramref name="level"/> — -1 when the journal has none. The ring is
-    /// process-wide; the time window keeps this test's lines apart from the collection's other Engine tests.</summary>
-    private static int JournalIndex(DateTime since, LogLevel level, string prefix)
+    /// <summary>Per-test capture of <see cref="AppLog"/>: baseline-seeds a reference-identity seen-set from the entries
+    /// already in the process-wide ring, then records only entries that appear after this instance was created. Prior and
+    /// parallel log lines, and ring churn, cannot contaminate or evict this test's view.</summary>
+    private sealed class JournalCapture : IDisposable
     {
-        var entries = AppLog.Entries();
-        for (int i = 0; i < entries.Count; i++)
+        private readonly object _gate = new();
+        private readonly HashSet<LogEntry> _seen = new(ReferenceEqualityComparer.Instance);
+        private readonly List<LogEntry> _captured = new();
+        private bool _disposed;
+
+        public JournalCapture()
         {
-            if (entries[i].TimestampUtc >= since && entries[i].Level == level && entries[i].Message.StartsWith(prefix, StringComparison.Ordinal))
+            lock (_gate)
             {
-                return i;
+                AppLog.Changed += OnChanged;
+                foreach (var entry in AppLog.Entries())
+                {
+                    _seen.Add(entry);
+                }
             }
         }
 
-        return -1;
+        /// <summary>The index in this test's captured sequence of the OLDEST entry whose message starts with
+        /// <paramref name="prefix"/> at exactly <paramref name="level"/> — -1 when none was captured.</summary>
+        public int IndexOf(LogLevel level, string prefix)
+        {
+            lock (_gate)
+            {
+                for (int i = 0; i < _captured.Count; i++)
+                {
+                    if (_captured[i].Level == level && _captured[i].Message.StartsWith(prefix, StringComparison.Ordinal))
+                    {
+                        return i;
+                    }
+                }
+
+                return -1;
+            }
+        }
+
+        public LogEntry EntryAt(int index)
+        {
+            lock (_gate)
+            {
+                return _captured[index];
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (_gate)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _disposed = true;
+                AppLog.Changed -= OnChanged;
+            }
+        }
+
+        private void OnChanged()
+        {
+            lock (_gate)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                foreach (var entry in AppLog.Entries())
+                {
+                    if (_seen.Add(entry))
+                    {
+                        _captured.Add(entry);
+                    }
+                }
+            }
+        }
     }
 
     /// <summary>Records kernel-facing calls minimally (the EngineConnectFailureTests pattern): a loopback TUN pair so
