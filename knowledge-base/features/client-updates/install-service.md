@@ -4,7 +4,7 @@ title: Client and server install (install-service / uninstall-service, GitHub in
 description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client, on the OpenWrt router client (procd + UCI lifecycle, #380) and on idnet-server; the script install surface is INSTALL.md + the static GitHub Release bootstraps under install/ (install.sh|install.ps1|install-server.sh|install-openwrt.sh — read releases/latest/download/manifest.json, SHA-256 verify, hand over to install-service; spec #386), the only one since spec #461 removed the server-rendered /downloads/ bootstraps with the downloads feature; the server installer runs the service as root by default (confined unit, ReadWritePaths= for the binary dir, the chown migration on --force) and accepts the retired --dl flags with a warning; plus the retired shell installers/deploy scripts.'
 tags: [client, server, install, deploy, systemd, launchd, windows-service, procd, openwrt]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T01:09:44Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T19:15:01Z }
 sources:
   - id: spec-497
     resource: https://github.com/idchrono/id-network/issues/497
@@ -12,6 +12,9 @@ sources:
   - id: spec-461
     resource: https://github.com/idchrono/id-network/issues/461
     title: 'GitHub Releases as the only update source — the server-rendered /downloads/ bootstraps and publish-release are gone; install-service runs the server as root by default (ReadWritePaths= for --prefix, chown -R root:root of the data dir, re-owned on --force), --dl/--no-dl/--dl-dir accepted and ignored with a warning'
+  - id: spec-441
+    resource: https://github.com/idchrono/id-network/issues/441
+    title: 'Install: systemd Environment= values and the web.env token are written unescaped — quote and %-escape them, refuse control characters'
   - id: spec-394
     resource: https://github.com/idchrono/id-network/issues/394
     title: 'Retire the stale OpenWrt x64 surface — manifest-tool row, static install script, docs'
@@ -146,6 +149,10 @@ installing works on a machine where nothing is running and no config exists.
   The unit/plist/service text is rendered by the shared `IdNet.Core.Install` renderers (`SystemdUnit`,
   `LaunchDaemon`; the Windows argv comes from `WinPlatform`, the OpenWrt procd init + UCI section from
   `OpenWrtService.RenderProcdInit` / `RenderUciConfig`) so the binaries cannot drift in what they configure.
+  `SystemdUnit` quotes every `ExecStart` argument and `Environment=` assignment by systemd's unit-file rules
+  (#441): whitespace, quotes, or a backslash force double quotes (with `\` and `"` escaped) and `%` is always
+  doubled, so a join URL or a data dir holding a space, `%` or `\` survives intact instead of splitting the line
+  or being read as a unit specifier; a control character in an `Environment=` entry is refused, not rendered.
 - **OpenWrt (procd + UCI, #380)** — UCI owns ONLY the service lifecycle; the profile, transport and rules table
   keep their existing single stores (`routing.json` unchanged). The init reads `enabled`/`web_host`/`join` at
   every start, exports `DOTNET_BUNDLE_EXTRACT_BASE_DIR=/opt/idnet/.bundle` (flash, not tmpfs — the ~100 MB
@@ -314,7 +321,12 @@ before `AmbientCapabilities=` — the one writable system path, so the [server s
 can rename a new binary over the running one; the unprivileged unit could not write there anyway and carries none),
 `AmbientCapabilities=` / `CapabilityBoundingSet=CAP_NET_ADMIN`, `DeviceAllow=/dev/net/tun rw`, `KillSignal=SIGINT`,
 `TimeoutStopSec=10`, `Environment=DOTNET_BUNDLE_EXTRACT_BASE_DIR=…` and `EnvironmentFile=-/etc/idnet/web.env`. No
-`IDNET_DL` / `IDNET_DL_DIR` is rendered and no downloads dir is created or chowned any more (#461). Because the bounding
+`IDNET_DL` / `IDNET_DL_DIR` is rendered and no downloads dir is created or chowned any more (#461).
+Control characters in `--prefix`, `--unit`, `--run-as`, `--data`, `--trust-proxy` or in the token are refused at parse time
+(exit 2, nothing installed), and the `web.env` token is written byte-identical unquoted unless it holds whitespace, a quote,
+a backslash, a backtick or `$` — then it is double-quoted with backslash escapes for exactly those four characters
+(the set systemd's env-file parser unescapes inside double quotes),
+so the pinned admin code survives the round trip (#441). Because the bounding
 set carries no `CAP_DAC_OVERRIDE`, root must **own** its state — hence the chown, which migrates a host that ran as
 `idnet` before; a backup dir configured outside the data dir (`directory` in `<data>/backups.json`) is re-owned
 `root:root` as well when it exists, never recursively — the dir itself and the `idnet-backup-*.tar.gz` archives directly

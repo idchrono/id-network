@@ -763,4 +763,48 @@ public class ServerInstallTests : IDisposable
         var (_, badPort) = ServerInstallService.ParseInstall(["install-service", "--tcp", "abc"], () => null);
         Assert.Contains("--tcp needs a PORT", badPort!, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public async Task A_token_with_quotes_and_backslashes_is_written_quoted()
+    {
+        // #441: systemd's env-file parser drops a backslash in an unquoted value and reads a leading quote as a quote
+        // start, so a token holding those (or whitespace/backtick/dollar) is written double-quoted with exactly the
+        // escapes the parser unescapes inside double quotes; a plain token stays byte-identical, unquoted.
+        Assert.Equal("IDNET_WEB_TOKEN=plain\n", ServerInstallService.WebEnvLine("plain"));
+        Assert.Equal("IDNET_WEB_TOKEN=\"tok\\\"en\\\\x y\"\n", ServerInstallService.WebEnvLine("tok\"en\\x y"));
+
+        var code = await Service(new RecordingRunner()).InstallAsync(Options() with { WebToken = "tok\"en\\x y" }, new StringWriter(), new StringWriter());
+
+        Assert.Equal(0, code);
+        Assert.Equal("IDNET_WEB_TOKEN=\"tok\\\"en\\\\x y\"\n", File.ReadAllText(Path.Combine(_dir, "etc", "web.env")));
+    }
+
+    [Fact]
+    public void Control_characters_in_paths_or_the_token_are_refused()
+    {
+        // #441: a control character would split the unit's Environment= line or the web.env assignment systemd reads —
+        // exit 2 naming the option, nothing installed.
+        var (dataOptions, dataError) = ServerInstallService.ParseInstall(["install-service", "--data", "/srv/id\nnet"], () => null);
+        Assert.Null(dataOptions);
+        Assert.Contains("--data must be a single line without control characters", dataError!, StringComparison.Ordinal);
+
+        var (proxyOptions, proxyError) = ServerInstallService.ParseInstall(["install-service", "--trust-proxy", "10.0.0.\n1"], () => null);
+        Assert.Null(proxyOptions);
+        Assert.Contains("--trust-proxy must be a single line without control characters", proxyError!, StringComparison.Ordinal);
+
+        var tokenFile = Path.Combine(_dir, "two-line-token");
+        File.WriteAllText(tokenFile, "first\nsecond\n");
+        var (fileOptions, fileError) = ServerInstallService.ParseInstall(["install-service", "--web-token-file", tokenFile], () => null);
+        Assert.Null(fileOptions);
+        Assert.Contains("--web-token-file must be a single line without control characters", fileError!, StringComparison.Ordinal);
+
+        var (stdinOptions, stdinError) = ServerInstallService.ParseInstall(["install-service", "--web-token-stdin"], () => "tok\rline2");
+        Assert.Null(stdinOptions);
+        Assert.Contains("--web-token-stdin must be a single line without control characters", stdinError!, StringComparison.Ordinal);
+
+        var stderr = new StringWriter();
+        var exit = ServerInstallService.RunInstall(["install-service", "--data", "/srv/id\nnet"], new StringReader(""), new StringWriter(), stderr);
+        Assert.Equal(2, exit); // the refusal is a parse failure: RunInstall answers before any write
+        Assert.Contains("--data", stderr.ToString(), StringComparison.Ordinal);
+    }
 }

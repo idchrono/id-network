@@ -129,6 +129,48 @@ public class ServiceInstallCoreTests : IDisposable
     }
 
     [Fact]
+    public void Environment_values_are_quoted_and_percent_escaped()
+    {
+        // #441: systemd splits an unquoted Environment= assignment on whitespace and expands % specifiers even inside
+        // quotes, so a data dir with a space must not split the line in two and a percent must not come back as one.
+        var d = Server() with
+        {
+            Environment =
+            [
+                "IDNET_DL=1",
+                "DOTNET_BUNDLE_EXTRACT_BASE_DIR=/srv/id net/bundle-extract",
+                "IDNET_DL_DIR=/srv/dl 100%",
+                "A=b\\c",
+            ],
+        };
+
+        var unit = SystemdUnit.Render(d);
+
+        Assert.Contains("Environment=IDNET_DL=1\n", unit, StringComparison.Ordinal);
+        Assert.Contains("Environment=\"DOTNET_BUNDLE_EXTRACT_BASE_DIR=/srv/id net/bundle-extract\"\n", unit, StringComparison.Ordinal);
+        Assert.Contains("Environment=\"IDNET_DL_DIR=/srv/dl 100%%\"\n", unit, StringComparison.Ordinal);
+        Assert.Contains("Environment=\"A=b\\\\c\"\n", unit, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Unit_arguments_with_a_backslash_are_quoted()
+    {
+        // #441: systemd's unescaping eats a lone backslash in an unquoted argument, so a backslash forces quoting too.
+        Assert.Equal("\"/srv/a\\\\b\"", SystemdUnit.QuoteArgument("/srv/a\\b"));
+    }
+
+    [Fact]
+    public void Control_characters_in_an_environment_entry_are_refused()
+    {
+        // #441: a CR/LF would end the Environment= line and inject the rest as directives — refuse instead.
+        foreach (var bad in new[] { "A=b\nc", "A=b\rc", "A=b\u0001c", "A=b\u007fc" })
+        {
+            var d = Server() with { Environment = ["IDNET_DL=1", bad] };
+            Assert.Throws<ArgumentException>(() => SystemdUnit.Render(d));
+        }
+    }
+
+    [Fact]
     public void Mac_plist_matches_the_installers_golden_and_carries_no_token()
     {
         var d = new ServiceDescriptor
