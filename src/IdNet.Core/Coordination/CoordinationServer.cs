@@ -44,7 +44,9 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     // when the node is unknown. Wired by the host to ClientStore.FindByNodeId. Identity is the node key, proven by the
     // control session's IK handshake (plan per-client-keys): nodeId = fingerprint of the authenticated static key.
     private readonly Func<string, ClientEntry?> _clientLookup;
-    // Writes back a persisted IP assignment after allocation so it survives restarts. Wired to ClientStore.SetAssignedIp.
+    // Writes back a persisted IP assignment so it survives restarts: called only when a join's address differs from
+    // the persisted one, after the member is bound and OUTSIDE the registry lock (#432); a failed write is a throttled
+    // Warn and the next join retries it. Wired to ClientStore.SetAssignedIp.
     private readonly Action<string, string>? _persistAssignedIp;
     private readonly Action<IPEndPoint>? _endpointObserved; // every received datagram's source (plan auto-server-address)
     private long _udpRx, _udpDropped, _udpRelayed; // data-plane visibility: is the forwarded port actually delivering?
@@ -367,8 +369,10 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// <param name="clientLookup">Per-client records (web-UI "Add device"): nodeIdHex -> record or null.
     /// Every registering node must have a record (not revoked, pubkey = the handshake's authenticated key) — a join without
     /// a record is closed silently.</param>
-    /// <param name="persistAssignedIp">Writes back a persisted IP assignment: (nodeIdHex, ip). Called after
-    /// allocating an IP at registration so it survives restarts. null = no persistence (tests).</param>
+    /// <param name="persistAssignedIp">Writes back a persisted IP assignment: (nodeIdHex, ip). Called after a new
+    /// member is bound — outside the registry lock — only when its address differs from the persisted one, so a
+    /// reconnect reusing its address writes nothing (#432); a failed write is logged as a throttled Warn and the
+    /// registration proceeds (the address stays leased in memory, retried at the next join). null = no persistence (tests).</param>
     /// <param name="assignedIps">Persisted IP assignments at startup, used to initialize the sequential
     /// allocator past existing assignments so new clients never collide. null = no pre-seeding (tests).</param>
     /// <param name="endpointObserved">Invoked with the source endpoint of EVERY received UDP datagram (before
@@ -811,12 +815,13 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
 
         var net = _net;
         List<PeerEntry> snapshot;
-        string assignedIp, displayName, dataToken; bool isNewMember, wasGateway, gated; Member member; TcpClient? replaced;
+        string assignedIp, displayName, dataToken; bool isNewMember, wasGateway, gated, persist; Member member; TcpClient? replaced;
+        persist = false; // a reused member keeps its address — only a fresh AddMemberLocked can ask for a write-back (#432)
         lock (_gate)
         {
             isNewMember = !net.Members.ContainsKey(reg!.NodeIdHex);
             member = net.Members.TryGetValue(reg.NodeIdHex, out var existing) && existing != null
-                ? existing : AddMemberLocked(net, reg);
+                ? existing : AddMemberLocked(net, reg, out persist);
             if (!string.IsNullOrEmpty(reg.Hostname))
             {
                 member.Hostname = reg.Hostname; // refresh display name on (re)register
@@ -847,6 +852,21 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             dataToken = Convert.ToHexString(member.DataToken).ToLowerInvariant();
 
             snapshot = net.Members.Values.Where(m => m.NodeIdHex != reg.NodeIdHex).Select(ToEntry).ToList();
+        }
+
+        // #432: the write-back of a changed address runs OUTSIDE the registry lock, after the member is fully bound:
+        // a slow or failing disk must not stall the relay (every frame takes _gate) nor half-register the join. A
+        // failed write stays a throttled Warn — the address is already leased in memory and the next join retries it.
+        if (persist)
+        {
+            try
+            {
+                _persistAssignedIp?.Invoke(reg.NodeIdHex, assignedIp);
+            }
+            catch (Exception e)
+            {
+                LogThrottled(LogLevel.Warn, "persist|assigned-ip", $"registration: node={reg.NodeIdHex[..Math.Min(8, reg.NodeIdHex.Length)]} overlay IP {assignedIp} not persisted ({e.GetType().Name}: {e.Message}) — kept in memory, retried at the next join");
+            }
         }
 
         try { replaced?.Dispose(); } catch { /* already gone */ } // its handler sees EOF; it no longer owns the member, so it removes nothing
@@ -1013,7 +1033,11 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         return true;
     }
 
-    private Member AddMemberLocked(Net net, Register reg)
+    /// <summary>Creates the registry entry for a first-time join and reports through <paramref name="persist"/>
+    /// whether its address differs from the persisted one: the caller carries that out of the bind hold and writes
+    /// the address back OUTSIDE the registry lock (#432) — the disk write is no longer part of the bind, and a
+    /// reconnect reusing its persisted address writes nothing.</summary>
+    private Member AddMemberLocked(Net net, Register reg, out bool persist)
     {
         var persisted = _clientLookup(reg.NodeIdHex)?.AssignedIp;
         string ip;
@@ -1029,7 +1053,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         var m = new Member(reg.NodeIdHex, reg.PubKeyHex, ip, reg.Hostname, reg.Gateway);
         Touch(m); // the liveness clock starts fresh at creation (#433) — the stamps carry no wall-clock initializer, Touch is their only writer
         net.Members[reg.NodeIdHex] = m;
-        _persistAssignedIp?.Invoke(reg.NodeIdHex, ip);
+        persist = !string.Equals(persisted, ip, StringComparison.Ordinal); // #432: only a changed address is worth a write-back
         return m;
     }
 

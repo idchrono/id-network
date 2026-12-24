@@ -193,6 +193,94 @@ public class PerClientKeyTests
     }
 
     [Fact]
+    public async Task Registration_Survives_A_Failing_Assigned_Ip_Write()
+    {
+        // #432: a full disk must not half-register a join. The write-back now runs after the member is bound and
+        // outside the registry lock, and a failure is a throttled Warn: the node gets its Registered, stays in the
+        // registry bound to its connection, and the address is retried at the next join. On the pre-#432 code the
+        // IOException escaped the bind block — the connection closed without a Registered and the member lingered
+        // as a ghost until the presence reaper evicted it with a PeerLeft.
+        using var cts = new CancellationTokenSource(Budget);
+        var serverKey = KeyPair.Generate();
+        var clients = new ClientStore(null, serverKey.Public);
+        var cfg = clients.CreateClient("disk-full", serverHost: "vps");
+        var (kp, serverPub) = IdentOf(cfg);
+        var nodeId = Identity.Display(kp.Id);
+        var log = new ConcurrentQueue<(LogLevel Level, string Message)>();
+
+        await using var server = new CoordinationServer(new NetworkStore(null).Snapshot(), serverKey, tcpPort: 0, udpPort: 0,
+            clientLookup: clients.FindByNodeId,
+            persistAssignedIp: (_, _) => throw new IOException("No space left on device"),
+            assignedIps: clients.GetAssignedIps(),
+            log: (lvl, m) => log.Enqueue((lvl, m)));
+        server.Start();
+
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(server, kp, serverPub, cfg.Network, "disk-full", cts.Token);
+        Assert.Null(rej);
+        var registered = Assert.IsType<Registered>(reg); // the join is not failed by the write
+        Assert.StartsWith("100.64.0.", registered.AssignedIp);
+        using (conn)
+        {
+            // Still bound to its connection: the sealed session answers a ping through the member's registry entry.
+            await ControlFraming.WriteAsync(conn.GetStream(), new ControlPing(), cts.Token);
+            Assert.IsType<ControlPong>(await ControlFraming.ReadAsync(conn.GetStream(), cts.Token));
+
+            // Still in the registry while the connection is live: the same leased address, bound to this connection.
+            var member = Assert.Single(server.SnapshotMembers(), m => m.NodeIdHex == nodeId);
+            Assert.Equal(registered.AssignedIp, member.OverlayIp);
+        }
+
+        // Exactly one Warn naming the node and the error — the failed write's only trace.
+        var warn = Assert.Single(log, e => e.Level == LogLevel.Warn && e.Message.Contains("not persisted", StringComparison.Ordinal));
+        Assert.Contains($"node={nodeId[..8]}", warn.Message, StringComparison.Ordinal);
+        Assert.Contains("No space left on device", warn.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_Slow_Assigned_Ip_Write_Does_Not_Hold_The_Registry_Lock()
+    {
+        // #432: the write-back is outside the registry lock — a disk that stalls one node's write must not stall
+        // SnapshotMembers (nor the relay, which takes the same gate). The member is bound inside the lock before
+        // the write starts, so the snapshot already holds it while the write is blocked.
+        using var cts = new CancellationTokenSource(Budget);
+        var serverKey = KeyPair.Generate();
+        var clients = new ClientStore(null, serverKey.Public);
+        var cfg = clients.CreateClient("slow-disk", serverHost: "vps");
+        var (kp, serverPub) = IdentOf(cfg);
+        var nodeId = Identity.Display(kp.Id);
+        var writeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseWrite = new ManualResetEventSlim(false);
+
+        await using var server = new CoordinationServer(new NetworkStore(null).Snapshot(), serverKey, tcpPort: 0, udpPort: 0,
+            clientLookup: clients.FindByNodeId,
+            persistAssignedIp: (id, _) =>
+            {
+                if (id == nodeId)
+                {
+                    writeStarted.TrySetResult();
+                    releaseWrite.Wait(cts.Token); // block this node's write until the test releases it
+                }
+            },
+            assignedIps: clients.GetAssignedIps());
+        server.Start();
+
+        var registration = ControlClient.RawRegisterAsync(server, kp, serverPub, cfg.Network, "slow-disk", cts.Token);
+        await writeStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), cts.Token); // the bind completed; the write is now blocked
+
+        // The registry lock is free while the write is blocked: the snapshot returns within one second…
+        var snapshot = await Task.Run(server.SnapshotMembers).WaitAsync(TimeSpan.FromSeconds(1), cts.Token);
+        Assert.Contains(snapshot, m => m.NodeIdHex == nodeId); // …and already holds the bound member.
+
+        releaseWrite.Set();
+        var (conn, reg, rej) = await registration; // the registration completes once the write lands
+        using (conn)
+        {
+            Assert.Null(rej);
+            Assert.IsType<Registered>(reg);
+        }
+    }
+
+    [Fact]
     public async Task Revoked_Record_Is_Dropped_Silently()
     {
         using var cts = new CancellationTokenSource(Budget);

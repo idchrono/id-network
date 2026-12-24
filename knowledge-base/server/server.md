@@ -4,11 +4,14 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (Overview · Logs · Access · Maintenance), the embedded mesh node as the mesh''s built-in internet exit (always-claimed gateway role, effective on approval), SQLite logging/metrics, data-dir backups and its own self-update from GitHub Releases (it hosts no client downloads since #461).'
 tags: [server, coordination, registry, backups, mesh-node]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T11:05:12Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T11:59:24Z }
 sources:
   - id: spec-433
     resource: https://github.com/idchrono/id-network/issues/433
     title: 'Coordination: the presence reaper follows the wall clock and the server node never retries its join — monotonic liveness, retried join'
+  - id: spec-432
+    resource: https://github.com/idchrono/id-network/issues/432
+    title: 'Coordination: joins rewrite clients.json under the registry lock and a failed write half-registers a member — persist changes after the bind'
   - id: spec-412
     resource: https://github.com/idchrono/id-network/issues/412
     title: 'Server: a corrupt backups.json stops startup; an unmounted backup dir loses its index — quarantine, re-index, report the dir unavailable (backups.json.corrupt quarantine + re-index on load, out-of-range interval/keep reset to defaults, .idnet-backup-dir marker gating a configured dir, index kept + writes refused while unavailable, GET /api/backups directoryProblem)'
@@ -123,7 +126,10 @@ sources:
     title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
   - id: coordination-server
     resource: src/IdNet.Core/Coordination/CoordinationServer.cs
-    title: silent IK admission (OnRegister), replay table, UDP session table + trial lookup, relay re-seal, data-link hello by trial, rekey responder
+    title: silent IK admission (OnRegister), replay table, UDP session table + trial lookup, relay re-seal, data-link hello by trial, rekey responder; the assigned-IP write-back of a join rides after the member is bound and outside the registry lock, a failed write a throttled Warn (#432)
+  - id: client-store
+    resource: src/IdNet.Core/Coordination/ClientStore.cs
+    title: 'ClientStore — the clients.json records (mint, rename, revoke, gateway approval, join-link rotation); SetAssignedIp is a no-op when the stored address already equals the new one and PersistCount (internal test seam, production never reads it) counts completed writes (#432)'
   - id: server-key-store
     resource: src/IdNet.Core/Coordination/ServerKeyStore.cs
     title: ServerKeyStore.LoadOrMint — <data>/server-key.json (0600, corrupt = startup error, never re-minted)
@@ -784,7 +790,7 @@ A re-registering member (same `nodeIdHex`) keeps its previously assigned IP (`Ad
 
 ### Static IP lease persistence
 
-After allocating an IP at registration, the server calls `_persistAssignedIp(nodeIdHex, ip)` (wired to `ClientStore.SetAssignedIp`) so the assignment survives restarts and long disconnections. At startup, `assignedIps` (wired to `ClientStore.GetAssignedIps`) seeds the allocator past existing leases. The persistence lives in `<data>/clients.json` alongside the client records.
+The assigned IP is written back through `_persistAssignedIp(nodeIdHex, ip)` (wired to `ClientStore.SetAssignedIp`) so the assignment survives restarts and long disconnections — but only when it actually **changed**, after the member is bound, and **outside the registry lock** (#432). `AddMemberLocked` reports through its `out bool persist` whether the new member's address differs from the record's persisted one; `OnRegister` carries that out of the `lock (_gate)` bind hold and invokes the write once the hold is released — synchronously for this registration, so a stalled disk delays only this join's m2, never the relay or any other join (every relayed frame, device-list read and registration takes `_gate`; pre-#432 the write ran inside the hold on EVERY new member, even a reconnect reusing its persisted address, and a failing write escaped mid-bind leaving a half-registered member — shown in snapshots until the presence reaper evicted it). A reconnect reusing its address writes nothing, and `SetAssignedIp` is itself a no-op when the stored address already equals `ip`, so the whole `clients.json` is never rewritten for a join that changed nothing. A failed write is caught and logged as ONE throttled Warn — key `persist|assigned-ip`, `registration: node=<id8> overlay IP <ip> not persisted (<exception>: <message>) — kept in memory, retried at the next join` — while the registration proceeds: the address stays leased in memory, the member keeps its bound connection, and the next join retries the write. `ClientStore.PersistCount` (internal test seam) counts completed `clients.json` writes and proves the no-op. At startup, `assignedIps` (wired to `ClientStore.GetAssignedIps`) seeds the allocator past existing leases. The persistence lives in `<data>/clients.json` alongside the client records.
 
 ## Registration flow
 
