@@ -300,8 +300,7 @@ public class EmbeddedServerNodeTests : IDisposable
 
         Assert.NotNull(identity);
         var keyPath = Path.Combine(_dataDir, "server-node-key.json");
-        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(keyPath)); // born 0600, no chmod window
-        Assert.False(File.Exists(plantedTmp)); // the stale tmp is deleted, not adopted — nothing loose survives the write
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(keyPath)); // born 0600, no chmod window — the planted 0644 temp was never adopted (#442: it survives as debris the *.tmp reclaimer owns)
     }
 
     [Fact]

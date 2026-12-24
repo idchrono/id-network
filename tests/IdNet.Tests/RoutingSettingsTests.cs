@@ -886,13 +886,15 @@ public class RoutingSettingsTests
 
     // ---- a failed disk write (#317): memory stays authoritative ---------------------------------------------------------
 
-    /// <summary>A store whose every save fails: a DIRECTORY squats on the atomic writer's <c>routing.json.tmp</c>, so its
-    /// create-new fails on every OS. The unique folder name doubles as the AppLog marker (the exception names the path).</summary>
+    /// <summary>A store whose every save fails: a DIRECTORY squats on the target itself, so the secret writer's rename
+    /// over it fails on every OS (#442: the temp is now randomly suffixed, so only the target can block a save).
+    /// File.Exists is false for a directory, so the store loads defaults. The unique folder name doubles as the AppLog
+    /// marker (the exception names the path).</summary>
     private static (string Dir, string Path) UnwritableStore()
     {
         var dir = Path.Combine(Path.GetTempPath(), $"idnet-test-unwritable-{Guid.NewGuid():N}");
         var path = Path.Combine(dir, "routing.json");
-        Directory.CreateDirectory(path + ".tmp");
+        Directory.CreateDirectory(path);
         return (dir, path);
     }
 

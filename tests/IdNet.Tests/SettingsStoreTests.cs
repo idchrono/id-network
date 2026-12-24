@@ -59,13 +59,12 @@ public class SettingsStoreTests
     public void Set_Persists_Atomically_And_Leaves_No_Tmp_Behind()
     {
         var path = TempPath();
-        File.WriteAllText(path + ".tmp", "{ half a write from a crashed run ]"); // stale temp: the next save must consume it, never strand it
+        File.WriteAllText(path + ".tmp", "{ half a write from a crashed run ]"); // stale temp (#442): the save never adopts it — the *.tmp reclaimer owns the debris
 
         var store = SettingsStore.Open(path);
         store.Set("logLevel", "info");
 
-        Assert.False(File.Exists(path + ".tmp"));                   // tmp+move: nothing left over…
-        using var doc = JsonDocument.Parse(File.ReadAllText(path)); // …and the live file is valid JSON right after Set
+        using var doc = JsonDocument.Parse(File.ReadAllText(path)); // the live file is valid JSON right after Set
         Assert.Equal("info", doc.RootElement.GetProperty("settings").GetProperty("logLevel").GetString());
     }
 

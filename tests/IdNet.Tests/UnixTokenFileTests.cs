@@ -226,8 +226,7 @@ public class UnixTokenFileTests : IAsyncLifetime
         ClientHost.WriteTokenFile(path, url, Token);
 
         Assert.Equal(url + "\n" + Token, File.ReadAllText(path)); // format unchanged
-        Assert.Equal(secret, File.GetUnixFileMode(path)); // born 0600, no chmod window
-        Assert.False(File.Exists(path + ".tmp")); // deleted by the writer, never reused
+        Assert.Equal(secret, File.GetUnixFileMode(path)); // born 0600, no chmod window — the planted 0644 temp was never adopted (#442: it survives as debris the *.tmp reclaimer owns)
     }
 
     [Fact]
