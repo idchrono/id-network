@@ -111,7 +111,7 @@ describe("parse errors — the spec's exact wording, on the row's line", () => {
   });
 
   it("an ip row that is not an IPv4 CIDR — the expected form in the error", () => {
-    for (const bad of ["10.0.0.0/33", "999.1.1.1/8", "10.0.0.1", "example.com"]) {
+    for (const bad of ["10.0.0.0/33", "999.1.1.1/8", "10.0.0.1", "example.com", "192.168.050.0/24", "010.0.0.0/8"]) {
       const res = parseRoutingText(`block\n  ip ${bad}\n`, GW);
       expect(res.errors, bad).toEqual([{ line: 2, message: `'${bad}' is not a valid IPv4 CIDR — expected form 'a.b.c.d/prefix'` }]);
     }

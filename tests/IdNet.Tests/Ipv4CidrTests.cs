@@ -37,6 +37,32 @@ public sealed class Ipv4CidrTests
     [InlineData("1.2.3.4/-0")]        // #270: negative zero is still a sign
     public void Parse_Rejects_Values_Outside_The_Acceptable_Form(string raw) => Assert.False(Ipv4Cidr.TryParse(raw, out _));
 
+    [Theory]
+    // #428: the inet_aton spellings IPAddress.TryParse used to retarget to a range nobody typed — a leading-zero octet
+    // reads as octal ("050" → 40), a short form fills the missing octets ("10" → 0.0.0.10), "0x" reads hex, a padded
+    // octet and a packed 32-bit decimal read as something else entirely. The strict dotted-quad grammar rejects all.
+    [InlineData("192.168.050.000/24")]  // octal octets — stored as 192.168.40.0/24 before #428
+    [InlineData("192.168.50/24")]       // short form — fills the missing octets
+    [InlineData("10/8")]                // …and "10" alone read as 0.0.0.10/8
+    [InlineData("0x0a.0.0.0/8")]        // hex prefix
+    [InlineData("010.0.0.1/32")]        // leading zero → octal 8
+    [InlineData("4294967295/0")]        // a packed 32-bit decimal — inet_aton reads it as 255.255.255.255
+    [InlineData("192.168.1.0001/24")]   // padded octet
+    public void Parse_Rejects_Inet_Aton_Forms_That_Would_Retarget_The_Range(string raw) => Assert.False(Ipv4Cidr.TryParse(raw, out _));
+
+    [Theory]
+    // #428: the canonical dotted quads the strict grammar keeps — the same Cidr/Network they always produced.
+    [InlineData("0.0.0.0/0", "0.0.0.0/0", 0x00000000u)]
+    [InlineData("10.0.0.0/8", "10.0.0.0/8", 0x0A000000u)]
+    [InlineData("192.168.50.7/24", "192.168.50.0/24", 0xC0A83200u)] // host bits masked off — one subnet, one spelling
+    [InlineData("255.255.255.255/32", "255.255.255.255/32", 0xFFFFFFFFu)]
+    public void Parse_Accepts_Canonical_Dotted_Quads_Unchanged(string raw, string expectedCidr, uint expectedNetwork)
+    {
+        Assert.True(Ipv4Cidr.TryParse(raw, out var p));
+        Assert.Equal(expectedCidr, p.Cidr);
+        Assert.Equal(expectedNetwork, p.Network);
+    }
+
     [Fact]
     public void Slash_Zero_Is_Canonical_And_Matches_Every_Address()
     {

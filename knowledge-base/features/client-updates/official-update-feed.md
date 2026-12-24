@@ -4,11 +4,14 @@ title: Official update feed (GitHub Releases)
 description: 'A release is built and published by GitHub Actions: pushing a version tag builds every release platform in one pass and publishes a GitHub Release whose signed manifest.json is the OFFICIAL UPDATE FEED — since spec #461 the ONLY update source: every client check and the server''s own self-update check fetch it and verify it against the built-in release key (UpdateFeeds.OfficialRoot + ReleasePublicKeyHex, the #210 signature rule fail-closed; no announcement, no per-server key). This page also holds the manifest shape and the #210 signature format (moved here from the retired downloads-endpoint page). The manifest carries absolute releases/download URLs (DownloadArtifact.Url); tools/IdNet.ReleaseManifest signs it in CI with the IDNET_RELEASE_SIGN_KEY secret; it lists the desktop/Android clients, the OpenWrt arm64 client and the Linux x64 server (spec #386), and the static GitHub install scripts under install/ + INSTALL.md read it. The repository must stay public.'
 tags: [client, server, updates, releases, ci, github-actions, security]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T01:09:44Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T09:57:36Z }
 sources:
   - id: spec-497
     resource: https://github.com/idchrono/id-network/issues/497
     title: 'Release: drop the develop→prerelease channel — only master tags publish, and the two existing prereleases are deleted'
+  - id: spec-426
+    resource: https://github.com/idchrono/id-network/issues/426
+    title: 'Release: a v-prefixed tag starts no release run, so the tag guard never reports it — also trigger on v[0-9]* and state the format'
   - id: spec-405
     resource: https://github.com/idchrono/id-network/issues/405
     title: 'The release APK is signed with ONE persistent release keystore: the second release secret pair IDNET_ANDROID_KEYSTORE_B64 / IDNET_ANDROID_KEYSTORE_PASS, the public certificate SHA-256 committed in release.yml, build.sh --sign-android; the release fails closed without them'
@@ -189,13 +192,15 @@ carries. The name→platform map lives only here since #461 removed the server's
 
 # The release workflow (`.github/workflows/release.yml`)
 
-Trigger: `push: tags: ['[0-9]*']` with a guard that the tag matches `^\d{4}\.\d{2}\.\d{2}\.\d{4}$` — the tag IS the
+Trigger: `push: tags: ['[0-9]*', 'v[0-9]*']` with a guard that the tag matches `^\d{4}\.\d{2}\.\d{2}\.\d{4}$` — the tag IS the
 version stamp, NO `v` prefix (clients compare stamps ordinally via `AppVersion.Compare`, and GitHub serves the assets
-at `releases/download/<tag>/<file>`). **Channel guard:** releases are cut only from `master` — the tagged commit must
-lie on `origin/master`'s first-parent chain (`git rev-list --first-parent`); a tag on `develop` or any other commit
-stops the run without publishing (there is no prerelease/dev channel). First-parent, not ancestry: the `develop` →
-`master` release PR makes every `develop` commit an ancestor of `master`, so a plain-ancestry check would publish a
-`develop` tag as stable.
+at `releases/download/<tag>/<file>`). A `v`-prefixed tag starts a run that fails at this guard — the trigger admits it
+only so the refusal is visible (#426; before that, a `v…` tag started no run at all and the guard's error could never
+fire) — delete it (`git push --delete origin <tag>`) and push the bare tag. **Channel guard:** releases are cut only
+from `master` — the tagged commit must lie on `origin/master`'s first-parent chain (`git rev-list --first-parent`); a
+tag on `develop` or any other commit stops the run without publishing (there is no prerelease/dev channel).
+First-parent, not ancestry: the `develop` → `master` release PR makes every `develop` commit an ancestor of `master`,
+so a plain-ancestry check would publish a `develop` tag as stable.
 `ubuntu-latest` (every platform cross-compiles from Linux via `scripts/build.sh`), `permissions: contents: write`, a
 60-minute job ceiling. Steps: checkout (full history) + tag-shape guard → channel guard → setup-dotnet from the root
 `global.json` + `dotnet workload install android` → `dotnet test tests/IdNet.Tests -c Release` (`TMPDIR` pinned to the

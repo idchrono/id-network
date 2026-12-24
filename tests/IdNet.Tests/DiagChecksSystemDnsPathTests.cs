@@ -224,7 +224,7 @@ public class DiagChecksSystemDnsPathTests
         // system resolver, counted by us) and the failing layer's word decide, and a missed proof is a FAIL, not an unknown.
         await using var responder = new CountingResponder(_ => (DnsWire.RcodeNxDomain, null));
         var frame = Frame(responder.Endpoint.Port, observation: false,
-            observationReason: "the system DNS redirection is not proven: system DNS does not reach the session resolver — a fresh idnet-probe-0123456789abcdef.invalid resolved through the system resolver did not reach 53's resolver (the session resolver never counted the query within 2 s)");
+            observationReason: "the system DNS redirection is not proven: system DNS does not reach the session resolver — a fresh idnet-probe-0123456789abcdef.idnet resolved through the system resolver did not reach 53's resolver (the session resolver never counted the query within 2 s)");
         var result = await new SystemDnsPathCheck().RunAsync(
             Ctx(resolver: responder.Endpoint, stats: Stats(frame), platform: new StubPlatform(null)),
             CancellationToken.None);

@@ -622,7 +622,12 @@ public sealed class ClientDnsModesTests
         var selectedPorts = new List<int>();
         engine.ResolverBindSelector = port => { lock (selectedPorts) { selectedPorts.Add(port); } return new Core.Net.WinResolverBind.Selection(chosen, IsMarkerAlias: false, ReuseAddress: false); };
         engine.ExitRouting = new RoutePolicy([new RouteRule("r1", true, RouteMatchKind.Domain, "^mail\\.", RouteActionKind.Gateway, "gw-mail")], null); // ≥1 domain row ⇒ observation wished
-        engine.SystemDnsProbeSender = (name, ct) => SendProbeAsync(chosen, engine.DnsBindPort, name, ct);
+        var names = new List<string>();
+        engine.SystemDnsProbeSender = (name, ct) =>
+        {
+            lock (names) { names.Add(name); }
+            return SendProbeAsync(chosen, engine.DnsBindPort, name, ct);
+        };
         try
         {
             Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
@@ -636,6 +641,90 @@ public sealed class ClientDnsModesTests
             Assert.Equal(1, platform.Count("dns-redirect"));                          // proven on the first try — no retry
             Assert.Equal(0, platform.Count("teardown-dns-redirect"));
             Assert.Contains("system DNS redirected through the local DoH resolver", AppLog.Snapshot());
+            List<string> seen;
+            lock (names) { seen = [.. names]; }
+            Assert.NotEmpty(seen);                                                    // spec #495: the probe name is inside the resolver's own zone
+            Assert.All(seen, probe => Assert.Matches(@"^idnet-probe-[0-9a-f]{16}\.idnet$", probe));
+            Assert.All(seen, probe => Assert.DoesNotContain(".invalid", probe));
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task System_Resolver_Probe_Retries_Fresh_Idnet_Names_Within_The_Budget() // spec #495 AC2
+    {
+        // Spec #495: a probe dropped during a transient startup window (e.g. dnsmasq restarting) must not fail the
+        // proof — fresh names are re-issued within the 2 s budget and a later one that reaches the resolver proves it.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform { SystemResolverOverride = true };
+        var engine = NewEngine(platform, TempFile(), out _);
+        var chosen = Ip("127.0.0.2");
+        engine.ResolverBindSelector = _ => new Core.Net.WinResolverBind.Selection(chosen, IsMarkerAlias: false, ReuseAddress: false);
+        engine.ExitRouting = new RoutePolicy([new RouteRule("r1", true, RouteMatchKind.Domain, "^mail\\.", RouteActionKind.Gateway, "gw-mail")], null);
+        var names = new List<string>();
+        engine.SystemDnsProbeSender = (name, ct) =>
+        {
+            bool first;
+            lock (names) { names.Add(name); first = names.Count == 1; }
+            return first ? Task.CompletedTask : SendProbeAsync(chosen, engine.DnsBindPort, name, ct); // drop the first query
+        };
+        try
+        {
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { ObservationActive: true }, cts.Token, 15_000);
+
+            var st = engine.DnsStatus!;
+            Assert.Equal("doh", st.Mode);
+            Assert.True(st.ObservationActive);
+            Assert.Null(st.ObservationInertReason);
+            Assert.Equal(1, platform.Count("dns-redirect"));
+            Assert.Equal(0, platform.Count("teardown-dns-redirect"));
+            Assert.Contains("system DNS redirected through the local DoH resolver", AppLog.Snapshot());
+            List<string> seen;
+            lock (names) { seen = [.. names]; }
+            Assert.True(seen.Count >= 2);
+            Assert.All(seen, n => Assert.Matches(@"^idnet-probe-[0-9a-f]{16}\.idnet$", n));
+            Assert.Equal(seen.Count, seen.Distinct(StringComparer.Ordinal).Count());
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task System_Resolver_Probe_Abandons_A_Hung_Lookup_With_Cancellation_Before_Disposal()
+    {
+        // A lookup that outlives its attempt window must be signalled through the per-attempt token, not left running
+        // when the timer is merely disposed: the abandoned probe observes cancellation and the next fresh name proves it.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform { SystemResolverOverride = true };
+        var engine = NewEngine(platform, TempFile(), out _);
+        var chosen = Ip("127.0.0.2");
+        engine.ResolverBindSelector = _ => new Core.Net.WinResolverBind.Selection(chosen, IsMarkerAlias: false, ReuseAddress: false);
+        engine.ExitRouting = new RoutePolicy([new RouteRule("r1", true, RouteMatchKind.Domain, "^mail\\.", RouteActionKind.Gateway, "gw-mail")], null);
+        var hung = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = true;
+        engine.SystemDnsProbeAttemptTimer = static (_, _) => { }; // suppress the CancelAfter timer so only the explicit Cancel() can signal the hung lookup
+        engine.SystemDnsProbeSender = (name, ct) =>
+        {
+            if (first)
+            {
+                first = false;
+                ct.Register(() => hung.TrySetCanceled(ct));
+                return hung.Task;
+            }
+
+            return SendProbeAsync(chosen, engine.DnsBindPort, name, ct);
+        };
+        try
+        {
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { ObservationActive: true }, cts.Token, 15_000);
+
+            Assert.True(hung.Task.IsCanceled); // only the explicit Cancel() could signal it: the attempt timer was suppressed
+            Assert.Equal(1, platform.Count("dns-redirect"));
             await engine.DisconnectAsync();
         }
         finally { engine.Shutdown(); }
@@ -652,7 +741,12 @@ public sealed class ClientDnsModesTests
         var engine = NewEngine(platform, TempFile(), out _);
         engine.ResolverBindSelector = _ => new Core.Net.WinResolverBind.Selection(Ip("127.0.0.2"), IsMarkerAlias: false, ReuseAddress: false);
         engine.ExitRouting = new RoutePolicy([new RouteRule("r1", true, RouteMatchKind.Domain, "^mail\\.", RouteActionKind.Gateway, "gw-mail")], null);
-        engine.SystemDnsProbeSender = (_, _) => Task.CompletedTask; // the system resolver answered somewhere else — the name never reached us
+        var names = new List<string>();
+        engine.SystemDnsProbeSender = (name, _) =>
+        {
+            lock (names) { names.Add(name); }
+            return Task.CompletedTask; // the system resolver answered somewhere else — the name never reached us
+        };
         try
         {
             Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
@@ -666,6 +760,11 @@ public sealed class ClientDnsModesTests
             Assert.Equal(1, platform.Count("dns-redirect"));                              // a system-path miss is a verdict, not a transient fault
             Assert.Equal(1, platform.Count("teardown-dns-redirect"));                     // the previous servers were restored immediately
             Assert.Contains("falls back to system DNS", AppLog.Snapshot());
+            List<string> seen;                                                           // spec #495: fresh .idnet probes were re-issued across the budget
+            lock (names) { seen = [.. names]; }
+            Assert.True(seen.Count > 1);
+            Assert.All(seen, n => Assert.Matches(@"^idnet-probe-[0-9a-f]{16}\.idnet$", n));
+            Assert.Equal(seen.Count, seen.Distinct(StringComparer.Ordinal).Count());
             await engine.DisconnectAsync();
         }
         finally { engine.Shutdown(); }

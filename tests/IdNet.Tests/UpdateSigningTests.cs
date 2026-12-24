@@ -153,5 +153,15 @@ public class UpdateSigningTests
         Assert.False(UpdateSigning.TryVerify(Fixture(), "nope"));                                            // garbage key
         Assert.False(UpdateSigning.TryVerify(Fixture(), new string('a', 63)));                               // short key
         Assert.False(UpdateSigning.TryVerify(Fixture(), new string('a', 65)));                               // long key
+
+        // #429: valid hex and 32 bytes long, but NOT a valid Ed25519 point — BouncyCastle 2.4.0 rejects these when it
+        // builds the public-key parameters (ArgumentException "invalid public key"; ~half of all random 32-byte values
+        // land here). The point construction used to sit OUTSIDE the try, so the throw escaped a method documented
+        // never to throw — a correctly signed manifest under such a pin must still answer false.
+        var signed = UpdateSigning.Sign(Fixture(), Seed);
+        Assert.False(UpdateSigning.TryVerify(signed, new string('f', 64)));                                  // ff…ff — all-ones byte, not a point
+        Assert.False(UpdateSigning.TryVerify(signed, new string('0', 64)));                                  // 00…00 — all-zero, not a point
+        Assert.False(UpdateSigning.TryVerify(signed, "01" + new string('0', 62)));                           // 01 + 0…0, not a point
+        Assert.False(UpdateSigning.TryVerify(signed, "02" + new string('0', 62)));                           // 02 + 0…0, not a point
     }
 }

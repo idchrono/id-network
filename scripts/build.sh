@@ -256,7 +256,7 @@ fetch_wintun() { # -> src/IdNet.Client.Windows/wintun.dll (amd64); cached — re
   command -v unzip >/dev/null || { echo "error: 'unzip' is needed to fetch wintun.dll (or drop it at $dll yourself)" >&2; exit 1; }
   local tmp src_dll
   tmp="$(mktemp -d)"
-  if ! { command -v curl >/dev/null && curl -fsSL --connect-timeout 30 -o "$tmp/wintun.zip" "$WINTUN_URL"; } \
+  if ! { command -v curl >/dev/null && curl -fsSL --connect-timeout 30 --max-time 120 -o "$tmp/wintun.zip" "$WINTUN_URL"; } \
      && ! wget -qO "$tmp/wintun.zip" "$WINTUN_URL"; then
     rm -rf "$tmp"
     echo "error: failed to download $WINTUN_URL (needs curl or wget + network access)" >&2; exit 1
@@ -299,6 +299,7 @@ publish_win() { # -> $OUT/idnet-client-win.exe (win-x64, Windows 10/11 x64) — 
 
 publish_openwrt() { # -> $OUT/idnet-client-openwrt-arm64 (linux-musl; cross-compiles from any host, no extra toolchain)
   local rid name oextra
+  # shellcheck disable=SC2043 # one RID on purpose — OpenWrt is arm64-only (#387); the loop keeps the per-arch structure for future RIDs
   for rid in linux-musl-arm64; do
     case "$rid" in
       linux-musl-arm64) name="idnet-client-openwrt-arm64" ;;

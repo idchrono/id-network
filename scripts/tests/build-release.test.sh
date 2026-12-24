@@ -97,6 +97,7 @@ check "two passes: linux-arm64 pass succeeds" '[ $RC -eq 0 ]'
 check "two passes: canonical server copies next to the client names" '[ -f "$OUT/idnet-server-linux-x64" ] && [ -f "$OUT/idnet-server-linux-arm64" ] && [ -f "$OUT/idnet-client-linux-x64" ] && [ -f "$OUT/idnet-client-linux-arm64" ]'
 check "two passes: the original idnet-server survives (install-service installs it)" '[ -f "$OUT/idnet-server" ]'
 check "two passes: each server copy carries ITS pass RID, not the last-pass overwrite" 'grep -q "rid=linux-x64" "$OUT/idnet-server-linux-x64" && grep -q "rid=linux-arm64" "$OUT/idnet-server-linux-arm64"'
+# shellcheck disable=SC2034 # read by the check's eval string below — shellcheck does not scan eval'd text
 stamp="$(cut -d' ' -f1 "$OUT/.release-stamp")"
 check "two passes: .release-stamp carries the pinned version" '[ "$stamp" = "2026.11.15.000000" ]'
 check "two passes: .release-stamp merged the client + server-linux-* keys across the passes" '( for k in linux-x64 linux-arm64 server-linux-x64 server-linux-arm64; do [[ " $(cut -d" " -f2- "$OUT/.release-stamp") " == *" $k "* ]] || exit 1; done )'
@@ -190,6 +191,7 @@ run_win() { # $1 = case number; Windows on; $RUN_PATH overrides PATH (default: s
   RC=$?
 }
 
+# shellcheck disable=SC2034 # read by the W1 check's eval string below — shellcheck does not scan eval'd text
 PIN_ZIP="$(sed -n 's/^WINTUN_ZIP_SHA256="\(.*\)"$/\1/p' "$REPO_ROOT/scripts/build.sh")"
 
 # ---- W1: the download does not match the pin -> refused before unzip, nothing cached, no Windows publish ----
@@ -198,6 +200,7 @@ if have_unzip; then
   make_win_sandbox
   W="$WORK/case$CASE"
   printf 'not the wintun zip\n' > "$W/junk"
+  # shellcheck disable=SC2034 # read by the W1 check's eval string below — shellcheck does not scan eval'd text
   JUNK_SHA="$(hash_of "$W/junk")"
   FAKE_ZIP_SRC="" run_win "$CASE"
   check "wintun: hash mismatch refuses" '[ $RC -ne 0 ] && grep -q "fake curl" "$W/log"'
@@ -307,6 +310,7 @@ run_android() { # $1 = case number, rest = build.sh args; ANDROID_ENV = the sign
       PATH="$W/bin:$PATH" FAKE_LOG="$W/log" ANDROID_HOME="$W/sdk" ${ANDROID_ENV[@]+"${ANDROID_ENV[@]}"} \
     bash "$W/scripts/build.sh" --no-macos --no-windows --no-openwrt --release -r linux-x64 --out "$W/out" "$@" \
     > "$W/stdout" 2> "$W/stderr"
+  # shellcheck disable=SC2034 # RC is the global the A-case checks read in their eval strings
   RC=$?
 }
 
@@ -361,9 +365,11 @@ make_android_sandbox
 W="$WORK/case$CASE"
 ANDROID_ENV=()
 run_android "$CASE" --android --version 2026.12.31.2359
+# shellcheck disable=SC2034 # read by the A3 check's eval string below — shellcheck does not scan eval'd text
 code_a="$(version_code "$W")"
 : > "$W/log"
 run_android "$CASE" --android --version 2027.01.01.0000
+# shellcheck disable=SC2034 # read by the A3 check's eval string below — shellcheck does not scan eval'd text
 code_b="$(version_code "$W")"
 check "A3 versionCode: 2026.12.31.2359 is lower than 2027.01.01.0000" '[ -n "$code_a" ] && [ -n "$code_b" ] && [ "$code_a" -lt "$code_b" ]'
 : > "$W/log"

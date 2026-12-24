@@ -4,8 +4,11 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-23T13:52:31Z }
+generated: { by: agent/deepseek-flash, at: 2026-12-24T05:23:58+05:00 }
 sources:
+  - id: build-script
+    resource: scripts/build.sh
+    title: 'build.sh — cross-builds the release artifacts; fetch_wintun downloads wintun.zip from wintun.net (curl --connect-timeout 30 --max-time 120, wget fallback), verifies the two pins and caches the DLL'
   - id: issue-420
     resource: https://github.com/idchrono/id-network/issues/420
     title: 'Windows: an adapter absent at Disconnect keeps DNS on 127.0.0.1 forever — keep failed restores pending by GUID and retry them'
@@ -307,7 +310,9 @@ join page's "Open in idnet app" button works; `-Remove` unregisters.
   two pins: `WINTUN_ZIP_SHA256` (the same value as build.ps1's) is checked **before unzip**, and `WINTUN_DLL_SHA256` (the
   extracted `bin/amd64/wintun.dll`) after the copy — a mismatch aborts naming both hashes and leaves no cached DLL. The
   cache is reused only while it matches the DLL pin; a stale or unverified copy is deleted and re-fetched (a `note:` on
-  stderr). Hashing uses `sha256sum`, else `shasum -a 256`; with neither on PATH the fetch **fails closed**. Bump both pins
+  stderr). Hashing uses `sha256sum`, else `shasum -a 256`; with neither on PATH the fetch **fails closed**. `scripts/build.sh`
+  bounds the `curl` download's whole transfer with `--max-time 120` after the 30 s `--connect-timeout`, so a stalled
+  `wintun.net` connection fails the fetch (and the release build) instead of hanging it. Bump both pins
   (build.sh and build.ps1) with any wintun version change.
 
 ## Known pitfalls

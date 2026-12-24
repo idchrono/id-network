@@ -182,6 +182,7 @@ public class RoutingSettingsTests
     [InlineData("domain", "block", "(", null, "bad regex")] // uncompilable pattern
     [InlineData("ip", "local", "10.0.0.0/33", null, "not a valid IPv4 CIDR")] // uncompilable CIDR
     [InlineData("ip", "local", "not-a-cidr", null, "not a valid IPv4 CIDR")] // …or not even shaped like one
+    [InlineData("ip", "local", "10/8", null, "not a valid IPv4 CIDR")]        // #428: the inet_aton short form — rejected, not retargeted to 0.0.0.10/8
     public void MergeRules_Rejects_The_Matrix_The_Row_Named_And_The_File_Untouched(string kind, string action, string match, string? node, string fragment)
     {
         var path = TempPath();
@@ -301,7 +302,8 @@ public class RoutingSettingsTests
         try
         {
             // A bad row cannot brick the store: unknown kind, empty match, a gateway without a node, an uncompilable
-            // CIDR and a duplicate id all drop — the FIRST occurrence of the id stands — each with one warning naming it.
+            // CIDR, an inet_aton CIDR (#428 — it drops instead of loading as the retargeted range) and a duplicate id
+            // all drop — the FIRST occurrence of the id stands — each with one warning naming it.
             File.WriteAllText(path, $$"""
                 {"Rules":[
                  {"Id":"ok1-{{tag}}","Kind":"domain","Match":"^mail\\.","Action":"gateway","NodeId":"gw-1"},
@@ -309,13 +311,15 @@ public class RoutingSettingsTests
                  {"Id":"m0-{{tag}}","Kind":"ip","Match":"","Action":"local"},
                  {"Id":"g0-{{tag}}","Kind":"domain","Match":"^n\\.","Action":"gateway"},
                  {"Id":"c0-{{tag}}","Kind":"ip","Match":"10.0.0.0/33","Action":"local"},
+                 {"Id":"lz-{{tag}}","Kind":"ip","Match":"192.168.050.0/24","Action":"local"},
                  {"Id":"ok1-{{tag}}","Kind":"app","Match":"dup","Action":"block"}]}
                 """);
             using var r = new RoutingSettings(path);
             var row = Assert.Single(r.Rules);
             Assert.Equal($"ok1-{tag}", row.Id);
             Assert.Equal("gw-1", row.NodeId);
-            Assert.Equal(5, IdNet.Client.AppLog.Entries().Count(e => e.Message.Contains("routing.json:") && e.Message.Contains("dropped") && e.Message.Contains(tag)));
+            Assert.DoesNotContain(r.Rules, x => x.Match == "192.168.40.0/24"); // #428: the octal row never loads as the retargeted range
+            Assert.Equal(6, IdNet.Client.AppLog.Entries().Count(e => e.Message.Contains("routing.json:") && e.Message.Contains("dropped") && e.Message.Contains(tag)));
         }
         finally
         {

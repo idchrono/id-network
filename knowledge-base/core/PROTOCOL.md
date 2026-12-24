@@ -4,11 +4,14 @@ title: Wire protocol (v1) normative spec
 description: Byte-level wire protocol specification for second implementations, pinned by golden test vectors — the client ↔ server session layer (Noise IK, session-sealed control / UDP / data-link) and the inner relay envelope.
 tags: [protocol, wire-format, spec, session, noise-ik]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-12-22T12:00:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T08:32:24Z }
 sources:
   - id: spec-461
     resource: https://github.com/idchrono/id-network/issues/461
     title: 'GitHub Releases as the only update source — registered.Update, registered.UpdateSignPublicHex and update-notify deprecated: receive-only, never sent'
+  - id: spec-430
+    resource: https://github.com/idchrono/id-network/issues/430
+    title: 'Docs: correct the CipherState Reset, transcript-binding and wire-uniformity claims that contradict the code'
   - id: spec-329
     resource: https://github.com/idchrono/id-network/issues/329
     title: "Whole-project review 2026-11-25: minor findings sweep"
@@ -106,7 +109,7 @@ m2 frame = [len u32 BE][ e 32 ][ enc(m2 payload) + 16 ]                         
 m2 payload = padLen u8 ‖ Registered JSON ‖ random pad (padLen = 0..64)
 ```
 
-- `e` = Elligator2 representative of the sender's fresh ephemeral; `enc(…)` = Noise `EncryptAndHash` (ChaCha20-Poly1305, 16-byte tag). Bytes 4..35 of both frames are the representative, so neither m1 nor m2 has a constant byte pattern (tested over 2000 handshakes: per-bit frequency 0.5 ± 0.06, lengths vary with padding).
+- `e` = Elligator2 representative of the sender's fresh ephemeral; `enc(…)` = Noise `EncryptAndHash` (ChaCha20-Poly1305, 16-byte tag). Bytes 4..35 of both frames are the representative, so they carry no constant pattern (tested over 2000 handshakes: per-bit frequency 0.5 ± 0.06, lengths vary with padding); bytes 0..3 are the plaintext length (≤ 65535), so the first two bytes of both frames are always `00 00`.
 - The JSON bodies are bare control JSON (the [control plane](#control-plane-inside-the-session) object without its own length prefix), discriminator `"t"` first.
 - **TAI64N** (`Tai64N`): 8-byte BE seconds label `2^62 + 10 + unix seconds`, then 4-byte BE nanoseconds. Byte order = chronological order.
 - **Server read rules.** The server reads the connection's first `[4-byte BE len][body]` with `1 ≤ len ≤ 65535` within the first-frame bound (30 s by default). It first tries the body as a [data-link opening frame](#data-link-opening-frame) (only a body of at most 4096 bytes is trial-opened); otherwise as m1 (shorter than `96 + 13` bytes, a wrong server key, garbage or a plain JSON `register` all fail authentication).
@@ -330,4 +333,4 @@ data-link (token = 00112233445566778899aabbccddeeff00112233445566778899aabbccdde
 
 ## Removed: the PSK obfuscation layer
 
-The former "stealth" layer — `StealthBox` keys `SHA256(label ‖ network PSK)` shared by every member, the server's first-byte sniff for a plain loopback link, dual plain/sealed UDP parsing (`Wire.TryParseAny`, `LastRxSealed`) and the membership MAC — was **removed** by [#17](https://github.com/idchrono/id-network/issues/17). The anti-DPI properties it aimed at (no constant bytes, random-looking headers, size padding) are now provided per client by the [session layer](#session-layer-client--server): Elligator2 ephemerals, random nonces, encrypted sequence numbers and 0..64 / 0..32 B padding.
+The former "stealth" layer — `StealthBox` keys `SHA256(label ‖ network PSK)` shared by every member, the server's first-byte sniff for a plain loopback link, dual plain/sealed UDP parsing (`Wire.TryParseAny`, `LastRxSealed`) and the membership MAC — was **removed** by [#17](https://github.com/idchrono/id-network/issues/17). The anti-DPI properties it aimed at are now provided per client by the [session layer](#session-layer-client--server) for everything after the framing — Elligator2 ephemerals, random nonces, encrypted sequence numbers and 0..64 / 0..32 B padding; the TCP framing itself (plaintext `[len u32 BE]` control frames, `[len u16 BE]` data-link frames) keeps constant leading bytes (see [security-and-limitations](security-and-limitations.md#what-the-client--server-session-layer-protects-per-client-keys), section 'What the client ↔ server session layer protects').

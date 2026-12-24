@@ -1,8 +1,8 @@
 #!/bin/sh
-# Default-deny host firewall for an idnet server, streamed to the target over ssh stdin:
-# which pipes this file to the target over ssh stdin (POSIX sh: no bash needed on the target).
+# Default-deny host firewall for an idnet server (POSIX sh: no bash needed on the target); stream it
+# to the target over ssh stdin and run it WITHOUT an outer sudo — it elevates each firewall call
+# itself, and sudo would drop $SSH_CONNECTION:
 #
-#   sh scripts/open-firewall.sh --tcp PORT --udp PORT [options]
 #   ssh host 'sh -s -- --tcp 7443 --udp 7443' < scripts/open-firewall.sh
 #
 # ufw (preferred): SSH is allowed FIRST — a plain allow, not `ufw limit`: a deploy opens dozens of short
@@ -21,7 +21,7 @@ set -eu
 TCP_PORT=""
 UDP_PORT=""
 WEB_PORT=8787                           # admin web UI port (reached by the trusted proxies)
-SSH_PORT=""                             # empty = server port of the current ssh connection, fallback 22
+SSH_PORT=""                             # empty = server port of this ssh session ($SSH_CONNECTION); unknown -> refuse
 TRUST_PROXY=""                          # space-separated --trust-proxy values (IP|CIDR; validated below)
 WEB_ALLOW=""                            # space-separated --web-allow values (IP|CIDR; validated below)
 SYSFS_NET="${IDNET_SYSFS_NET:-/sys/class/net}"   # env override is a test seam
@@ -43,8 +43,8 @@ Options:
                         Nginx Proxy Manager subnet whose traffic is DNATed to the loopback admin
   --web-allow IP|CIDR   allow this network to reach the admin web port directly (repeatable) — for a
                         web UI bound beyond loopback; unlike --trust-proxy it grants no header trust
-  --ssh-port PORT       SSH port to keep open (default: the server port of the current ssh
-                        connection from \$SSH_CONNECTION, else 22)
+  --ssh-port PORT       SSH port to keep open (default: the server port of this ssh session
+                        from \$SSH_CONNECTION; required when that is empty)
   -n, --dry-run         print the commands; run nothing
   -h, --help            show this help"
 }
@@ -89,7 +89,10 @@ done
 if [ -z "$SSH_PORT" ]; then
   SSH_PORT="${SSH_CONNECTION:-}"
   SSH_PORT="${SSH_PORT##* }"            # last field = the server-side port of this ssh session
-  case "$SSH_PORT" in ''|*[!0-9]*) SSH_PORT=22 ;; esac
+  case "$SSH_PORT" in
+    ''|*[!0-9]*)
+      die_usage "cannot tell which port this ssh session uses: \$SSH_CONNECTION is empty (sudo drops it — run the script without sudo, it elevates each firewall call itself); pass --ssh-port PORT" ;;
+  esac
 fi
 need_port --tcp "$TCP_PORT"
 need_port --udp "$UDP_PORT"

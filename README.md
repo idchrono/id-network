@@ -106,8 +106,9 @@ with [INSTALL.md](INSTALL.md)'s server one-liner (installer flags pass through a
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-server.sh | sudo sh
-# optional default-deny host firewall (run open-firewall.sh on the target over ssh stdin):
-ssh root@vps 'sudo sh -s' < scripts/open-firewall.sh
+# optional default-deny host firewall (run open-firewall.sh on the target over ssh stdin, as root or
+# as a user with passwordless sudo — the script elevates each firewall call itself):
+ssh root@vps 'sh -s -- --tcp 7443 --udp 7443' < scripts/open-firewall.sh
 ```
 
 The service runs as root, confined by its unit (only `CAP_NET_ADMIN`, `NoNewPrivileges`, `ProtectSystem=full` with the

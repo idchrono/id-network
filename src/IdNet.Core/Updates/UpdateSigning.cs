@@ -55,17 +55,17 @@ public static class UpdateSigning
             return false;
         }
 
-        var payload = CanonicalPayload(manifest);
-        var verifier = new Ed25519Signer();
-        verifier.Init(forSigning: false, new Ed25519PublicKeyParameters(pub, 0));
-        verifier.BlockUpdate(payload, 0, payload.Length);
         try
         {
+            var payload = CanonicalPayload(manifest);
+            var verifier = new Ed25519Signer();
+            verifier.Init(forSigning: false, new Ed25519PublicKeyParameters(pub, 0));
+            verifier.BlockUpdate(payload, 0, payload.Length);
             return verifier.VerifySignature(sig);
         }
         catch (Exception)
         {
-            return false; // BouncyCastle rejects hostile input with a crypto exception — a verification surface that throws turns a reject into a crash
+            return false; // BouncyCastle rejects an invalid key encoding (ArgumentException) or hostile input with an exception — a verification surface that throws turns a reject into an aborted check
         }
     }
 
