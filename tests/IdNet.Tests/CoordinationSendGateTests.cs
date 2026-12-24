@@ -44,6 +44,12 @@ public class CoordinationSendGateTests
         }
         catch (Exception e) when (e is IOException or ObjectDisposedException or EndOfStreamException) { /* the same unwinding, surfacing from the handshake read */ }
 
+        // Wait for the server handler to finish unwinding (its finally has run and logged the close lines) before reading the
+        // gate state — otherwise an unconditional Release in that finally can land after the assertions below.
+        await ControlClient.WaitUntilAsync(
+            () => lines.Any(line => line.Contains("closed (never registered)", StringComparison.Ordinal)),
+            cts.Token, 15_000);
+
         // Only our own acquisition is outstanding — the cancelled WaitAsync neither acquired nor released. Had it
         // released a gate it never took, the count would sit at the max already and THIS release would throw SemaphoreFullException.
         Assert.Equal(0, gate.CurrentCount);
