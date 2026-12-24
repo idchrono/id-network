@@ -4,8 +4,11 @@ title: Deploy and run
 description: 'End-to-end deployment: server install (INSTALL.md one-liner or install-service by hand), the GitHub Actions release (the official update feed — the only update source since spec #461; the one-time manifest-key and APK release keystore mint, spec #405), VPS hardening, client join, verification, revocation, transport and log-level choice, backups, update/rollback (the server updates itself from the web UI), and the one-time move to GitHub-only updates (#461).'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T08:58:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T10:19:00+05:00 }
 sources:
+  - id: spec-426
+    resource: https://github.com/idchrono/id-network/issues/426
+    title: 'Release: a v-prefixed tag starts no release run, so the tag guard never reports it — also trigger on v[0-9]* and state the format'
   - id: spec-425
     resource: https://github.com/idchrono/id-network/issues/425
     title: 'CI: run scripts/tests/*.test.sh, the PowerShell install harness and shellcheck on every pull request — repair the red build-release test'
@@ -50,7 +53,7 @@ sources:
     title: 'Releases via GitHub Actions: the official client update feed moves to GitHub Releases, verified by a built-in project release key — the server is untouched; server updates stay manual from the release assets'
   - id: release-workflow
     resource: .github/workflows/release.yml
-    title: The tag-triggered release workflow — tag-shape guard (no 'v' prefix), a master→stable / develop→dev (prerelease) channel guard (the tagged commit must lie on one branch's first-parent chain — ancestry would make a develop tag stable once the release PR merged), dotnet + vitest + scripts/tests harness gates (SDK from global.json, Node 24), the APK release keystore decoded from IDNET_ANDROID_KEYSTORE_B64 (missing → the run fails), ONE build.sh --release --android --sign-android pass (an empty committed IDNET_ANDROID_CERT_SHA256 fails it closed), the keystore deleted (if always), ReleaseManifest signing, gh release create release/* (dotfiles stay out; a dev tag adds --prerelease); a red run publishes nothing and is re-run on the same tag
+    title: The tag-triggered release workflow — tag-shape guard (no 'v' prefix; the trigger also admits v[0-9]* tags, only so the guard can refuse them visibly — #426), a master→stable / develop→dev (prerelease) channel guard (the tagged commit must lie on one branch's first-parent chain — ancestry would make a develop tag stable once the release PR merged), dotnet + vitest + scripts/tests harness gates (SDK from global.json, Node 24), the APK release keystore decoded from IDNET_ANDROID_KEYSTORE_B64 (missing → the run fails), ONE build.sh --release --android --sign-android pass (an empty committed IDNET_ANDROID_CERT_SHA256 fails it closed), the keystore deleted (if always), ReleaseManifest signing, gh release create release/* (dotfiles stay out; a dev tag adds --prerelease); a red run publishes nothing and is re-run on the same tag
   - id: ci-workflow
     resource: .github/workflows/ci.yml
     title: 'The verification workflow (pull requests, every push to develop, manual dispatch) — five parallel gates (dotnet-tests: android workload + NuGet-cached dotnet test; web-ui-tests: both vitest suites concurrently on Node 24; release-build: android workload + ONE build.sh --release pass over every release platform; script-tests: scripts/tests/run-all.sh + shellcheck --severity=warning over every tracked shell script; script-tests-windows: the install.ps1 harness) fanned into the verify aggregator, which the repository ruleset requires for merges into develop and master; SDK from global.json; per-job timeouts; NO manifest signing and NO release publishing'
@@ -305,6 +308,11 @@ Per release:
 # or develop (→ a dev prerelease) — normally the branch tip, a PR merge commit; the guard refuses any other commit.
 git tag 2027.01.15.1200 && git push origin 2027.01.15.1200
 ```
+
+A `v`-prefixed tag starts the workflow but fails at the tag-shape guard: the trigger admits `v[0-9]*` only so the
+guard can refuse it visibly (#426) — before that, a `v…` tag started no run at all, and the guard's error could never
+fire. The run goes red with `release tag 'v…' must match YYYY.MM.DD.HHMM with no 'v' prefix` and publishes nothing;
+delete the tag (`git push --delete origin <tag>`) and push the bare one.
 
 `.github/workflows/release.yml` then runs on the tag (`ubuntu-latest` — every platform cross-compiles from Linux via
 `scripts/build.sh`): tag-shape guard (`^\d{4}\.\d{2}\.\d{2}\.\d{4}$`) → **channel guard** (`git rev-list
