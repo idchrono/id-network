@@ -806,6 +806,14 @@ public sealed class MeshNode : IAsyncDisposable
                 peer.OutQueue.Enqueue(ipPacket);
             }
             await StartHandshakeAsync(peer, ct).ConfigureAwait(false);
+            if (peer.SessionReady)
+            {
+                // #431: the handshake may have completed between the SessionReady read above and the enqueue — a
+                // racing reply or a responder drain installed the keys first, and StartHandshakeAsync just returned
+                // without sending anything. Drain now so the packet never waits for the next flush; this also
+                // delivers packets queued while the peer's key was still unknown, once a session exists.
+                await FlushQueueAsync(peer).ConfigureAwait(false);
+            }
             return;
         }
 
@@ -1124,6 +1132,7 @@ public sealed class MeshNode : IAsyncDisposable
         }
 
         await TrySendDirectAsync(Wire.Encode(UdpType.HsReply, _ctx.Keys.Id, srcId, msg2), from, peer, CancellationToken.None).ConfigureAwait(false);
+        await FlushQueueAsync(peer).ConfigureAwait(false); // #431: the outage responder drains the packets queued for it — reply first, then the queue, exactly like the relay path
         _ctx.DiagThrottle.Log(Diag, "lan-outage", $"lan: answered an outage handshake from {peer.NodeIdHex}@{from}");
     }
 
@@ -1161,6 +1170,7 @@ public sealed class MeshNode : IAsyncDisposable
         }
 
         await SendFrameAsync(UdpType.HsReply, Identity.Display(srcId), msg2, peer, CancellationToken.None).ConfigureAwait(false);
+        await FlushQueueAsync(peer).ConfigureAwait(false); // #431: the responder drains the packets queued for it — the reply goes first, so the initiator holds the keys when the first Data frame arrives
     }
 
     private async Task OnHandshakeReply(byte[] srcId, byte[] m2)

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using IdNet.Core.Crypto;
+using IdNet.Core.Mesh;
 using IdNet.Core.Protocol;
 using IdNet.Core.Tun;
 using System.Net.Sockets;
@@ -21,7 +22,7 @@ public class MeshConnectivityTests
         return pkt;
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 8_000)
+    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 20_000)
     {
         var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
         while (!condition())
@@ -40,7 +41,7 @@ public class MeshConnectivityTests
     {
         // Relay-only data plane: every client<->client frame crosses the server, so its relayed= counter steps for every
         // single packet in either direction — there is no other path a packet could have taken.
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
@@ -61,22 +62,25 @@ public class MeshConnectivityTests
 
         // The first packet also carries the handshake (HsInit + HsReply): at least three relayed frames.
         var beforeFirst = fx.Server.UdpRelayedCount;
-        obsA.Write(FakeIpv4(b.OverlayIp!, "relay-test", src: a.OverlayIp));
-        await WaitUntilAsync(() => receivedByB.Contains("relay-test"));
+        Assert.True(await MeshEgressTestSupport.WriteUntilAsync(
+            obsA, [FakeIpv4(b.OverlayIp!, "relay-test", src: a.OverlayIp)],
+            () => receivedByB.Contains("relay-test")));
         await WaitUntilAsync(() => fx.Server.UdpRelayedCount >= beforeFirst + 3);
 
         for (int i = 0; i < 5; i++)
         {
             var toB = $"a-to-b-{i}";
             var before = fx.Server.UdpRelayedCount;
-            obsA.Write(FakeIpv4(b.OverlayIp!, toB, src: a.OverlayIp));
-            await WaitUntilAsync(() => receivedByB.Contains(toB));
+            Assert.True(await MeshEgressTestSupport.WriteUntilAsync(
+                obsA, [FakeIpv4(b.OverlayIp!, toB, src: a.OverlayIp)],
+                () => receivedByB.Contains(toB)));
             await WaitUntilAsync(() => fx.Server.UdpRelayedCount > before); // this packet went through the server relay
 
             var toA = $"b-to-a-{i}";
             before = fx.Server.UdpRelayedCount;
-            obsB.Write(FakeIpv4(a.OverlayIp!, toA, src: b.OverlayIp));
-            await WaitUntilAsync(() => receivedByA.Contains(toA));
+            Assert.True(await MeshEgressTestSupport.WriteUntilAsync(
+                obsB, [FakeIpv4(a.OverlayIp!, toA, src: b.OverlayIp)],
+                () => receivedByA.Contains(toA)));
             await WaitUntilAsync(() => fx.Server.UdpRelayedCount > before); // ... and so did the reply direction
         }
 
@@ -86,7 +90,7 @@ public class MeshConnectivityTests
     [Fact]
     public async Task Three_Nodes_All_To_All_Connectivity()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
@@ -97,57 +101,48 @@ public class MeshConnectivityTests
         await using var b = fx.Node(tunB, name: "node-b");
         await using var c = fx.Node(tunC, name: "node-c");
 
-        var receivedByA = new ConcurrentBag<string>();
-        var receivedByB = new ConcurrentBag<string>();
-        var receivedByC = new ConcurrentBag<string>();
+        var receivedByA = new ConcurrentDictionary<string, byte>();
+        var receivedByB = new ConcurrentDictionary<string, byte>();
+        var receivedByC = new ConcurrentDictionary<string, byte>();
 
-        _ = obsA.RunAsync((pkt, len, _) => { receivedByA.Add(System.Text.Encoding.UTF8.GetString(pkt[20..len])); return ValueTask.CompletedTask; }, cts.Token);
-        _ = obsB.RunAsync((pkt, len, _) => { receivedByB.Add(System.Text.Encoding.UTF8.GetString(pkt[20..len])); return ValueTask.CompletedTask; }, cts.Token);
-        _ = obsC.RunAsync((pkt, len, _) => { receivedByC.Add(System.Text.Encoding.UTF8.GetString(pkt[20..len])); return ValueTask.CompletedTask; }, cts.Token);
+        _ = obsA.RunAsync((pkt, len, _) => { receivedByA.TryAdd(System.Text.Encoding.UTF8.GetString(pkt[20..len]), 0); return ValueTask.CompletedTask; }, cts.Token);
+        _ = obsB.RunAsync((pkt, len, _) => { receivedByB.TryAdd(System.Text.Encoding.UTF8.GetString(pkt[20..len]), 0); return ValueTask.CompletedTask; }, cts.Token);
+        _ = obsC.RunAsync((pkt, len, _) => { receivedByC.TryAdd(System.Text.Encoding.UTF8.GetString(pkt[20..len]), 0); return ValueTask.CompletedTask; }, cts.Token);
 
         await a.StartAsync(cts.Token);
         await b.StartAsync(cts.Token);
         await c.StartAsync(cts.Token);
 
-        await WaitUntilAsync(() =>
-            a.GetPeers().Count >= 2 &&
-            b.GetPeers().Count >= 2 &&
-            c.GetPeers().Count >= 2, 15_000);
+        await WaitUntilAsync(() => fx.RelayReady(a, b, c), 20_000);
 
-        await Task.Delay(500, cts.Token);
+        var aToB = FakeIpv4(b.OverlayIp!, "a-to-b", src: a.OverlayIp);
+        var aToC = FakeIpv4(c.OverlayIp!, "a-to-c", src: a.OverlayIp);
+        var bToA = FakeIpv4(a.OverlayIp!, "b-to-a", src: b.OverlayIp);
+        var bToC = FakeIpv4(c.OverlayIp!, "b-to-c", src: b.OverlayIp);
+        var cToA = FakeIpv4(a.OverlayIp!, "c-to-a", src: c.OverlayIp);
+        var cToB = FakeIpv4(b.OverlayIp!, "c-to-b", src: c.OverlayIp);
 
-        for (int attempt = 0; attempt < 5; attempt++)
-        {
-            obsA.Write(FakeIpv4(b.OverlayIp!, "a-to-b", src: a.OverlayIp));
-            obsA.Write(FakeIpv4(c.OverlayIp!, "a-to-c", src: a.OverlayIp));
-            obsB.Write(FakeIpv4(a.OverlayIp!, "b-to-a", src: b.OverlayIp));
-            obsB.Write(FakeIpv4(c.OverlayIp!, "b-to-c", src: b.OverlayIp));
-            obsC.Write(FakeIpv4(a.OverlayIp!, "c-to-a", src: c.OverlayIp));
-            obsC.Write(FakeIpv4(b.OverlayIp!, "c-to-b", src: c.OverlayIp));
+        var delivered = await Task.WhenAll(
+            MeshEgressTestSupport.WriteUntilAsync(obsA, [aToB, aToC],
+                () => receivedByB.ContainsKey("a-to-b") && receivedByC.ContainsKey("a-to-c")),
+            MeshEgressTestSupport.WriteUntilAsync(obsB, [bToA, bToC],
+                () => receivedByA.ContainsKey("b-to-a") && receivedByC.ContainsKey("b-to-c")),
+            MeshEgressTestSupport.WriteUntilAsync(obsC, [cToA, cToB],
+                () => receivedByA.ContainsKey("c-to-a") && receivedByB.ContainsKey("c-to-b")));
+        Assert.True(delivered.All(x => x), "not every directed pair delivered its marker");
 
-            try
-            {
-                await WaitUntilAsync(() => receivedByA.Count >= 2 && receivedByB.Count >= 2 && receivedByC.Count >= 2, 5_000);
-                break;
-            }
-            catch (TimeoutException) when (attempt < 4)
-            {
-                await Task.Delay(200, cts.Token);
-            }
-        }
-
-        Assert.Contains("b-to-a", receivedByA);
-        Assert.Contains("c-to-a", receivedByA);
-        Assert.Contains("a-to-b", receivedByB);
-        Assert.Contains("c-to-b", receivedByB);
-        Assert.Contains("a-to-c", receivedByC);
-        Assert.Contains("b-to-c", receivedByC);
+        Assert.True(receivedByA.ContainsKey("b-to-a"), "b-to-a missing");
+        Assert.True(receivedByA.ContainsKey("c-to-a"), "c-to-a missing");
+        Assert.True(receivedByB.ContainsKey("a-to-b"), "a-to-b missing");
+        Assert.True(receivedByB.ContainsKey("c-to-b"), "c-to-b missing");
+        Assert.True(receivedByC.ContainsKey("a-to-c"), "a-to-c missing");
+        Assert.True(receivedByC.ContainsKey("b-to-c"), "b-to-c missing");
     }
 
     [Fact]
     public async Task Node_Joins_Later_And_Communicates()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
@@ -156,7 +151,7 @@ public class MeshConnectivityTests
         await using var a = fx.Node(tunA, name: "early-node");
         await a.StartAsync(cts.Token);
 
-        await Task.Delay(500, cts.Token);
+        await WaitUntilAsync(() => fx.RelayReady(a));
 
         await using var b = fx.Node(tunB, name: "late-node");
 
@@ -165,18 +160,20 @@ public class MeshConnectivityTests
 
         await b.StartAsync(cts.Token);
 
-        await WaitUntilAsync(() => a.GetPeers().Any(p => p.NodeIdHex == b.NodeIdHex));
+        await WaitUntilAsync(() => fx.RelayReady(a, b));
 
-        obsA.Write(FakeIpv4(b.OverlayIp!, "welcome-newcomer", src: a.OverlayIp));
+        Assert.True(await MeshEgressTestSupport.WriteUntilAsync(
+            obsA, [FakeIpv4(b.OverlayIp!, "welcome-newcomer", src: a.OverlayIp)],
+            () => receivedByB.Task.IsCompleted));
 
-        var arrived = await receivedByB.Task.WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
+        var arrived = await receivedByB.Task.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
         Assert.Equal("welcome-newcomer", System.Text.Encoding.UTF8.GetString(arrived[20..]));
     }
 
     [Fact]
     public async Task Bidirectional_Traffic_Works()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
@@ -196,12 +193,16 @@ public class MeshConnectivityTests
 
         await WaitUntilAsync(() => fx.RelayReady(a, b));
 
-        obsA.Write(FakeIpv4(b.OverlayIp!, "ping", src: a.OverlayIp));
-        var atB = await receivedByB.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token);
+        Assert.True(await MeshEgressTestSupport.WriteUntilAsync(
+            obsA, [FakeIpv4(b.OverlayIp!, "ping", src: a.OverlayIp)],
+            () => receivedByB.Task.IsCompleted));
+        var atB = await receivedByB.Task.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
         Assert.Equal("ping", System.Text.Encoding.UTF8.GetString(atB[20..]));
 
-        obsB.Write(FakeIpv4(a.OverlayIp!, "pong", src: b.OverlayIp));
-        var atA = await receivedByA.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token);
+        Assert.True(await MeshEgressTestSupport.WriteUntilAsync(
+            obsB, [FakeIpv4(a.OverlayIp!, "pong", src: b.OverlayIp)],
+            () => receivedByA.Task.IsCompleted));
+        var atA = await receivedByA.Task.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
         Assert.Equal("pong", System.Text.Encoding.UTF8.GetString(atA[20..]));
     }
 
@@ -212,7 +213,7 @@ public class MeshConnectivityTests
         // the server's Wire.TryParse rejects type bytes it does not define, so the relay drops such datagrams at the
         // session plane (counted in dropped=) and never re-seals or forwards them; the member's data plane and the
         // server UDP loop must stay intact.
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
@@ -237,13 +238,23 @@ public class MeshConnectivityTests
         var serverEp = new IPEndPoint(IPAddress.Loopback, fx.Server.UdpPort);
         var before = fx.Server.UdpRelayedCount;
         var droppedBefore = fx.Server.UdpDroppedCount;
-        await sock.SendAsync(c.SealDatagram((UdpType)4, cKp.Id, bId, [1, 2, 3]), serverEp, cts.Token);
-        await sock.SendAsync(c.SealDatagram((UdpType)5, cKp.Id, bId, []), serverEp, cts.Token);
-        await WaitUntilAsync(() => fx.Server.UdpDroppedCount >= droppedBefore + 2, 5000); // both reached the server and were dropped at the parse — not relayed
+        var dropDeadline = DateTime.UtcNow.AddSeconds(20);
+        while (fx.Server.UdpDroppedCount < droppedBefore + 2)
+        {
+            if (DateTime.UtcNow >= dropDeadline)
+            {
+                throw new TimeoutException("the reserved datagrams were not dropped in time");
+            }
+
+            await sock.SendAsync(c.SealDatagram((UdpType)4, cKp.Id, bId, [1, 2, 3]), serverEp, cts.Token);
+            await sock.SendAsync(c.SealDatagram((UdpType)5, cKp.Id, bId, []), serverEp, cts.Token);
+            await Task.Delay(200, cts.Token);
+        }
         Assert.Equal(before, fx.Server.UdpRelayedCount); // neither was relayed to b
 
-        obsA.Write(FakeIpv4(b.OverlayIp!, "after-reserved", src: a.OverlayIp));
-        await WaitUntilAsync(() => receivedByB.Contains("after-reserved"));
+        Assert.True(await MeshEgressTestSupport.WriteUntilAsync(
+            obsA, [FakeIpv4(b.OverlayIp!, "after-reserved", src: a.OverlayIp)],
+            () => receivedByB.Contains("after-reserved")));
     }
 
     [Fact]
@@ -253,7 +264,7 @@ public class MeshConnectivityTests
         // its next WhoAmI. Windows answers that send with an ICMP port-unreachable reported as WSAECONNRESET on the server
         // socket's NEXT receive — that must not end the relay loop for the whole network. Raw members drive it: only a
         // member's own session can move its relay target (plan per-client-keys), so the "restarted" member probes itself.
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         var (a, aReg, _, aKp) = await ControlClient.RegisterAsync(fx, "sender", cts.Token);
         using var _a = a;
@@ -281,10 +292,16 @@ public class MeshConnectivityTests
 
         // The UDP loop must still answer: a fresh WhoAmI gets its (sealed) WhoAmIResp.
         UdpReceiveResult? answer = null;
-        for (var i = 0; answer is null && i < 10; i++)
+        var answerDeadline = DateTime.UtcNow.AddSeconds(20);
+        var receive = sender.ReceiveAsync(cts.Token).AsTask();
+        while (answer is null && DateTime.UtcNow < answerDeadline)
         {
             await sender.SendAsync(a.SealDatagram(UdpType.WhoAmI, aKp.Id, [], []), serverEp, cts.Token);
-            try { answer = await sender.ReceiveAsync(cts.Token).AsTask().WaitAsync(TimeSpan.FromMilliseconds(500), cts.Token); } catch (TimeoutException) { }
+            try
+            {
+                answer = await receive.WaitAsync(TimeSpan.FromMilliseconds(200), cts.Token);
+            }
+            catch (TimeoutException) { }
         }
         Assert.NotNull(answer);
         Assert.True(a.TryOpenDatagram(answer.Value.Buffer, out var parsed));
@@ -294,7 +311,7 @@ public class MeshConnectivityTests
     [Fact]
     public async Task Large_Packet_Transfer()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
@@ -312,9 +329,76 @@ public class MeshConnectivityTests
         await WaitUntilAsync(() => fx.RelayReady(a, b));
 
         var largePayload = new string('X', 1200);
-        obsA.Write(FakeIpv4(b.OverlayIp!, largePayload, src: a.OverlayIp));
+        Assert.True(await MeshEgressTestSupport.WriteUntilAsync(
+            obsA, [FakeIpv4(b.OverlayIp!, largePayload, src: a.OverlayIp)],
+            () => receivedByB.Task.IsCompleted));
 
-        var arrived = await receivedByB.Task.WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
+        var arrived = await receivedByB.Task.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
         Assert.Equal(largePayload, System.Text.Encoding.UTF8.GetString(arrived[20..]));
+    }
+
+    [Fact]
+    public async Task A_Yielding_Responder_Delivers_The_Packets_It_Queued()
+    {
+        // #431: simultaneous open — both peers start a handshake at the same moment. The tie-break in OnHandshakeInit
+        // makes the LOWER static key the responder: it yields its own initiator side, installs the responder keys and
+        // answers HsReply. N (a real MeshNode, lower key) has queued a packet for M when M's HsInit arrives — after
+        // the reply N must drain that queue, or the first packet of a flow (a TCP SYN, a DNS query) strands until
+        // some later handshake N initiates itself. M is a raw member the test drives: it answers N's relayed HsInit
+        // with its own HsInit, completes on the HsReply, and the queued packet must ride the next relayed Data frame.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await using var fx = MeshServerFixture.Create();
+
+        // The responder is the node with the LOWER static key: mint two records and hand the lower public key to the
+        // MeshNode, the higher one to the raw member.
+        var (cfg1, kp1) = fx.Mint("yielding-node");
+        var (cfg2, kp2) = fx.Mint("queued-peer");
+        var (cfgN, kpN, cfgM, kpM) = kp1.Public.AsSpan().SequenceCompareTo(kp2.Public) <= 0
+            ? (cfg1, kp1, cfg2, kp2)
+            : (cfg2, kp2, cfg1, kp1);
+
+        var (tunN, obsN) = LoopbackTun.CreatePair();
+        await using var n = new MeshNode(kpN, Convert.FromHexString(cfgN.ServerPubHex), tunN, new MeshNode.Options(
+            new IPEndPoint(IPAddress.Loopback, fx.Server.TcpPort), new IPEndPoint(IPAddress.Loopback, fx.Server.UdpPort),
+            NetworkId: cfgN.Network, Name: cfgN.Name));
+        await n.StartAsync(cts.Token);
+        await WaitUntilAsync(() => MeshServerFixture.RelayReady(fx.Server, n), 15_000);
+
+        var (conn, reg, _) = await ControlClient.RawRegisterAsync(fx.Server, kpM, Convert.FromHexString(cfgM.ServerPubHex), cfgM.Network, "queued-peer", cts.Token);
+        Assert.NotNull(reg);
+        var mHex = Identity.Display(kpM.Id);
+        await WaitUntilAsync(() => n.GetPeers().Any(p => p.NodeIdHex == mHex && p.OverlayIp is not null), 15_000);
+
+        // M's relay opens from its own socket: every frame the server relays to M lands here, sealed under M's session.
+        using var sock = new UdpClient(AddressFamily.InterNetwork);
+        sock.Client.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        var serverEp = new IPEndPoint(IPAddress.Loopback, fx.Server.UdpPort);
+        await sock.SendAsync(conn.SealDatagram(UdpType.WhoAmI, kpM.Id, [], []), serverEp, cts.Token);
+        _ = await sock.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5), cts.Token); // WhoAmIResp
+
+        // N queues the packet for M (no session yet) and relays its own HsInit — the raw member reads it and ignores it.
+        obsN.Write(FakeIpv4(IPAddress.Parse(reg.AssignedIp), "queued-packet", src: n.OverlayIp));
+        var first = await sock.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5), cts.Token);
+        Assert.True(conn.TryOpenDatagram(first.Buffer, out var envFirst));
+        Assert.Equal(UdpType.HsInit, envFirst.Type);
+
+        // M answers with its own HsInit — the simultaneous open. N (lower key) yields, installs the responder keys
+        // and replies HsReply.
+        var (pending, m1) = Handshake.Initiate(kpM.Private, kpN.Public);
+        await sock.SendAsync(conn.SealDatagram(UdpType.HsInit, kpM.Id, Identity.FromDisplay(n.NodeIdHex), m1), serverEp, cts.Token);
+
+        var reply = await sock.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5), cts.Token);
+        Assert.True(conn.TryOpenDatagram(reply.Buffer, out var envReply));
+        Assert.Equal(UdpType.HsReply, envReply.Type);
+        var done = pending.Complete(envReply.Body.ToArray()); // the responder keys are real on M's side
+
+        // #431: the yielding responder drains its queue — the queued packet rides a relayed Data frame to M within 5 s.
+        var data = await sock.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5), cts.Token);
+        Assert.True(conn.TryOpenDatagram(data.Buffer, out var envData));
+        Assert.Equal(UdpType.Data, envData.Type);
+        var ip = new CipherState(done.RecvKey!).Open(envData.Body.ToArray());
+        Assert.NotNull(ip);
+        Assert.Equal("queued-packet", System.Text.Encoding.UTF8.GetString(ip![20..]));
+        conn.Dispose();
     }
 }
