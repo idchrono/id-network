@@ -27,7 +27,11 @@ permissions:
 
 jobs:
   release:
-    runs-on: ubuntu-latest # standard runner: every platform cross-compiles from Linux (scripts/build.sh)
+    # Runs on the repository's self-hosted runner labelled `idnet` ([self-hosted, linux, x64, idnet]) like ci.yml's
+    # Linux gates: every platform cross-compiles from Linux (scripts/build.sh), and the host's persistent SDK, NuGet
+    # and npm caches replace the GitHub Actions cache. The job only triggers on a tag push, never on an untrusted fork
+    # PR (which needs maintainer approval before it reaches the host at all).
+    runs-on: [self-hosted, linux, x64, idnet]
     timeout-minutes: 60
     steps:
       # The profile-store tests place their store under the temp root and ProfileStore.Save chmods that directory
@@ -37,6 +41,12 @@ jobs:
       # exports RUNNER_TEMP, but job-level env can't reference the runner context — so pin it via GITHUB_ENV.
       - name: Pin TMPDIR to the runner-owned temp dir
         run: echo "TMPDIR=${RUNNER_TEMP}" >> "$GITHUB_ENV"
+
+      # npm's cache lives in a runner-owned, persistent directory beside the checkout (RUNNER_WORKSPACE, not the
+      # developer's ~/.npm) and setup-node's `cache: npm` is deliberately off: the local cache already holds every
+      # package, `npm ci --prefer-offline` installs straight from it. Same wiring as ci.yml's web-ui-tests.
+      - name: Pin npm cache to a runner-owned persistent directory
+        run: echo "NPM_CONFIG_CACHE=${RUNNER_WORKSPACE}/.npm-cache" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v7
         with:
@@ -71,8 +81,10 @@ jobs:
         with:
           global-json-file: global.json
 
+      # Installed only when missing: the self-hosted SDK (~/.dotnet) keeps the workload between runs, and a bare
+      # install queries the workload feed for updates on every run (same as ci.yml).
       - name: Android workload (the APK rides the release)
-        run: dotnet workload install android
+        run: dotnet workload list | grep -qiE '^[[:space:]]*android[[:space:]]' || dotnet workload install android
 
       - name: dotnet test suite (the release gate)
         run: dotnet test tests/IdNet.Tests -c Release
@@ -80,11 +92,10 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '24' # the development baseline, as in ci.yml
-          cache: npm
 
       - name: Web UI suites (client + server)
         run: |
-          npm ci
+          npm ci --prefer-offline --no-audit --no-fund
           npm run test --workspace @idnet/client-ui
           npm run test --workspace @idnet/server-ui
 
