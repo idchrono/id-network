@@ -103,6 +103,7 @@ describe("server access card — trusted proxies", () => {
         expect(puts(fetchMock, "/api/settings/trust-proxy")).toEqual([["10.9.0.0/24"]]); // the RAW ARRAY body the endpoint parses
         expect(document.body.textContent).toContain("trust list saved — in effect from the next request");
         expect(document.querySelector("#trust-none")).toBeNull();
+        expect(document.querySelector<HTMLButtonElement>("#trust-save")?.disabled).toBe(true); // the PUT answer is the new saved list (#427) — nothing left to save
     });
 
     it("remove drops the row and save PUTs the shorter list", async () => {
@@ -114,6 +115,26 @@ describe("server access card — trusted proxies", () => {
         expect(document.querySelector(".ordered-list")?.textContent).toContain("127.0.0.1");
     });
 
+    it("a saved list becomes the new baseline: save → remove → save PUTs []", async () => {
+        const { fetchMock } = await boot();
+        fireEvent.change(document.querySelector("#trust-add-input")!, { target: { value: "10.9.0.0/24" } });
+        fireEvent.click(document.querySelector("#trust-add")!);
+        fireEvent.click(document.querySelector("#trust-save")!);
+        await settle();
+
+        // #427: the PUT answer replaces the load-time snapshot, so the freshly saved row is NOT an unsaved change.
+        expect(document.querySelector<HTMLButtonElement>("#trust-save")?.disabled).toBe(true);
+        fireEvent.click(document.querySelector<HTMLButtonElement>('.ordered-list-row button[aria-label="remove"]')!);
+        await settle();
+        expect(document.querySelector<HTMLButtonElement>("#trust-save")?.disabled).toBe(false); // the editor diverged from the saved list again
+        expect(document.querySelector("#trust-none")).not.toBeNull();
+        fireEvent.click(document.querySelector("#trust-save")!);
+        await settle();
+
+        expect(puts(fetchMock, "/api/settings/trust-proxy")).toEqual([["10.9.0.0/24"], []]); // the removal really PUTs the empty list
+        expect(document.querySelector<HTMLButtonElement>("#trust-save")?.disabled).toBe(true); // and the empty answer is the new baseline
+    });
+
     it("400 inline: the endpoint's per-entry wording lands on the section's error line", async () => {
         await boot();
         fireEvent.change(document.querySelector("#trust-add-input")!, { target: { value: "not-an-ip/24" } });
@@ -122,6 +143,8 @@ describe("server access card — trusted proxies", () => {
         await settle();
 
         expect(document.querySelector("#trust-error")?.textContent).toContain("trust-proxy: 'not-an-ip/24' is neither an IP address nor an IP/CIDR network");
+        expect(document.querySelector(".ordered-list")?.textContent).toContain("not-an-ip/24"); // the refused edit stays for the retry
+        expect(document.querySelector<HTMLButtonElement>("#trust-save")?.disabled).toBe(false); // the saved list did not move (#427) — the edit is still unsaved
     });
 
     it("env-pinned: the notice names IDNET_WEB_TRUST_PROXY, the list has no remove buttons and the editor is disabled", async () => {
