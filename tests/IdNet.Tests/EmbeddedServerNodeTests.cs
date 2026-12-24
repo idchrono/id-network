@@ -42,11 +42,11 @@ public class EmbeddedServerNodeTests : IDisposable
     /// <summary>A server wired like Program.cs (clientLookup + IP persistence — the restart test leans on the latter), on ephemeral loopback ports.</summary>
     private static CoordinationServer MakeServer(NetworkStore networks, ClientStore clients) => MakeServer(networks, clients, tcpPort: 0, udpPort: 0);
 
-    /// <summary>The same wiring on EXPLICIT ports — the reassignment test rebinds the same ports across server restarts so the node's supervisor reconnect lands on the fresh instance.</summary>
-    private static CoordinationServer MakeServer(NetworkStore networks, ClientStore clients, int tcpPort, int udpPort)
+    /// <summary>The same wiring on EXPLICIT ports — the reassignment test rebinds the same ports across server restarts so the node's supervisor reconnect lands on the fresh instance. <paramref name="floodGuard"/> shrinks the admission budget for the retry test (#433); null = production defaults.</summary>
+    private static CoordinationServer MakeServer(NetworkStore networks, ClientStore clients, int tcpPort, int udpPort, FloodGuardOptions? floodGuard = null)
     {
         var server = new CoordinationServer(networks.Snapshot(), ServerKey, tcpPort, udpPort, clientLookup: clients.FindByNodeId,
-            persistAssignedIp: clients.SetAssignedIp, assignedIps: clients.GetAssignedIps());
+            persistAssignedIp: clients.SetAssignedIp, assignedIps: clients.GetAssignedIps(), floodGuard: floodGuard);
         server.Start();
         return server;
     }
@@ -401,6 +401,22 @@ public class EmbeddedServerNodeTests : IDisposable
         var clients = Clients();
         await using var server = MakeServer(networks, clients);
 
+        // (#433) The missing tun is a TERMINAL failure — the node must NOT enter the join-retry ladder, so no
+        // registration attempt is ever made. Count every connection the accept loop takes from here on: the seam is
+        // read per accept-loop iteration, so one warm connection first wakes the loop's pre-seam blocked call (that
+        // one may or may not ride the seam — the reset below makes the count timing-proof), and every LATER
+        // connection is counted. No join attempt can exist before the launch below, so restarting the count there is
+        // clean: whatever arrives afterwards is either a (forbidden) join attempt or the probe.
+        var realAccept = server.AcceptCall;
+        var admitted = 0;
+        server.AcceptCall = ct => { Interlocked.Increment(ref admitted); return realAccept(ct); };
+        using (var warm = new TcpClient())
+        {
+            await warm.ConnectAsync(IPAddress.Loopback, server.TcpPort, cts.Token); // silent: its handler times out on the first-frame bound; it only wakes the loop
+        }
+        await Task.Delay(250, cts.Token); // the loop re-enters the accept call — now through the wrapped delegate
+        Interlocked.Exchange(ref admitted, 0);
+
         // Simulated missing /dev/net/tun: the factory throws exactly what LinuxTun would throw without root/CAP_NET_ADMIN.
         var leveled = new List<(LogLevel Level, string Message)>();
         await using var runner = EmbeddedServerNode.Launch(clients, _dataDir, ServerKey.Public, server.TcpPort, server.UdpPort,
@@ -417,6 +433,11 @@ public class EmbeddedServerNodeTests : IDisposable
         Assert.True(File.Exists(Path.Combine(_dataDir, "server-node-key.json")));
         Assert.DoesNotContain(server.GetDevices(), d => d.Name == "server" && d.Online);
 
+        // (#433) Past the 1 s + 2 s first backoff rungs a retried join would have dialled by now — the terminal tun
+        // failure never retries: zero connections taken since the count restarted.
+        await Task.Delay(TimeSpan.FromSeconds(3), cts.Token);
+        Assert.Equal(0, Volatile.Read(ref admitted));
+
         // … and the server itself is untouched: a real (admitted) registration still answers on the same fixture.
         var probe = KeyPair.Generate();
         clients.EnsureClient("probe", Identity.Display(probe.Id), probe.Public.ToHex());
@@ -424,6 +445,7 @@ public class EmbeddedServerNodeTests : IDisposable
         using var probeScope = probeConn;
         Assert.NotNull(reg); // an admitted register — coordination kept serving despite the server node's failure (AC: never fatal)
         Assert.Null(rej);
+        Assert.Equal(1, Volatile.Read(ref admitted)); // the probe is the ONLY connection taken through the seam — the node never tried to join
     }
 
     [Fact]
@@ -451,6 +473,46 @@ public class EmbeddedServerNodeTests : IDisposable
         Assert.Equal(MeshNode.HandshakeRefusedMessage, runner.State.Reason); // the REAL server refusal surfaced (not a timeout masquerade) — the server names no reason on the wire any more
         Assert.Contains(lines, l => l.Contains("[server-node] embedded server node unavailable"));
         Assert.DoesNotContain(server.GetDevices(), d => d.Name == "server" && d.Online);
+    }
+
+    /// <summary>Spec #433: a refused join is no longer terminal. The accept budget is spent exactly for the node's
+    /// first joins (one global burst token, then half a connection per second): Startup settles Disabled with the
+    /// refusal as the state BETWEEN attempts — but the join climbs the <see cref="MeshNode.ReconnectBackoff"/> ladder
+    /// (1 s, 2 s …) and the refilled bucket admits the third attempt, so the node comes Up and the late success
+    /// reaches the mesh-listener hook through <see cref="EmbeddedServerNode.OverlayIpChanged"/> (Startup already
+    /// settled — Program.cs binds from the event, exactly as a reassignment would).</summary>
+    [Fact]
+    public async Task A_Join_Refused_By_The_Accept_Budget_Is_Retried_And_The_Node_Comes_Up()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var lines = new List<string>();
+        var networks = Networks();
+        var clients = Clients();
+        await using var server = MakeServer(networks, clients, tcpPort: 0, udpPort: 0,
+            floodGuard: new FloodGuardOptions { NewConnectionsBurstGlobal = 1, NewConnectionsPerSecondGlobal = 0.5 });
+        Assert.True(server.Flood.TryAdmitNewConnection(null)); // take the LAST burst token here, just before the launch — the first join attempt finds the global bucket empty
+
+        var joined = new TaskCompletionSource<IPAddress>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var runner = EmbeddedServerNode.Launch(clients, _dataDir, ServerKey.Public, server.TcpPort, server.UdpPort,
+            log: (_, m) => lines.Add(m), tunFactoryOverride: FakeTun);
+        runner.OverlayIpChanged += ip => joined.TrySetResult(ip);
+
+        // Startup settles on the FIRST join failure — the refusal is the state between attempts, not a dead end (#433).
+        await runner.Startup.WaitAsync(TimeSpan.FromSeconds(15), cts.Token);
+        Assert.Equal(ServerNodeStatus.Disabled, runner.State.Status);
+        Assert.Equal(MeshNode.HandshakeRefusedMessage, runner.State.Reason);
+
+        // …and the ladder climbs: attempts 1–2 land inside the empty window (0.5 tokens/s cannot afford a connection
+        // before ~2 s), the bucket refills past the 1 s + 2 s rungs, and the third attempt gets in.
+        await ControlClient.WaitUntilAsync(() => runner.State.Status == ServerNodeStatus.Up, cts.Token, 20_000);
+        Assert.NotNull(runner.State.OverlayIp);
+        Assert.Contains(server.GetDevices(), d => d.Name == "server" && d.Online);
+
+        // The late success reaches the mesh listener: Startup settled Disabled before the node came Up, so the bind
+        // follows the event — the same hook a reassignment rides (Program.cs's mesh-listener block).
+        var raised = await joined.Task.WaitAsync(TimeSpan.FromSeconds(5), cts.Token);
+        Assert.Equal(runner.State.OverlayIp, raised);
+        Assert.Contains(lines, l => l == $"[server-node] server node up at {raised}");
     }
 
     [Fact]
