@@ -10,9 +10,11 @@ public static class Ipv4Cidr
     /// <summary>A parsed IPv4 CIDR: its network address (host bits masked off) plus prefix length, with the original string kept for display/relay.</summary>
     public readonly record struct Parsed(string Cidr, uint Network, int PrefixLen);
 
-    /// <summary>Strict syntactic parse of an IPv4 CIDR in the form "a.b.c.d/prefix". Host bits are masked off into the
-    /// network address so matching and display use the canonical range. Returns false for anything that is not a well-formed
-    /// IPv4 CIDR — IPv6, a missing prefix, out-of-range octets or prefix.</summary>
+    /// <summary>Strict syntactic parse of an IPv4 CIDR in the form "a.b.c.d/prefix": the address is exactly four decimal
+    /// octets 0–255 WITHOUT leading zeros — inet_aton spellings (the octal "050", hex "0x32", short forms like "10", a
+    /// packed 32-bit decimal) are rejected, never retargeted to another range (#428). Host bits are masked off into the
+    /// network address so matching and display use the canonical range. Returns false for anything that is not a
+    /// well-formed IPv4 CIDR — IPv6, a missing prefix, out-of-range octets or prefix.</summary>
     public static bool TryParse(string? cidr, out Parsed parsed)
     {
         parsed = default;
@@ -40,15 +42,14 @@ public static class Ipv4Cidr
             return false;            // more than one slash -> garbage
         }
 
-        var addr = s[..slash];
-        if (!IPAddress.TryParse(addr, out var ip) || ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+        if (!TryParseDottedQuad(s[..slash], out uint address))
         {
             return false;
         }
 
         // Store the CANONICAL form (host bits masked off): "192.168.50.7/24" and "192.168.50.0/24" are one subnet, so dedupe,
         // display and kernel commands all see a single spelling of it.
-        uint network = ToUInt32(ip) & Netmask(prefixLen);
+        uint network = address & Netmask(prefixLen);
         parsed = new Parsed($"{FromUInt32(network)}/{prefixLen}", network, prefixLen);
         return true;
     }
@@ -61,6 +62,74 @@ public static class Ipv4Cidr
         prefixLen == 0 ? 0u : // #270: C# shifts are mod-32, so the general form would compute ~0u << 32 == ~0u and turn /0 into a one-address network
         prefixLen >= 32 ? 0xFFFFFFFFu :
         ~0u << (32 - prefixLen); // left shift by the number of LOW bits to clear — a right shift would set them instead and invert the mask's meaning
+
+    /// <summary>Strict dotted-quad grammar (#428): exactly four '.'-separated parts, each 1–3 ASCII digits without a
+    /// leading zero (unless the part is exactly "0") and 0–255 — returned big-endian. <c>IPAddress.TryParse</c> follows
+    /// the old inet_aton rules and would silently retarget the rule to a range nobody typed: a leading zero reads the
+    /// octet as octal ("192.168.050.0" → 192.168.40.0), a short form fills the missing octets ("10" → 0.0.0.10), "0x"
+    /// reads hex and a packed 32-bit decimal reads as one address ("4294967295" → 255.255.255.255). Every strict parser
+    /// — glibc inet_pton, Python ipaddress (CVE-2021-29921), Go net (CVE-2021-29923) — rejects these same forms.</summary>
+    private static bool TryParseDottedQuad(ReadOnlySpan<char> s, out uint value)
+    {
+        value = 0;
+        uint result = 0;
+        var start = 0;
+        for (var part = 0; part < 4; part++)
+        {
+            var dot = s[start..].IndexOf('.');
+            var len = dot < 0 ? s.Length - start : dot;
+            if (!TryParseOctet(s[start..(start + len)], out uint octet))
+            {
+                return false;
+            }
+
+            result = (result << 8) | octet;
+            if (dot < 0)
+            {
+                if (part != 3)
+                {
+                    return false; // ran out before the fourth part — the short form inet_aton fills ("10" → 0.0.0.10)
+                }
+
+                value = result;
+                return true;
+            }
+
+            start += dot + 1;
+        }
+
+        return false; // four parts consumed and the string continued — a fifth part ("1.2.3.4.5")
+    }
+
+    /// <summary>One octet of <see cref="TryParseDottedQuad"/>: 1–3 ASCII digits, no leading zero unless the part is
+    /// exactly "0" ("050" is octal 40 to inet_aton — and 50 is yet another address again), value 0–255.</summary>
+    private static bool TryParseOctet(ReadOnlySpan<char> part, out uint value)
+    {
+        value = 0;
+        if (part.IsEmpty || part.Length > 3 || (part.Length > 1 && part[0] == '0'))
+        {
+            return false;
+        }
+
+        uint result = 0;
+        foreach (var c in part)
+        {
+            if (c is < '0' or > '9')
+            {
+                return false; // ASCII digits only — a culture digit is not the grammar (#270, the prefix's own rule)
+            }
+
+            result = result * 10 + (uint)(c - '0');
+        }
+
+        if (result > 255)
+        {
+            return false;
+        }
+
+        value = result;
+        return true;
+    }
 
     /// <summary>Big-endian IPv4 → uint (the form the kernel and the matcher both use).</summary>
     public static uint ToUInt32(IPAddress ip)

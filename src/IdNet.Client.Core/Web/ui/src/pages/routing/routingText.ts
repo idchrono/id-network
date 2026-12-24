@@ -86,9 +86,11 @@ const NO_DEFAULT_VALUE_ERROR = "default needs auto, local, block or a node name 
 const COLUMN0_ERROR =
   'column 0 takes "default …", a section ("this device" / "node <name>" / "block"), a comment (#) or a blank line';
 
-// The CIDR shape the store's Ipv4Cidr.TryParse accepts — 'a.b.c.d/prefix', one slash, ASCII prefix 0–32, octets
-// 0–255. A shape check only: the check endpoint and the PUT stay the authority on the address itself.
-const CIDR_SHAPE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/;
+// The CIDR shape the store's Ipv4Cidr.TryParse accepts — 'a.b.c.d/prefix', one slash, ASCII prefix 0–32, four
+// decimal octets 0–255 WITHOUT leading zeros (#428: inet_aton spellings — the octal "050", hex, short forms — are
+// rejected by the parser, so the shape check rejects them here too or text mode and the store would disagree).
+// A shape check only: the check endpoint and the PUT stay the authority on the address itself.
+const CIDR_SHAPE = /^(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\/(\d{1,2})$/;
 function validIpv4Cidr(match: string): boolean {
   const m = CIDR_SHAPE.exec(match);
   if (!m) return false;

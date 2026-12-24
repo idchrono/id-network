@@ -839,6 +839,7 @@ public class DesktopWebApiTests : IAsyncLifetime
     [InlineData("""{"rules":[{"kind":"domain","match":"^a\\.","action":"gateway"}]}""", "must name a node id")] // gateway without a node
     [InlineData("""{"rules":[{"kind":"protocol","match":"x","action":"block"}]}""", "kind must be app, domain or ip")] // unknown kind
     [InlineData("""{"rules":[{"kind":"domain","match":"^a\\.","action":"local","nodeId":"gw-1"}]}""", "only a gateway row carries a node id")] // local carrying a node
+    [InlineData("""{"rules":[{"kind":"ip","match":"192.168.050.0/24","action":"local"}]}""", "is not a valid IPv4 CIDR")] // #428: the octal octet — a 400, not a silent retarget to 192.168.40.0/24
     public async Task Routing_Row_Matrix_Violations_Are_400_Naming_The_Row(string body, string fragment)
     {
         var put = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: body);
