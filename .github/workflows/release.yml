@@ -19,6 +19,9 @@ on:
   push:
     tags:
       - '[0-9]*'
+      # v tags are admitted only so the shape guard below can refuse them visibly (#426): a v-prefixed tag used to
+      # start no run at all, so the guard's error never fired — silence instead of a reason.
+      - 'v[0-9]*'
 
 permissions:
   contents: write # gh release create uploads the assets
