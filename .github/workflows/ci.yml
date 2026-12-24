@@ -70,13 +70,15 @@ jobs:
   web-ui-tests:
     runs-on: [self-hosted, linux, x64, idnet]
     timeout-minutes: 15
-    # npm's own cache lives in a runner-owned, persistent directory, not in the developer's ~/.npm (multi-gigabyte on
-    # this host), and the job deliberately does not set setup-node's `cache: npm`: that would download (and re-upload
-    # on a miss) a ~50 MB archive through the GitHub Actions cache on every run, while the local cache below already
-    # holds every package — `npm ci --prefer-offline` installs straight from it.
-    env:
-      NPM_CONFIG_CACHE: /home/idchrono/actions-runner/.npm-cache
+    # npm's own cache lives in a runner-owned, persistent directory beside the checkout (RUNNER_WORKSPACE, not the
+    # developer's ~/.npm and not a hard-coded host path), and the job deliberately does not set setup-node's
+    # `cache: npm`: that would download (and re-upload on a miss) a ~50 MB archive through the GitHub Actions cache on
+    # every run, while the local cache below already holds every package — `npm ci --prefer-offline` installs straight
+    # from it. Job-level env can't reference the runner context, so pin it via GITHUB_ENV like TMPDIR above.
     steps:
+      - name: Pin npm cache to a runner-owned persistent directory
+        run: echo "NPM_CONFIG_CACHE=${RUNNER_WORKSPACE}/.npm-cache" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v7

@@ -240,7 +240,8 @@ host's persistent directories, not the GitHub Actions cache**, so a run costs al
 has no `actions/cache` step for NuGet — `~/.nuget/packages` persists across jobs and `dotnet test` restores from the
 local global-packages folder, whereas the GitHub cache used to download its ~135 MB archive into that same folder on
 every run (and upload a fresh one whenever the key changed). `web-ui-tests` pins
-`NPM_CONFIG_CACHE=/home/idchrono/actions-runner/.npm-cache` and does **not** use `setup-node`'s `cache: npm`: the
+`NPM_CONFIG_CACHE=$RUNNER_WORKSPACE/.npm-cache` (via `GITHUB_ENV`, runner-neutral instead of a hard-coded host path)
+and does **not** use `setup-node`'s `cache: npm`: the
 GitHub cache would fetch (and re-upload on a miss) a ~50 MB archive per run, while the local cache dir — populated by
 the job's first `npm ci`, never the developer's multi-gigabyte `~/.npm` — already holds every package, and
 `npm ci --prefer-offline --no-audit --no-fund` installs from it without registry or audit round-trips (a package
