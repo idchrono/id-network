@@ -463,6 +463,27 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         }
     }
 
+    [Theory]
+    [InlineData(@"(a)\1")]           // backreference
+    [InlineData("(?=a)b")]          // positive lookahead
+    [InlineData("(?<!debug)error")] // negative lookbehind
+    [InlineData("(?>a)")]           // atomic group
+    [InlineData("a(?(b)c|d)")]      // conditional
+    [InlineData("(a{1000}){1000}")] // automaton beyond the engine's node limit
+    public async Task Logs_Endpoint_Unsupported_Regex_Construct_Is_400(string pattern)
+    {
+        // #436: the client host answers the server's unsupported-construct 400 identically — the NonBacktracking engine's
+        // NotSupportedException used to escape the ArgumentException-only catch as a 500 on all three routes.
+        const string expected = "bad 'q' — unsupported regular expression (log search runs a linear-time engine: no backreferences, lookarounds, atomic groups or conditionals, and no very large repetitions)";
+        foreach (var route in new[] { "/api/logs", "/api/logs/download", "/api/logs/archive" })
+        {
+            var res = await GetAsync($"{route}?re=1&q={Uri.EscapeDataString(pattern)}");
+            Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode); // a 500 here is the regression this pins.
+            using var err = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+            Assert.Equal(expected, err.RootElement.GetProperty("error").GetString());
+        }
+    }
+
     [Fact]
     public async Task Logs_Endpoint_Bad_Cursor_Limit_And_Sort_Are_400s_With_Established_Wording()
     {

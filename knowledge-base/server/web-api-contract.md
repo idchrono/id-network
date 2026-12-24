@@ -5,8 +5,11 @@ description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links
 tags: [api, web-ui, rest, sse]
 status: stable
 
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-22T22:08:20+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-24T15:05:38Z }
 sources:
+  - id: spec-436
+    resource: https://github.com/idchrono/id-network/issues/436
+    title: 'Server: log search with a backreference or lookaround answers 500, not the documented 400 — also catch NotSupportedException'
   - id: spec-412
     resource: https://github.com/idchrono/id-network/issues/412
     title: 'Server: a corrupt backups.json stops startup; an unmounted backup dir loses its index — quarantine, re-index, report the dir unavailable (GET /api/backups gains the additive directoryProblem, PATCH /api/backups/config creates and confirms a new directory, POST /api/backups answers 409 for an unavailable one)'
@@ -973,7 +976,7 @@ The retained rows in `<data>/idnet.db` (`SqliteLogStore`, table `logs`) plus `Se
 | `from`, `to` | inclusive UTC ISO timestamps (naive values read as UTC) | `400 bad 'from'/'to' — expected a UTC ISO timestamp like 2026-10-19T12:33:05.123Z` |
 | `level` | floor: `warn` matches warn AND error, `info` excludes debug, `debug` = everything (case-insensitive token) | `400 bad 'level' — expected debug\|info\|warn\|error` |
 | `levels` | explicit comma set of `debug,info,warn,error` (tokens trimmed; `levels=debug` = diagnostics only); wins over the floor when both present; empty segments rejected | `400 bad 'levels' — expected comma-separated debug\|info\|warn\|error` |
-| `q` | ordinal case-sensitive substring; with `re=1` a .NET regex (`Compiled \| NonBacktracking`) over the MESSAGE only | `400 bad 'q' — invalid regular expression` |
+| `q` | ordinal case-sensitive substring; with `re=1` a .NET regex (`Compiled \| NonBacktracking` — a linear-time engine) over the MESSAGE only | `400 bad 'q' — invalid regular expression` (pattern does not parse); `400 bad 'q' — unsupported regular expression (log search runs a linear-time engine: no backreferences, lookarounds, atomic groups or conditionals, and no very large repetitions)` (parses, but the engine refuses it — backreferences, lookarounds, atomic groups, conditionals, automata beyond its node limit; #436) |
 | `qnot` | substring exclusion under the ci comparison — even in regex mode | — |
 | `ci`, `re` | flags: presence means on, an explicit `0` keeps them off | — |
 | `sort` | `newest` \| `oldest` (default `oldest` — legacy responses unchanged) | `400 bad 'sort' — expected newest\|oldest` |
