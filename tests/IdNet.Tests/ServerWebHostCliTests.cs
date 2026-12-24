@@ -48,6 +48,34 @@ public sealed class ServerWebHostCliTests
     }
 
     [Fact]
+    public async Task Fresh_Server_Reports_Process_Uptime_Not_Host_Uptime()
+    {
+        var data = Directory.CreateTempSubdirectory("idnet-web-bind-").FullName;
+        try
+        {
+            await using var run = await ServerRun.Start(["--data", data, "--tcp", "0", "--udp", "0", "--web-port", "0"],
+                ("IDNET_WEB_TOKEN", Token));
+
+            Assert.True(await run.WaitOut(l => l.Contains("web ui    : http://127.0.0.1:"), 45_000), run.Dump());
+            var port = BannerPort(run.OutSnapshot().First(l => l.Contains("web ui    : http://127.0.0.1:")));
+
+            // #437: queried right after the banner, the child process is seconds old — uptimeSeconds must count from the
+            // server's start, so it stays far under 60; the pre-fix Environment.TickCount64 reported the HOST's uptime
+            // (days on any long-running host) and failed this bound.
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+            var resp = await http.GetAsync($"http://127.0.0.1:{port}/api/auth/status");
+            Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+            var uptime = doc.RootElement.GetProperty("uptimeSeconds").GetInt64();
+            Assert.True(uptime < 60, $"uptimeSeconds {uptime} — the host's uptime leaked into the field; it must count from the server's start");
+        }
+        finally
+        {
+            try { Directory.Delete(data, true); } catch { /* temp cleanup */ }
+        }
+    }
+
+    [Fact]
     public async Task A_Bare_Web_Port_Flag_Defaults_To_8787()
     {
         var data = Directory.CreateTempSubdirectory("idnet-web-bind-").FullName;
@@ -373,6 +401,81 @@ public sealed class ServerWebHostCliTests
         }
     }
 
+    // ---- SIGTERM orderly shutdown (#438) --------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Sigterm_With_The_Web_Ui_Runs_The_Orderly_Shutdown_And_Exits_0()
+    {
+        if (!OperatingSystem.IsLinux()) { return; } // the signal is delivered with `kill` — the Linux path; the suite also runs elsewhere
+
+        var data = Directory.CreateTempSubdirectory("idnet-sigterm-").FullName;
+        try
+        {
+            await using var run = await ServerRun.Start(["--data", data, "--tcp", "0", "--udp", "0", "--web-port", "0"],
+                ("IDNET_WEB_TOKEN", Token));
+
+            Assert.True(await run.WaitOut(l => l.Contains("web ui    : http://127.0.0.1:"), 45_000), run.Dump());
+            var port = BannerPort(run.OutSnapshot().First(l => l.Contains("web ui    : http://127.0.0.1:")));
+
+            using (var killer = Process.Start("kill", ["-TERM", run.Pid.ToString()])!)
+            {
+                await killer.WaitForExitAsync(); // the signal is delivered before the waits below
+            }
+
+            Assert.True(await run.WaitExit(15_000), run.Dump()); // pre-#438 this is where the test dies: Kestrel's console lifetime swallowed SIGTERM and the process ran on until SIGKILL
+            Assert.Equal(0, run.ExitCode);
+            Assert.True(await run.WaitOut(l => l.Contains("SIGTERM received — shutting down"), 10_000), run.Dump()); // the exit may precede the async drain — the ServerRun contract: WaitOut for the asserted lines before snapshotting
+            Assert.True(await run.WaitOut(l => l.Contains("stopped."), 10_000), run.Dump());
+
+            var output = run.OutSnapshot();
+            var sigtermAt = output.FindIndex(l => l.Contains("SIGTERM received — shutting down"));
+            var stoppedAt = output.FindIndex(l => l.Contains("stopped."));
+            Assert.True(sigtermAt >= 0, run.Dump()); // the signal was seen and named
+            Assert.True(stoppedAt > sigtermAt, run.Dump()); // …and the orderly path ran to its end AFTER it
+
+            using var probe = new TcpClient();
+            await Assert.ThrowsAsync<SocketException>(async () => await probe.ConnectAsync("127.0.0.1", port)); // the web port is gone with the process
+        }
+        finally
+        {
+            try { Directory.Delete(data, true); } catch { /* temp cleanup */ }
+        }
+    }
+
+    [Fact]
+    public async Task Sigterm_Without_The_Web_Ui_Runs_The_Orderly_Shutdown_And_Exits_0()
+    {
+        if (!OperatingSystem.IsLinux()) { return; } // the signal is delivered with `kill` — the Linux path; the suite also runs elsewhere
+
+        var data = Directory.CreateTempSubdirectory("idnet-sigterm-").FullName;
+        try
+        {
+            await using var run = await ServerRun.Start(["--data", data, "--tcp", "0", "--udp", "0"]); // no --web-port: the bare server
+
+            Assert.True(await run.WaitOut(l => l.Contains("Ctrl+C to stop."), 45_000), run.Dump()); // the last banner line — serving, waiting on the cts
+
+            using (var killer = Process.Start("kill", ["-TERM", run.Pid.ToString()])!)
+            {
+                await killer.WaitForExitAsync();
+            }
+
+            Assert.True(await run.WaitExit(15_000), run.Dump());
+            Assert.Equal(0, run.ExitCode);
+            Assert.True(await run.WaitOut(l => l.Contains("SIGTERM received — shutting down"), 10_000), run.Dump()); // the exit may precede the async drain — same WaitOut-before-snapshot shape as the exit-path tests above
+            Assert.True(await run.WaitOut(l => l.Contains("stopped."), 10_000), run.Dump());
+
+            var output = run.OutSnapshot();
+            var sigtermAt = output.FindIndex(l => l.Contains("SIGTERM received — shutting down"));
+            var stoppedAt = output.FindIndex(l => l.Contains("stopped."));
+            Assert.True(sigtermAt >= 0, run.Dump());
+            Assert.True(stoppedAt > sigtermAt, run.Dump()); // the finally ran (pre-#438 the runtime's default SIGTERM ended the process without it)
+        }
+        finally
+        {
+            try { Directory.Delete(data, true); } catch { /* temp cleanup */ }
+        }
+    }
+
     // ---- helpers ------------------------------------------------------------------------------------------
 
     /// <summary>True when the exact endpoint can be bound right now — a TcpListener bind+release probe. A third process
@@ -478,6 +581,8 @@ public sealed class ServerWebHostCliTests
         }
 
         public int ExitCode => _proc.ExitCode;
+
+        public int Pid => _proc.Id; // the child's pid — the SIGTERM tests send `kill -TERM <pid>` to it
 
         public bool HasExited => _proc.HasExited;
 

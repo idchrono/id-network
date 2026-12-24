@@ -78,7 +78,7 @@ internal static class AuthEndpoints
             {
                 totpRequired = o.Security?.Enabled ?? false,
                 version = AppVersion.Current, // the same build stamp clients verify version parity against (plan #83: UI header)
-                uptimeSeconds = Environment.TickCount64 / 1000, // whole seconds since the process started — monotonic, never negative
+                uptimeSeconds = (long)o.Uptime!().TotalSeconds, // whole seconds on the wired process clock (#437 — the WebServer ctor guarantees one, falling back to its own construction), monotonic, never negative
             })); // public, and secret-free by construction
 
         app.MapPost("/api/auth/login", async (HttpContext ctx) =>

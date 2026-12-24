@@ -51,8 +51,11 @@ namespace IdNet.Server.Web;
 /// device record `ApprovedGateway`, read per request by /api/server/mesh — null in tests that don't wire it, which reads
 /// as unapproved.
 /// <see cref="ServerUpdate"/> is the server's own self-update service (spec #461) behind <c>/api/server/update*</c> and the
-/// <c>server-update</c> SSE record — null in tests that don't wire it, where those routes answer 503.</summary>
-public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, ServerNodeState? ServerNode = null, SecurityService? Security = null, ProxyTrustState? TrustProxy = null, SettingsStore? Settings = null, DashboardSources? Dashboard = null, Func<string?>? ServerNodeId = null, Action<string?>? SetPublicIp = null, IdNet.Server.Maintenance.TempFilesService? Temp = null, Func<bool>? ServerNodeGatewayApproved = null, IdNet.Server.Updates.ServerUpdateService? ServerUpdate = null, int EventsKeepaliveMs = 15000)
+/// <c>server-update</c> SSE record — null in tests that don't wire it, where those routes answer 503.
+/// <see cref="Uptime"/> is the clock behind GET /api/auth/status's <c>uptimeSeconds</c> (#437): the server wires the process
+/// clock started at the top of <c>Serve</c>, so the field counts from the server's start, not the host's; null falls back to
+/// a clock started at this host's construction (tests, embedders), so <see cref="WebServer"/> always has one.</summary>
+public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, ServerNodeState? ServerNode = null, SecurityService? Security = null, ProxyTrustState? TrustProxy = null, SettingsStore? Settings = null, DashboardSources? Dashboard = null, Func<string?>? ServerNodeId = null, Action<string?>? SetPublicIp = null, IdNet.Server.Maintenance.TempFilesService? Temp = null, Func<bool>? ServerNodeGatewayApproved = null, IdNet.Server.Updates.ServerUpdateService? ServerUpdate = null, Func<TimeSpan>? Uptime = null, int EventsKeepaliveMs = 15000)
 {
     /// <summary>Bind address of the PRIMARY admin listener (default <c>127.0.0.1</c>). Read at startup from
     /// <c>settings.json</c>'s <c>webHost</c> key (spec #236 — the flag/env is gone, the Web UI bind card writes it);
@@ -112,6 +115,14 @@ public sealed class WebServer : IAsyncDisposable
             k.Limits.MaxRequestBodySize = 100L * 1024 * 1024; // reasonable default for admin uploads
         });
         _app = builder.Build();
+
+        if (o.Uptime is null)
+        {
+            // #437 fallback: a host built without a wired clock (tests, embedders) counts from its own construction —
+            // never from the host's uptime, which is what Environment.TickCount64 used to leak into uptimeSeconds.
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            o = o with { Uptime = () => clock.Elapsed };
+        }
 
         _options = o;
         _ui = EmbeddedUi.Load(typeof(WebServer).Assembly); // the join page and the catch-all static UI both serve from it

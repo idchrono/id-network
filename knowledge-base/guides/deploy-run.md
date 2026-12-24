@@ -225,15 +225,17 @@ the server-rendered bootstrap and `update-server.sh` harnesses were deleted with
 that are not valid shell until rendered, so they stay out of scope, and shellcheck ships with the runner host)
 and `script-tests-windows` (the `install.ps1` harness on a Windows runner) — fanned into the `verify` aggregator (it
 fails on any gate result other than success; a new gate only joins its `needs`). The four Linux test/build gates
-(`dotnet-tests`, `web-ui-tests`, `release-build`, `script-tests`) run on the repository's **self-hosted runner**
-`ubuntu-dev` through `runs-on: [self-hosted, linux, x64, idnet]`
+(`dotnet-tests`, `web-ui-tests`, `release-build`, `script-tests`) and the `verify` aggregator run on the repository's
+**self-hosted runner** `ubuntu-dev` through `runs-on: [self-hosted, linux, x64, idnet]`
 — the runner is registered at repository level, installed as the systemd service
 `actions.runner.idchrono-id-network.ubuntu-dev.service`, and carries the labels `self-hosted`, `Linux`, `X64`,
 `ubuntu-2604`, `docker`, `idnet` (workflows target the `idnet` label so the tasks only land on this host, never on
-another self-hosted runner added later). One runner instance serves one job at a time, so those gates queue behind
-each other instead of running in parallel; `script-tests-windows` and the `verify` aggregator (a pure `jq` pass over
-`toJSON(needs)` — no checkout and none of the host's caches) stay on GitHub-hosted runners, and `release.yml` stays
-on `ubuntu-latest` (it is the job that carries the `IDNET_RELEASE_SIGN_KEY` signing secret). Since
+another self-hosted runner added later). One runner instance serves one job at a time, so those jobs queue behind
+each other instead of running in parallel; `script-tests-windows` stays on GitHub-hosted `windows-latest` (no Windows
+self-hosted runner exists), while `verify` (a pure `jq` pass over `toJSON(needs)` — no checkout and none of the host's
+caches; `jq` ships with the host) runs on `idnet` too since it only starts after every gate finished. `release.yml`
+also runs on the `idnet` runner (`runs-on: [self-hosted, linux, x64, idnet]`): it only triggers on a tag push, never
+on an untrusted fork PR, and uses the host's persistent caches. Since
 the repository is public, the fork-PR approval policy is `all_external_contributors`: a workflow from a fork PR runs
 only after the maintainer approves it, never automatically on the host. **Caches on the self-hosted runner are the
 host's persistent directories, not the GitHub Actions cache**, so a run costs almost no dependency traffic: `dotnet-tests`
@@ -250,8 +252,9 @@ cache by `/home/idchrono/.npm` (the cache version hashes the absolute cache path
 `/home/runner` never restored) and its post step tried to upload that whole 6.6 GB cache (2.5 GB compressed, which
 stalled the queued gates; the run was cancelled). Both android-workload steps run `dotnet workload list` first and
 call `dotnet workload install android` only when the workload is missing: the persistent SDK in `~/.dotnet` already
-carries it, and a bare install queries the workload feed for updates on every run. The only GitHub cache users left
-are `release.yml` on GitHub-hosted runners; the node cache entries the self-hosted runs created were deleted. The repository ruleset (`develop` +
+carries it, and a bare install queries the workload feed for updates on every run. No workflow uses the GitHub Actions
+cache any more — `release.yml` runs on the same host and pins the same `$RUNNER_WORKSPACE/.npm-cache`; the node cache
+entries the earlier self-hosted runs created were deleted. The repository ruleset (`develop` +
 `master`, no bypass actors) requires `verify` from GitHub Actions for every merge — a repository setting, which the
 workflow cannot enforce itself — so every PR, the release's `develop` → `master` PR and the `master` → `develop` sync
 PR included, merges only once its CI run is green (repository auto-merge is off), and renaming the job blocks every
@@ -320,7 +323,7 @@ guard can refuse it visibly (#426) — before that, a `v…` tag started no run 
 fire. The run goes red with `release tag 'v…' must match YYYY.MM.DD.HHMM with no 'v' prefix` and publishes nothing;
 delete the tag (`git push --delete origin <tag>`) and push the bare one.
 
-`.github/workflows/release.yml` then runs on the tag (`ubuntu-latest` — every platform cross-compiles from Linux via
+`.github/workflows/release.yml` then runs on the tag on the `idnet` self-hosted runner (`[self-hosted, linux, x64, idnet]` — every platform cross-compiles from Linux via
 `scripts/build.sh`): tag-shape guard (`^\d{4}\.\d{2}\.\d{2}\.\d{4}$`) → **channel guard** (`git rev-list
 --first-parent origin/master`: the tagged commit must lie on `origin/master`'s first-parent chain — releases are cut
 only from master; a tag on `develop`'s chain, or anywhere else, stops the run without publishing; first-parent, not

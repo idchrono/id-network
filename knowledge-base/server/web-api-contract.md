@@ -10,6 +10,9 @@ sources:
   - id: spec-439
     resource: https://github.com/idchrono/id-network/issues/439
     title: 'Server: an unreadable security.json silently turns 2FA off — fail closed for web sign-in with a named recovery, keep serving'
+  - id: spec-437
+    resource: https://github.com/idchrono/id-network/issues/437
+    title: 'Server: uptimeSeconds reports host uptime, not process uptime — measure it from server start (the clock is WebOptions.Uptime, wired from a Stopwatch at the top of Serve; the WebServer ctor falls back to its own construction)'
   - id: spec-436
     resource: https://github.com/idchrono/id-network/issues/436
     title: 'Server: log search with a backreference or lookaround answers 500, not the documented 400 — also catch NotSupportedException'
@@ -156,7 +159,7 @@ sources:
     title: GET /api/server/mesh (merged single-node shape; #334 adds gateway = up && ServerNodeGatewayApproved and exitNat {ok, reason?} from ServerNodeState)
   - id: webserver
     resource: src/IdNet.Server/Web/WebServer.cs
-    title: WebServer.MeshPortSnapshot — the mesh listener's bound port; the forwarded-headers trust check atop MapRoutes (ProxyTrustState since #236 — live per-request snapshot, boot list from env IDNET_WEB_TRUST_PROXY / settings.json trustProxy); DashboardEndpoint mapped after MeshStatusEndpoint
+    title: WebServer.MeshPortSnapshot — the mesh listener's bound port; the forwarded-headers trust check atop MapRoutes (ProxyTrustState since #236 — live per-request snapshot, boot list from env IDNET_WEB_TRUST_PROXY / settings.json trustProxy); DashboardEndpoint mapped after MeshStatusEndpoint; the ctor starts a fallback clock for WebOptions.Uptime when no clock is wired (#437)
   - id: logs-endpoint
     resource: src/IdNet.Server/Web/LogsEndpoints.cs
     title: GET /api/logs — SQLite store (<data>/idnet.db) + live ring query ({entries,truncated[,nextCursor]}, facet params qnot/re/ci/levels + sort/limit/cursor paging); GET /api/logs/download streaming attachment (~64 MiB cap); GET/PUT /api/logs/level; POST /api/logs/clean; GET /api/logs/archive (.log.gz)
@@ -165,7 +168,7 @@ sources:
     title: GET /api/dashboard?range=1h|4h|12h&since= — {generatedAtUtc, host?{gauges from HostSampleStore.Latest, rangeHours, bucketSeconds, history = minute Buckets}, traffic{currentMonth, previousMonth, rows[]}}; names at read time; months = server-local yyyy-MM
   - id: auth-endpoints
     resource: src/IdNet.Server/Web/AuthEndpoints.cs
-    title: Central session gate + /api/auth/status|login + /api/security/* (plan server-web-2fa-totp); /api/auth/status also answers version + uptimeSeconds (plan #83); login answers the uniform 503 while security.json is unusable (#439)
+    title: Central session gate + /api/auth/status|login + /api/security/* (plan server-web-2fa-totp); /api/auth/status also answers version + uptimeSeconds (plan #83; the clock is WebOptions.Uptime wired from Serve, not Environment.TickCount64 — #437); login answers the uniform 503 while security.json is unusable (#439)
   - id: security-service
     resource: src/IdNet.Server/SecurityService.cs
     title: TOTP secret lifecycle, RAM-only session store (30-min sliding TTL), atomic per-source login lockout (TryBeginLogin/EndLogin), TOTP replay guard + server-wide code budget (TryAcceptLoginCode, #314); fail-closed load state — LoadError/FilePath while security.json is unusable (#439)
@@ -271,7 +274,10 @@ has been confirmed enabled — and, since [#439](https://github.com/idchrono/id-
 `security.json` exists but cannot be used: the fail-closed state keeps `Enabled` true and the gate up, so this answer
 stays `totpRequired: true` and login answers `503` (below). Since plan #83 the answer also carries **`version`** — `AppVersion.Current`, the same
 `YYYY.MM.DD.HHMMSS` stamp clients verify version parity against, rendered by the SPA header's `#ver` — and
-**`uptimeSeconds`** — whole seconds since the server process started (`Environment.TickCount64 / 1000`, monotonic,
+**`uptimeSeconds`** — whole seconds since the server process started, read from the wired process clock
+(`WebOptions.Uptime` — `Program.cs` starts a monotonic `Stopwatch` at the top of `Serve` and hands it to the web host;
+a host built without one — tests, embedders — falls back to a clock started at the `WebServer` constructor, so the
+field is never the HOST's uptime: #437 replaced the `Environment.TickCount64 / 1000` read that leaked it — monotonic,
 never negative; the dashboard's uptime tile advances it against the response's arrival time). Both ride the login-gate
 probe the SPA already fires at boot (one answer: gate flag + header version + tile); older pre-#83 servers simply
 omit the two fields and the SPA renders without them. Public by design: the SPA's login gate queries it before any

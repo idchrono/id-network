@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using IdNet.Core.Coordination;
 using IdNet.Core.Install;
 using IdNet.Core.Logging;
@@ -90,6 +91,11 @@ switch (args[0])
 // ---- serve -------------------------------------------------------------------------
 int Serve(string[] a)
 {
+    // The process clock behind /api/auth/status's uptimeSeconds (#437): starts the moment serving begins, so the field
+    // counts from THIS server's start — Environment.TickCount64 counts from the host's boot, which survives restarts and
+    // showed days of host uptime after a systemctl restart. Handed to the web host below (WebOptions.Uptime).
+    var processClock = System.Diagnostics.Stopwatch.StartNew();
+
     // Removed built-in TLS deploy pins (spec #252): the subsystem is gone, so a unit or script still passing them must not
     // boot silently without TLS. Reject the flag wherever it appears in this invocation — the generic unknown-option arm
     // above only inspects args[0], while a unit's ExecStart carries the pin after --tcp/--udp/--data/--web-port (the
@@ -248,6 +254,14 @@ int Serve(string[] a)
 
     using var cts = new CancellationTokenSource();
     Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
+
+    // SIGTERM (#438) — what `kill <pid>`, `systemctl kill` and container runtimes send — takes the SAME orderly path as
+    // Ctrl+C: with the web UI up, each Kestrel host's ConsoleLifetime used to swallow SIGTERM (StopApplication that nobody
+    // observes), so the process ran on until the supervisor SIGKILLed it and the finally below never ran (no clean PeerLeft,
+    // no exit-NAT teardown, no final flush/drain). PosixSignalRegistration is the client's cross-platform pattern
+    // (ClientHost) — registration is supported on Windows too (console control events), no OS guard; SIGINT/SIGQUIT stay
+    // on CancelKeyPress. ctx.Cancel keeps the runtime's default termination away so the wait below wakes on the cts instead.
+    using var sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; ServerLog.Info("SIGTERM received — shutting down"); cts.Cancel(); });
 
     IdNet.Server.Web.WebServer? web = null;
 
@@ -507,7 +521,9 @@ int Serve(string[] a)
                     // The temporary-files inventory behind the Maintenance card (spec #237 S4).
                     Temp: new IdNet.Server.Maintenance.TempFilesService(dataDir, backups),
                     // The Server updates card (spec #461): GET/POST /api/server/update* + the server-update SSE record.
-                    ServerUpdate: serverUpdate)
+                    ServerUpdate: serverUpdate,
+                    // The uptime clock behind /api/auth/status's uptimeSeconds (#437): the process clock from the top of Serve.
+                    Uptime: () => processClock.Elapsed)
                 { Host = webBind }; // settings.json webHost (default loopback) — the Web UI bind card persists the next boot's value here
                 web = new IdNet.Server.Web.WebServer(webOptions);
                 var effectiveBind = webBind;
@@ -612,6 +628,7 @@ int Serve(string[] a)
         security.Dispose(); // stops the session sweeper timer (no HTTP can be in flight any more once the web hosts are down)
         server.DisposeAsync().AsTask().GetAwaiter().GetResult();
         trafficPersister?.Dispose(); // task 07 final flush: relaying stopped with the server, so this drains every delta taken up to the last frame (also covers a shutdown path where the CTS never fired); before ServerLog.Shutdown so persist warnings still land
+        ServerLog.Info("stopped."); // the orderly path completed (#438) — the line an operator and the SIGTERM tests look for; before the drain so it lands like every other line
         ServerLog.Shutdown(); // best-effort flush LAST: teardown above can still log through the wired callbacks; per-line AutoFlush already put accepted lines on disk — this drains any queue remainder.
     }
     return 0;

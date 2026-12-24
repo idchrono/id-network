@@ -11,14 +11,16 @@ name: ci
 # gates queue behind each other, so wall-clock is the SUM of those gates, not the slowest one (add a second runner
 # with the `idnet` label to restore parallelism).
 #
-# Runner: the Linux gates run on the repository's self-hosted runner labelled `idnet` ([self-hosted, linux, x64, idnet])
-# instead of GitHub-hosted `ubuntu-latest`. One runner instance serves one job at a time, so those gates queue behind
-# each other (the Windows gate on `windows-latest` still runs alongside them). release.yml stays on `ubuntu-latest`:
-# it is the job that holds the release signing secret.
+# Runner: every Linux job here — the four gates and the `verify` aggregator — runs on the repository's self-hosted
+# runner labelled `idnet` ([self-hosted, linux, x64, idnet]) instead of GitHub-hosted `ubuntu-latest`; only the
+# PowerShell gate stays on GitHub-hosted `windows-latest` because no Windows self-hosted runner exists (`release.yml`
+# uses the same self-hosted runner). One runner instance serves one job at a time, so those jobs queue behind each
+# other (the Windows gate on `windows-latest` still runs alongside them).
 #
 # Caches on the self-hosted runner are the host's own persistent directories, not the GitHub Actions cache: NuGet
 # restores from ~/.nuget/packages, npm from the runner-owned NPM_CONFIG_CACHE — no ~135 MB NuGet / ~50 MB npm cache
-# archive crosses the network per run (the only GitHub cache users left are release.yml on GitHub-hosted runners).
+# archive crosses the network per run (no workflow uses the GitHub Actions cache any more; release.yml uses the same
+# host caches).
 #
 # The .NET SDK comes from global.json (setup-dotnet reads it, and the dotnet CLI honours it): without that pin the
 # runner's newest preinstalled SDK (11.x) silently built everything, not the 10.0 SDK the repository is developed on.
@@ -156,8 +158,9 @@ jobs:
     if: always() # run even when a gate failed/cancelled/skipped — reporting that is the aggregator's whole job
     needs: [dotnet-tests, web-ui-tests, release-build, script-tests, script-tests-windows]
     # The aggregator only runs `jq` over the `needs` JSON — it needs no checkout and none of the self-hosted
-    # runner's caches, so it runs on a GitHub-hosted runner instead of queueing for the one `idnet` slot.
-    runs-on: ubuntu-latest
+    # runner's caches — but it still runs on the self-hosted runner like the Linux gates (jq ships with the host);
+    # it only starts once every gate it needs has finished, so it takes the `idnet` slot for seconds.
+    runs-on: [self-hosted, linux, x64, idnet]
     timeout-minutes: 5
     steps:
       - name: Aggregator — green only when every gate succeeded
