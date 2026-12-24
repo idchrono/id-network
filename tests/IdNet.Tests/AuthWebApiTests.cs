@@ -54,16 +54,17 @@ public sealed class AuthWebApiTests : IAsyncLifetime
 
     /// <summary>A fresh loopback WebServer + SecurityService pair with an injectable clock. Pass wireSecurity:false for the
     /// no-service shape (login 503, legacy behavior); <paramref name="trust"/> installs forwarded-headers processing (see
-    /// <see cref="TrustLoopbackProxy"/>); <paramref name="log"/> receives the service's log lines. The returned
-    /// HttpClient targets that server only.</summary>
+    /// <see cref="TrustLoopbackProxy"/>); <paramref name="log"/> receives the service's log lines; <paramref name="uptime"/>
+    /// wires the process clock behind /api/auth/status's uptimeSeconds (#437) — null keeps the host's construction fallback.
+    /// The returned HttpClient targets that server only.</summary>
     private (SecurityService? Svc, WebServer Web, HttpClient Http) StartServer(Func<DateTimeOffset>? clock = null, bool wireSecurity = true, JoinLinkStore? joinLinks = null,
-        ProxyTrustState? trust = null, Action<LogLevel, string>? log = null)
+        ProxyTrustState? trust = null, Action<LogLevel, string>? log = null, Func<TimeSpan>? uptime = null)
     {
         var dir = Path.Combine(_root, Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         var svc = new SecurityService(Path.Combine(dir, "security.json"), clock: clock, log: log);
         var web = new WebServer(new WebOptions(0, Token, new InMemoryNetworkRegistry(), new ClientStore(null, new byte[32]),
-            joinLinks, Security: wireSecurity ? svc : null, TrustProxy: trust));
+            joinLinks, Security: wireSecurity ? svc : null, TrustProxy: trust, Uptime: uptime));
         web.Start();
         var http = new HttpClient { BaseAddress = new Uri(web.BaseUrl), Timeout = TimeSpan.FromSeconds(30) };
         _cleanup.Add(() => { http.Dispose(); return Task.CompletedTask; });
@@ -164,6 +165,26 @@ public sealed class AuthWebApiTests : IAsyncLifetime
         // camelCase lookups are case-sensitive, so these also pin the wire naming (plan #83 task 01).
         Assert.Equal(AppVersion.Current, json.GetProperty("version").GetString()); // same stamp the version-parity check uses; "dev" on unstamped builds
         Assert.True(json.GetProperty("uptimeSeconds").GetInt64() >= 0); // whole seconds since the process started
+    }
+
+    [Fact]
+    public async Task Status_Uptime_Comes_From_The_Wired_Process_Clock()
+    {
+        var (_, _, http) = StartServer(uptime: () => TimeSpan.FromSeconds(42)); // #437: the wired clock is THE source
+        var (status, json, _) = await SendJsonAsync(http, HttpMethod.Get, "/api/auth/status");
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Equal(42, json.GetProperty("uptimeSeconds").GetInt64()); // the clock's whole seconds — not the host's uptime (Environment.TickCount64)
+    }
+
+    [Fact]
+    public async Task Status_Uptime_Without_A_Wired_Clock_Counts_From_Web_Host_Construction()
+    {
+        var t0 = Stopwatch.GetTimestamp(); // #437: no clock wired (tests, embedders) — the host's fallback counts from its own construction
+        var (_, _, http) = StartServer();
+        var (status, json, _) = await SendJsonAsync(http, HttpMethod.Get, "/api/auth/status");
+        Assert.Equal(HttpStatusCode.OK, status);
+        var uptime = json.GetProperty("uptimeSeconds").GetInt64();
+        Assert.InRange(uptime, 0, (long)Stopwatch.GetElapsedTime(t0).TotalSeconds + 1); // the wire value truncates to whole seconds; +1 covers the boundary
     }
 
     // ---- enabled: the gate ----------------------------------------------------------------------
