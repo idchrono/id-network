@@ -4,8 +4,11 @@ title: Cryptography & handshake
 description: Primitives, the peer ↔ peer XK-like key exchange, the client ↔ server Noise IK session (Elligator2, session ciphers, rekey), transport frames, replay protection.
 tags: [crypto, handshake, security]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-25T23:40:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T08:32:24Z }
 sources:
+  - id: spec-430
+    resource: https://github.com/idchrono/id-network/issues/430
+    title: 'Docs: correct the CipherState Reset, transcript-binding and wire-uniformity claims that contradict the code'
   - id: spec-329
     resource: https://github.com/idchrono/id-network/issues/329
     title: "Whole-project review 2026-11-25: minor findings sweep"
@@ -111,7 +114,7 @@ One `CipherState` per direction. A frame is:
 - The AEAD nonce comes from the same counter; the 8-byte header is passed as **associated data**, so a frame cannot be reordered or replayed without breaking its tag.
 - A **sliding-window replay guard** (window = 64 frames) additionally rejects captured-but-valid-looking replays: it tracks the highest accepted counter plus a 64-bit bitmap of recent counters, tolerating UDP reordering up to 63 behind and dropping duplicates or too-old frames (`IsFresh`/`MarkAccepted`).
 - **Thread-safety (#329).** `Seal` is safe to call concurrently — it reserves its counter atomically — but `Open`'s check-and-mark is **not**: two concurrent opens can both pass `IsFresh` before either `MarkAccepted` lands and admit a replay. One instance carries one peer's receive direction, so the **caller** serializes access per peer — `MeshNode` does it with the `lock (peer)` around `OnData`; nothing inside `CipherState` makes sharing safe. Contrast `SessionCipher`, whose replay check-and-mark IS atomic ([Session layer](#session-layer-built-on-noise-ik)).
-- `Reset(newKey)` zeroes counters + keys for reuse after a re-handshake on the same connection.
+- No in-place reset: a re-handshake never reuses a `CipherState` — `MeshNode` installs new instances (fresh key, send counter 0, empty replay window) and drops the old ones; their key bytes are not zeroed (left to the GC).
 
 ## Noise IK (client ↔ server)
 

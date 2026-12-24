@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using IdNet.Core.Crypto;
+using IdNet.Core.Mesh;
 using IdNet.Core.Protocol;
 using IdNet.Core.Tun;
 using System.Net.Sockets;
@@ -334,5 +335,70 @@ public class MeshConnectivityTests
 
         var arrived = await receivedByB.Task.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
         Assert.Equal(largePayload, System.Text.Encoding.UTF8.GetString(arrived[20..]));
+    }
+
+    [Fact]
+    public async Task A_Yielding_Responder_Delivers_The_Packets_It_Queued()
+    {
+        // #431: simultaneous open — both peers start a handshake at the same moment. The tie-break in OnHandshakeInit
+        // makes the LOWER static key the responder: it yields its own initiator side, installs the responder keys and
+        // answers HsReply. N (a real MeshNode, lower key) has queued a packet for M when M's HsInit arrives — after
+        // the reply N must drain that queue, or the first packet of a flow (a TCP SYN, a DNS query) strands until
+        // some later handshake N initiates itself. M is a raw member the test drives: it answers N's relayed HsInit
+        // with its own HsInit, completes on the HsReply, and the queued packet must ride the next relayed Data frame.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await using var fx = MeshServerFixture.Create();
+
+        // The responder is the node with the LOWER static key: mint two records and hand the lower public key to the
+        // MeshNode, the higher one to the raw member.
+        var (cfg1, kp1) = fx.Mint("yielding-node");
+        var (cfg2, kp2) = fx.Mint("queued-peer");
+        var (cfgN, kpN, cfgM, kpM) = kp1.Public.AsSpan().SequenceCompareTo(kp2.Public) <= 0
+            ? (cfg1, kp1, cfg2, kp2)
+            : (cfg2, kp2, cfg1, kp1);
+
+        var (tunN, obsN) = LoopbackTun.CreatePair();
+        await using var n = new MeshNode(kpN, Convert.FromHexString(cfgN.ServerPubHex), tunN, new MeshNode.Options(
+            new IPEndPoint(IPAddress.Loopback, fx.Server.TcpPort), new IPEndPoint(IPAddress.Loopback, fx.Server.UdpPort),
+            NetworkId: cfgN.Network, Name: cfgN.Name));
+        await n.StartAsync(cts.Token);
+        await WaitUntilAsync(() => MeshServerFixture.RelayReady(fx.Server, n), 15_000);
+
+        var (conn, reg, _) = await ControlClient.RawRegisterAsync(fx.Server, kpM, Convert.FromHexString(cfgM.ServerPubHex), cfgM.Network, "queued-peer", cts.Token);
+        Assert.NotNull(reg);
+        var mHex = Identity.Display(kpM.Id);
+        await WaitUntilAsync(() => n.GetPeers().Any(p => p.NodeIdHex == mHex && p.OverlayIp is not null), 15_000);
+
+        // M's relay opens from its own socket: every frame the server relays to M lands here, sealed under M's session.
+        using var sock = new UdpClient(AddressFamily.InterNetwork);
+        sock.Client.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        var serverEp = new IPEndPoint(IPAddress.Loopback, fx.Server.UdpPort);
+        await sock.SendAsync(conn.SealDatagram(UdpType.WhoAmI, kpM.Id, [], []), serverEp, cts.Token);
+        _ = await sock.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5), cts.Token); // WhoAmIResp
+
+        // N queues the packet for M (no session yet) and relays its own HsInit — the raw member reads it and ignores it.
+        obsN.Write(FakeIpv4(IPAddress.Parse(reg.AssignedIp), "queued-packet", src: n.OverlayIp));
+        var first = await sock.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5), cts.Token);
+        Assert.True(conn.TryOpenDatagram(first.Buffer, out var envFirst));
+        Assert.Equal(UdpType.HsInit, envFirst.Type);
+
+        // M answers with its own HsInit — the simultaneous open. N (lower key) yields, installs the responder keys
+        // and replies HsReply.
+        var (pending, m1) = Handshake.Initiate(kpM.Private, kpN.Public);
+        await sock.SendAsync(conn.SealDatagram(UdpType.HsInit, kpM.Id, Identity.FromDisplay(n.NodeIdHex), m1), serverEp, cts.Token);
+
+        var reply = await sock.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5), cts.Token);
+        Assert.True(conn.TryOpenDatagram(reply.Buffer, out var envReply));
+        Assert.Equal(UdpType.HsReply, envReply.Type);
+        var done = pending.Complete(envReply.Body.ToArray()); // the responder keys are real on M's side
+
+        // #431: the yielding responder drains its queue — the queued packet rides a relayed Data frame to M within 5 s.
+        var data = await sock.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5), cts.Token);
+        Assert.True(conn.TryOpenDatagram(data.Buffer, out var envData));
+        Assert.Equal(UdpType.Data, envData.Type);
+        var ip = new CipherState(done.RecvKey!).Open(envData.Body.ToArray());
+        Assert.NotNull(ip);
+        Assert.Equal("queued-packet", System.Text.Encoding.UTF8.GetString(ip![20..]));
+        conn.Dispose();
     }
 }

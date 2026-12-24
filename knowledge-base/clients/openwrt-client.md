@@ -4,8 +4,11 @@ title: OpenWrt client (idnet-client-openwrt)
 description: 'The OpenWrt router client on the shared Client.Core: the router joins the mesh as an ordinary member and full-tunnels its home LAN (MASQUERADE to its own overlay IP + a FORWARD leak guard for IPv4 and IPv6), dnsmasq upstream → session resolver → WAN resolvers, procd/UCI service lifecycle, a hybrid LuCI app (native overview/service, SPA iframe deep pages) over a CORS origin allowlist, musl self-contained publish (aarch64-only since #387) and the openwrt-arm64 release-manifest key (#380).'
 tags: [client, openwrt, router, luci, procd, uci, musl, gateway, leak-guard, dns]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-23T18:28:38+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-12-24T04:10:00+05:00 }
 sources:
+  - id: spec-495
+    resource: https://github.com/idchrono/id-network/issues/495
+    title: 'OpenWrt: the DNS redirect proof probes `.invalid`, which dnsmasq answers locally under default `boguspriv` — probe the `.idnet` zone and retry across the dnsmasq restart'
   - id: spec-419
     resource: https://github.com/idchrono/id-network/issues/419
     title: 'OpenWrt: the LAN bypass knows only routing.json rows, so a non-default LAN subnet is cut off while connected — add the router''s LAN subnets'
@@ -219,7 +222,13 @@ LAN client → dnsmasq (:53) → session resolver (<loopback>#<port>) → idnet.
   exactly like `LinuxSystemDns` (loopback/any/IPv6 out), 5 s cache, never throws — every failure reads as the
   honest empty list.
 - **Proof through dnsmasq**: `DnsRedirectUsesSystemResolver = true` selects the macOS-style system-path probe —
-  a fresh name resolved through dnsmasq (the OS resolver) counted by the session resolver.
+  fresh `idnet-probe-<16 hex>.idnet` names resolved through dnsmasq (the OS resolver) and counted by the session
+  resolver. The probe lives inside the session resolver's own `.idnet` zone because every forwarding resolver must
+  forward it: stock OpenWrt dnsmasq (`option boguspriv '1'` + `/usr/share/dnsmasq/rfc6761.conf`) answers `.invalid`
+  locally without forwarding, so a `.invalid` probe never reached the session resolver (#495). Each fresh name gets a
+  250 ms attempt window and a new one is re-issued until the 2 s budget expires, so the dnsmasq restart window
+  (`/etc/init.d/dnsmasq restart` returns before dnsmasq listens) cannot fail the proof; a miss across the whole budget
+  is still one verdict and degrades to `system`.
 - **LAN queries are observed**: they flow through the session resolver, so DNS observation sees them and
   domain rows steer LAN traffic ([exit-node domain routing](../features/exit-routing/exit-node-domain-routing.md)).
 - **Network changes**: `WatchNetworkChanges` polls the `/tmp/resolv.conf.auto` fingerprint (15 s) and re-applies
@@ -366,7 +375,9 @@ state dir so a crashed run's changes are restorable; an absent snapshot means id
 - **No IPv6 tunneling** — the mesh stays IPv4-only; the guard blocks forwarded v6 to WAN while armed
   (link-local, multicast and configured v6 LAN prefixes pass; LAN-local v6 unaffected). The v6 half is skipped
   when ip6tables is absent.
-- **dnsmasq restarts briefly drop LAN DNS** (UCI changes, network-change re-apply) — the accepted residual risk.
+- **dnsmasq restarts briefly drop LAN DNS** (UCI changes, network-change re-apply) — the accepted residual risk; the
+  redirect proof re-issues fresh `.idnet` probes across its 2 s budget (#495), but a restart window longer than that
+  still misses the proof and degrades to `system` (reconnect to retry).
 - **No offload acceleration while the guard stands** — the kill-switch promise outranks throughput.
 - **~100 MB install + runtime RAM** — the declared hardware floor (≥256 MB RAM, flash/extroot); the installer
   refuses unsupported targets.

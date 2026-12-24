@@ -21,8 +21,9 @@ import type { ApiFn } from "../api";
 import type { ServerAddress } from "../types";
 import { useAdmin } from "../store";
 
-// Each section's mount-time GET; an error message parks in `reason` and renders as the section's dim line.
-function useSection<T>(load: (api: ApiFn) => Promise<T>): { data: T | null; reason: string | null; reload: () => void } {
+// Each section's mount-time GET; an error message parks in `reason` and renders as the section's dim line. `replace`
+// installs an answer the section already holds — a PUT that answers the GET body (#427) — without a re-GET.
+function useSection<T>(load: (api: ApiFn) => Promise<T>): { data: T | null; reason: string | null; reload: () => void; replace: (d: T) => void } {
     const { api } = useAdmin();
     const [data, setData] = useState<T | null>(null);
     const [reason, setReason] = useState<string | null>(null);
@@ -44,7 +45,7 @@ function useSection<T>(load: (api: ApiFn) => Promise<T>): { data: T | null; reas
             live = false;
         };
     }, [api, rev]);
-    return { data, reason, reload: () => setRev((r) => r + 1) };
+    return { data, reason, reload: () => setRev((r) => r + 1), replace: (d: T) => { setData(d); setReason(null); } };
 }
 
 const sectionLine = (reason: string | null) => <p className="dim">{reason ?? "…"}</p>;
@@ -123,7 +124,7 @@ function BindSection() {
 // without taking effect until the env is removed.
 function TrustProxySection() {
     const { api, toast } = useAdmin();
-    const { data, reason } = useSection(getTrustProxy);
+    const { data, reason, replace } = useSection(getTrustProxy);
     const [entries, setEntries] = useState<string[]>([]);
     const [draft, setDraft] = useState("");
     const [saving, setSaving] = useState(false);
@@ -149,6 +150,7 @@ function TrustProxySection() {
         setSaving(true);
         void putTrustProxy(api, entries)
             .then((d) => {
+                replace(d); // the PUT answers the GET body (#427): the answer IS the saved list, so the dirty check compares against what the server now trusts
                 setEntries(d.entries);
                 toast("trust list saved — in effect from the next request");
             })

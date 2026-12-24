@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Test for scripts/open-firewall.sh — the target-side default-deny firewall setup that
-# run on the server host: ssh root@host 'sudo sh -s' < scripts/open-firewall.sh
+# Test for scripts/open-firewall.sh — the target-side default-deny firewall setup, run on the
+# server host over ssh stdin: ssh root@host 'sh -s -- --tcp 7443 --udp 7443' < scripts/open-firewall.sh
 #
 #   bash scripts/tests/open-firewall.test.sh
 #
@@ -25,12 +25,12 @@ CASE_NO=0
 # ---- per-case knobs (reset by new_case) ------------------------------------------------
 CASE_TOOLS=""      # fake executables to put on PATH
 CASE_TUNS=""       # fake idnetE* interfaces under IDNET_SYSFS_NET
-CASE_SSHCONN=""    # SSH_CONNECTION value; empty = unset
+CASE_SSHCONN=""    # SSH_CONNECTION value (new_case defaults it to a port-22 session); empty = unset
 CASE_UID=0         # what the fake `id -u` prints
 CASE_FAIL=""       # a fake call ("ufw allow 22/tcp", ...) whose prefix makes the fake exit 1
 LOG="" OUT="" ERR="" RC=0
 
-new_case() { CASE_TOOLS="ufw id"; CASE_TUNS=""; CASE_SSHCONN=""; CASE_UID=0; CASE_FAIL=""; }
+new_case() { CASE_TOOLS="ufw id"; CASE_TUNS=""; CASE_SSHCONN="203.0.113.9 51000 198.51.100.7 22"; CASE_UID=0; CASE_FAIL=""; }
 
 # make_fake DIR NAME — a #!/bin/sh fake that logs "NAME argv..." to $FAKE_LOG (builtins only:
 # PATH holds nothing but the fakes). The fake `id` also prints $FAKE_UID.
@@ -102,24 +102,31 @@ check "a: SSH allow is the first ufw call"      test "$(ufw_calls | head -n1)" =
 check "a: --force enable is the last ufw call"  test "$(ufw_calls | tail -n1)" = "--force enable"
 check "a: routed policy left untouched"         test "$(count routed)" -eq 0
 
-# ---- (b) SSH port: from SSH_CONNECTION, fallback 22, --ssh-port overrides -------------
+# ---- (b) SSH port: from SSH_CONNECTION or --ssh-port; unknown -> refuse ------------------
 new_case; CASE_SSHCONN="1.2.3.4 5555 10.0.0.1 2222"
 run_sut "${std_args[@]}"
 check "b: SSH_CONNECTION server port -> allow 2222/tcp" test "$(ufw_calls | head -n1)" = "allow 2222/tcp"
 check "b: no allow 22/tcp when SSH_CONNECTION says 2222" test "$(count '^ufw allow 22/tcp$')" -eq 0
 
-new_case
+new_case; CASE_SSHCONN=""; CASE_TOOLS="ufw firewall-cmd sudo id"; CASE_UID=1000
 run_sut "${std_args[@]}"
-check "b: SSH_CONNECTION unset -> allow 22/tcp"  test "$(ufw_calls | head -n1)" = "allow 22/tcp"
+check "b: SSH_CONNECTION unset, no --ssh-port -> exit 2"      test "$RC" -eq 2
+check "b: refusal names --ssh-port and sudo"                  test "$(grep -c -- '--ssh-port' "$ERR")" -gt 0 -a "$(grep -c 'sudo' "$ERR")" -gt 0
+check "b: refusal logs no ufw/firewall-cmd/sudo call"         test -z "$(calls)"
+
+new_case; CASE_SSHCONN=""
+run_sut "${std_args[@]}" --dry-run
+check "b: dry-run with unknown SSH port -> exit 2"            test "$RC" -eq 2
+check "b: dry-run refusal prints no '+' command line"         test "$(grep -c '^+ ' "$OUT")" -eq 0
 
 new_case; CASE_SSHCONN="1.2.3.4 5555 10.0.0.1 2222"
 run_sut "${std_args[@]}" --ssh-port 2022
 check "b: --ssh-port overrides SSH_CONNECTION"   test "$(ufw_calls | head -n1)" = "allow 2022/tcp"
 check "b: no rate-limited ssh rule (deploys open many ssh sessions)" test "$(count '^ufw limit ')" -eq 0
 
-new_case
+new_case; CASE_SSHCONN=""
 run_sut "${std_args[@]}" --ssh-port 2022
-check "b: --ssh-port overrides the 22 fallback"  test "$(ufw_calls | head -n1)" = "allow 2022/tcp"
+check "b: --ssh-port with SSH_CONNECTION unset -> allow 2022/tcp" test "$(ufw_calls | head -n1)" = "allow 2022/tcp"
 
 # ---- (c) mesh TUN interfaces ----------------------------------------------------------
 new_case; CASE_TUNS="idnetE0 idnetE1"
@@ -256,6 +263,22 @@ check "k: default dry-run mentions no --tls"      test "$(grep -c -- '--tls' "$O
 new_case
 run_sut --help
 check "k: help lists no --tls"                    test "$(grep -c -- '--tls' "$OUT")" -eq 0
+
+# ---- (m) docs contract: every documented invocation is runnable ----------------------------
+# Every line that streams the script to a target — README.md and knowledge-base/guides/*.md — must
+# carry the required --tcp/--udp and must not wrap it in sudo: sudo drops $SSH_CONNECTION, and the
+# script refuses without --ssh-port (#424).
+docs_streamed() { grep -hF '< scripts/open-firewall.sh' "$REPO_ROOT/README.md" "$REPO_ROOT"/knowledge-base/guides/*.md || true; }
+docs_contract_ok() {
+  local bad
+  bad="$(docs_streamed | awk '!/--tcp/ || !/--udp/ || /sudo sh -s/')"
+  [ -z "$bad" ] && return 0
+  echo "      doc lines that stream open-firewall.sh without --tcp/--udp, or with sudo sh -s:"
+  printf '%s\n' "$bad" | sed 's/^/      | /'
+  return 1
+}
+check "docs: the script is documented with an invocation"     test -n "$(docs_streamed)"
+check "docs: every invocation has --tcp/--udp, no sudo sh -s" docs_contract_ok
 
 # ---- extra: sudo prefix + fail-fast ---------------------------------------------------
 new_case; CASE_TOOLS="ufw id sudo"; CASE_UID=1000

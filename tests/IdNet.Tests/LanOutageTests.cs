@@ -415,4 +415,72 @@ public class LanOutageTests
             Directory.Delete(dir, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task An_Outage_Responder_That_Yields_Delivers_Its_Queued_Packets()
+    {
+        // #431 (outage path): the same simultaneous open with the control link down. N (lower static key, Direct)
+        // queues a packet and bare-sends its HsInit to the peer's recorded LAN candidate; M (higher key, driven by
+        // the test from its own socket) answers with its own bare HsInit — N yields, replies HsReply on the LAN,
+        // and the queued packet must ride a bare Data frame back to M's candidate endpoint (the relay copy went to
+        // the dead server, so only the LAN line can deliver it).
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await using var fx = MeshServerFixture.Create();
+
+        // The outage responder's tie-break makes the LOWER static key the responder: N must hold it.
+        var (cfg1, kp1) = fx.Mint("outage-yielding");
+        var (cfg2, kp2) = fx.Mint("outage-peer");
+        var (cfgN, kpN, cfgM, kpM) = kp1.Public.AsSpan().SequenceCompareTo(kp2.Public) <= 0
+            ? (cfg1, kp1, cfg2, kp2)
+            : (cfg2, kp2, cfg1, kp1);
+
+        var (tunN, obsN) = LoopbackTun.CreatePair();
+        await using var n = new MeshNode(kpN, Convert.FromHexString(cfgN.ServerPubHex), tunN, new MeshNode.Options(
+            new IPEndPoint(IPAddress.Loopback, fx.Server.TcpPort), new IPEndPoint(IPAddress.Loopback, fx.Server.UdpPort),
+            NetworkId: cfgN.Network, Name: cfgN.Name, Direct: true, LocalSubnetsProvider: LoopbackOnLink));
+        await n.StartAsync(cts.Token);
+
+        var (conn, reg, _) = await ControlClient.RawRegisterAsync(fx.Server, kpM, Convert.FromHexString(cfgM.ServerPubHex), cfgM.Network, "outage-peer", cts.Token);
+        Assert.NotNull(reg);
+        var mHex = Identity.Display(kpM.Id);
+        await WaitUntilAsync(() => n.GetPeers().Any(p => p.NodeIdHex == mHex));
+
+        // M's candidate endpoint is its own socket: the outage responder's bare frames land here.
+        using var sink = new UdpClient(AddressFamily.InterNetwork);
+        sink.Client.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        var sinkPort = ((IPEndPoint)sink.Client.LocalEndPoint!).Port;
+        n.TestInjectLanCandidates(mHex, [$"127.0.0.1:{sinkPort}"]);
+
+        await fx.Server.DisposeAsync(); // the outage begins
+        await WaitForOutageAsync(n);
+
+        // The packet is written AFTER the outage begins: N queues it, and its bare HsInit goes to M's candidate.
+        obsN.Write(FakeIpv4(IPAddress.Parse(reg.AssignedIp), "queued-outage", src: n.OverlayIp));
+
+        var gotInit = await sink.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5), cts.Token);
+        Assert.True(Wire.TryParse(gotInit.Buffer, out var envInit));
+        Assert.Equal(UdpType.HsInit, envInit.Type); // N's bare outage handshake reached M's candidate
+        Assert.True(envInit.SrcId.AsSpan().SequenceEqual(Identity.FromDisplay(n.NodeIdHex)));
+
+        // M answers with its own bare HsInit — the simultaneous open on the LAN line.
+        var (pending, m1) = Handshake.Initiate(kpM.Private, kpN.Public);
+        var mFrame = Wire.Encode(UdpType.HsInit, kpM.Id, Identity.FromDisplay(n.NodeIdHex), m1);
+        sink.Send(mFrame, mFrame.Length, new IPEndPoint(IPAddress.Loopback, n.TestUdpPort));
+
+        var gotReply = await sink.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5), cts.Token);
+        Assert.True(Wire.TryParse(gotReply.Buffer, out var envReply));
+        Assert.Equal(UdpType.HsReply, envReply.Type);
+        var done = pending.Complete(envReply.Body.ToArray()); // the responder keys are real on M's side
+
+        // #431: the yielding outage responder drains its queue — the queued packet rides a bare Data frame to the
+        // candidate endpoint within 5 s.
+        var gotData = await sink.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5), cts.Token);
+        Assert.True(Wire.TryParse(gotData.Buffer, out var envData));
+        Assert.Equal(UdpType.Data, envData.Type);
+        var ip = new CipherState(done.RecvKey!).Open(envData.Body.ToArray());
+        Assert.NotNull(ip);
+        Assert.Equal("queued-outage", System.Text.Encoding.UTF8.GetString(ip![20..]));
+        Assert.True(n.DirectFramesReceived >= 1); // the exchange happened on the LAN line, the server gone
+        conn.Dispose();
+    }
 }

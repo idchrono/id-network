@@ -4,8 +4,11 @@ title: Exposing the web admin publicly (Nginx Proxy Manager)
 description: The supported public-HTTPS path — Nginx Proxy Manager in front of the loopback admin (host-network or Docker bridge + hostloop DNAT), SSE settings, trusted-proxy headers, NPM hardening and a go-live checklist — plus the upgrade note for the removed built-in TLS (#233).
 tags: [deployment, security, reverse-proxy, nginx, docker, firewall, guide]
 status: stable
-generated: { by: agent/deepseek-v4.1-flash-free, at: 2026-12-22T16:31:41+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T07:15:38+05:00 }
 sources:
+  - id: spec-424
+    resource: https://github.com/idchrono/id-network/issues/424
+    title: 'Scripts: documented open-firewall.sh commands omit --tcp/--udp and sudo drops $SSH_CONNECTION — fix them, refuse an unknown SSH port'
   - id: spec-409
     resource: https://github.com/idchrono/id-network/issues/409
     title: 'A saved bind address the host cannot bind crash-looped the whole server — the bind card refuses an address this host does not carry (and the node''s own overlay IP, and :: without IPv6) on save, and a boot that cannot bind the saved address falls back to loopback with one Error line and a `bind failed` notice instead of exiting'
@@ -53,7 +56,7 @@ sources:
     title: "Server web UI: Download button for published artifacts in the Downloads tab"
   - id: open-firewall-script
     resource: scripts/open-firewall.sh
-    title: --firewall default-deny; per --trust-proxy value `ufw allow proto tcp from <cidr> to any port <web-port>` / firewalld rich rule (plan vps-external-security-hardening); the 80/443 pair left with the removed built-in TLS host (#252)
+    title: scripts/open-firewall.sh default-deny; per --trust-proxy value `ufw allow proto tcp from <cidr> to any port <web-port>` / firewalld rich rule (plan vps-external-security-hardening); the 80/443 pair left with the removed built-in TLS host (#252)
   - id: server-install
     resource: src/IdNet.Server/Install/ServerInstallService.cs
     title: idnet-server install-service — repeatable --trust-proxy → one Environment=IDNET_WEB_TRUST_PROXY=… line in the server unit (since #236, no per-entry ExecStart flags); --web-token-stdin/--web-token-file written atomically to /etc/idnet/web.env (0600 root:root); re-runs keep the stored token (spec #215); a rewritten unit grants CAP_NET_ADMIN only (the bind-capability grant left with the removed built-in TLS, #252)
@@ -209,7 +212,7 @@ NPM is now the only supported public-HTTPS path — continue below.
    Scripted at deploy: run `sudo ./idnet-server install-service --trust-proxy <IP|CIDR>` on the host (repeatable; non-secret,
    safe in argv) — the entries land in one `Environment=IDNET_WEB_TRUST_PROXY=` line in the unit (the env hard-overrides the
    persisted list while set). `--web-allow` belongs
-   to the firewall script instead (`ssh root@<host> 'sudo sh -s -- --web-allow <cidr>' < scripts/open-firewall.sh`).
+   to the firewall script instead (`ssh root@<host> 'sh -s -- --tcp 7443 --udp 7443 --web-allow <cidr>' < scripts/open-firewall.sh`).
 5. **Harden the proxy host** — the Advanced-tab snippet in [NPM hardening](#npm-hardening-advanced-tab) (no access
    log, security headers). Client updates need nothing from the proxy: since #461 clients fetch them from GitHub
    Releases, and the server serves no `/downloads/` any more.
@@ -316,7 +319,7 @@ browser ──443──▶ NPM container 172.31.99.x ──▶ 172.31.99.1:8787 
 
    ```bash
    ssh root@<host> 'sudo /usr/local/bin/idnet-server install-service --trust-proxy 172.31.99.0/24'   # forwarded headers + unit
-   ssh root@<host> 'sudo sh -s -- --trust-proxy 172.31.99.0/24' < scripts/open-firewall.sh
+   ssh root@<host> 'sh -s -- --tcp 7443 --udp 7443 --trust-proxy 172.31.99.0/24' < scripts/open-firewall.sh
    # the firewall step adds: ufw allow proto tcp from 172.31.99.0/24 to any port 8787
    ```
 
@@ -418,10 +421,10 @@ stale block**: it proxies to a port nothing listens on any more.
    create/download round-trip.
 6. **Know the restore semantics**: archives no longer carry `security.json`, so a restored server answers
    with 2FA off until you re-enroll (or run once with `--web-totp-reset`).
-7. **Harden the host first**: patching, key-only SSH + fail2ban and the default-deny `--firewall` from
+7. **Harden the host first**: patching, key-only SSH + fail2ban and the default-deny `scripts/open-firewall.sh` from
    [Host hardening](deploy-run.md#host-hardening-server-vps).
 8. **Dockerized NPM reaches the admin**: compose subnet + `host.docker.internal` pinned, `npm-hostloop.service`
-   enabled (DNAT + `route_localnet` on the bridge only), deployed with `--firewall --trust-proxy <npm subnet>`
+   enabled (DNAT + `route_localnet` on the bridge only), deployed with `scripts/open-firewall.sh --trust-proxy <npm subnet>`
    ([Nginx Proxy Manager in Docker](#nginx-proxy-manager-in-docker-bridge-network)) — and it all survives a reboot.
 9. **Advanced-tab hardening in place**: `access_log off;`, the four `more_set_headers` headers verified with
    `curl -sI`, old access logs with `session=`/`token=` deleted, NPM image tag pinned, no custom
