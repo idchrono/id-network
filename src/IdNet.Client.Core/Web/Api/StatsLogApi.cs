@@ -520,6 +520,11 @@ internal static class StatsLogApi
                 f = null!;
                 return ("bad 'q' — invalid regular expression", ApiStatus.BadRequest);
             }
+            catch (NotSupportedException) // #436: a valid .NET pattern the linear-time engine refuses (backreferences, lookarounds, atomic groups, conditionals, oversized automata) — same text as the server so both hosts answer identically.
+            {
+                f = null!;
+                return ("bad 'q' — unsupported regular expression (log search runs a linear-time engine: no backreferences, lookarounds, atomic groups or conditionals, and no very large repetitions)", ApiStatus.BadRequest);
+            }
         }
 
         bool anyFilter = req.QueryValue("from") is not null || req.QueryValue("to") is not null || req.QueryValue("level") is not null || req.QueryValue("q") is not null ||

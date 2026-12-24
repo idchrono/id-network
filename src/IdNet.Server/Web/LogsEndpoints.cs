@@ -556,6 +556,11 @@ internal static class LogsEndpoints
                 f = null!;
                 return ("bad 'q' — invalid regular expression", StatusCodes.Status400BadRequest);
             }
+            catch (NotSupportedException) // #436: a valid .NET pattern the linear-time engine refuses (backreferences, lookarounds, atomic groups, conditionals, oversized automata) — a distinct 400 so a typo reads differently from an unsupported feature.
+            {
+                f = null!;
+                return ("bad 'q' — unsupported regular expression (log search runs a linear-time engine: no backreferences, lookarounds, atomic groups or conditionals, and no very large repetitions)", StatusCodes.Status400BadRequest);
+            }
         }
 
         bool anyFilter = HasValue(query["from"]) || HasValue(query["to"]) || HasValue(query["level"]) || HasValue(query["q"]) ||

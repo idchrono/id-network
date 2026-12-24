@@ -4,8 +4,11 @@ title: Log storage + incident analysis (client & server)
 description: Leveled logging on a Serilog engine persisted into SQLite (<data|config>/idnet.db, 7-day retention) on the server and desktop clients, live level control, the /api/logs query/download/clean/archive routes and the shared LogConsole.
 tags: [logging, observability, web-ui, diagnostics]
 status: stable
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-22T17:01:18Z }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-24T15:05:38Z }
 sources:
+  - id: spec-436
+    resource: https://github.com/idchrono/id-network/issues/436
+    title: 'Server: log search with a backreference or lookaround answers 500, not the documented 400 — also catch NotSupportedException'
   - id: spec-411
     resource: https://github.com/idchrono/id-network/issues/411
     title: 'Server: an unopenable idnet.db crash-loops the server in ServerLog.Initialize — degrade to ring-only logging with one Warn'
@@ -137,7 +140,7 @@ sources:
     title: Shared console modules, part of @idnet/ui since plan #66 P6 (re-exported from its barrel; the old alias and its wiring test are deleted) — types.ts wire shapes, queryState.ts control state + hash round-trip + preset windows (constant sort=newest), highlight.ts match ranges, LogConsole.tsx virtualized viewer (facets / paging / follow toggle — display-only rows), LogManagement.tsx management strip (level bar, .log/.gz downloads — the fetched blob through an optional saveBlob host hook since #99, clean >7 days behind a kit ConfirmProvider dialog); LogConsole.css is component-local (imported by the components, never through index.ts) and carries only the console's own compact facet looks — chips, dialog, buttons, badges and select are the kit primitives
   - id: paging-tests
     resource: tests/IdNet.Tests/SqliteLogStorePagingTests.cs
-    title: QueryBackward contract tests against the store — day-crossing cursors, work-cap resume at row boundaries, filter parity with forward Query
+    title: QueryBackward contract tests against the store — day-crossing cursors, work-cap resume at row boundaries, filter parity with forward Query, unsupported-regex constructs page empty instead of throwing (#436)
   - id: plan-74-dedupe-hints
     resource: https://github.com/idchrono/id-network/issues/74
     title: 'LogConsole: exclude + ci/re behind a collapsed "advanced" details (purely visual; kit LogConsole.css rule) and kit tab-bar horizontal scroll at 600–820px'
@@ -282,7 +285,9 @@ connection checkout, creates schema idempotently, and coexists safely with the o
   keyset `(day, id)` while keeping the frozen wire cursor token base64 `<yyyyMMdd>:<offset>` — inside the named day the
   offset reads as an exclusive write-order **row-id cutoff**, so paging stays resumable and opaque on the wire. A page
   stops at `Limit` matches or after **500 000 rows scanned / ~1000 ms** (`WorkCapped = true`, resumable cursor at the
-  reached boundary); garbage cursors / IO trouble answer empty pages, never throw.
+  reached boundary); garbage cursors, IO trouble and an invalid or engine-unsupported regex pattern (the linear-time
+  engine refuses backreferences, lookarounds, atomic groups, conditionals and oversized automata) answer empty pages,
+  never throw.
 * **`MetricsStore`** — `traffic_monthly(node_id TEXT, month TEXT, tx, rx, exit_tx, exit_rx INTEGER DEFAULT 0,
   PRIMARY KEY(node_id, month))`; UPSERT-accumulated monthly byte rollups fed by the server's relay tap (see
   [server](../../server/server.md)). Month keys are `"yyyy-MM"` in **server local time**; raw bookkeeping elsewhere
@@ -384,7 +389,7 @@ its internal meaning changed from byte-offset to per-day row-id cutoff without a
 | `from`, `to` | **inclusive** UTC ISO timestamps; any ISO-8601 instant parses, naive values read as UTC | `400 bad 'from'/'to' — expected a UTC ISO timestamp …` |
 | `level` | **floor**: `warn` matches warn AND error, `info` excludes debug, `debug` returns everything; tokens case-insensitive | `400 bad 'level' — expected debug\|info\|warn\|error` |
 | `levels` | explicit comma set (`debug,info,warn,error` or any subset, e.g. `levels=debug` for diagnostics only), each token trimmed + lowercased; takes precedence over the floor when both present (the floor must still parse); empty segments are invalid | `400 bad 'levels' — expected comma-separated debug\|info\|warn\|error` |
-| `q` | ordinal **case-sensitive substring** by default; with `re=1` a .NET regex (`Compiled \| NonBacktracking`) matched against the MESSAGE only (never the timestamp/level prefix) | `400 bad 'q' — invalid regular expression` (regex mode only) |
+| `q` | ordinal **case-sensitive substring** by default; with `re=1` a .NET regex (`Compiled \| NonBacktracking` — a linear-time engine) matched against the MESSAGE only (never the timestamp/level prefix) | regex mode only, two 400s (#436): `400 bad 'q' — invalid regular expression` when the pattern does not parse; `400 bad 'q' — unsupported regular expression (log search runs a linear-time engine: no backreferences, lookarounds, atomic groups or conditionals, and no very large repetitions)` when it parses but the engine refuses it (backreferences, lookarounds, atomic groups, conditionals, automata beyond the engine's node limit) — identical on both hosts |
 | `qnot` | exclusion: rows whose message contains it never appear. Always a substring compare under ci — even in regex mode, and never highlighted | — |
 | `ci`, `re` | flag params: presence means on (`ci=1`), an explicit `0` keeps them off so copied URLs stay valid | — |
 | `sort` | `newest` \| `oldest`; default `oldest` — every pre-existing response stays byte-identical | `400 bad 'sort' — expected newest\|oldest` |
