@@ -22,7 +22,16 @@ internal interface ILinuxRoutingOps
     void CleanupRouting();
 
     // ---- app mode (app groups routing at least one app, plan traffic-rules-app-groups), on top of either base ----
-    void SetupAppMode(string iface, IPAddress overlayIp);
+
+    /// <summary>Is ip6tables usable on this host — the leak guard's own #245-bounded probe pair
+    /// (<see cref="LeakGuard.Ip6TablesAvailable"/>). Read once per app session (#451): false skips app mode's IPv6
+    /// half whole (the <see cref="NetConfig.AppV6Chain"/> setup and the watcher's <c>ip6tables-restore</c>), the
+    /// posture the guard itself takes on such a host.</summary>
+    bool Ip6TablesAvailable();
+
+    /// <summary><paramref name="ipv6"/> carries the session's one <see cref="Ip6TablesAvailable"/> answer into the
+    /// setup commands (#451).</summary>
+    void SetupAppMode(string iface, IPAddress overlayIp, bool ipv6);
     void TeardownAppMode();
 
     /// <summary>The app rule at <see cref="Rt.PrioAppTunnel"/> plus the LAN bypass rules at <see cref="Rt.PrioLanBypass"/> (the LOCAL
@@ -52,7 +61,8 @@ internal sealed class NetConfigRoutingOps : ILinuxRoutingOps
     public void AddTunnelRoute(IPAddress ip) => NetConfig.AddTunnelRoute(ip);
     public void CleanupRouting() => NetConfig.CleanupRouting();
 
-    public void SetupAppMode(string iface, IPAddress overlayIp) => NetConfig.SetupAppMode(iface, overlayIp);
+    public bool Ip6TablesAvailable() => LeakGuard.Ip6TablesAvailable();
+    public void SetupAppMode(string iface, IPAddress overlayIp, bool ipv6) => NetConfig.SetupAppMode(iface, overlayIp, ipv6);
     public void TeardownAppMode() => NetConfig.TeardownAppMode();
 
     public void InstallAppTunnelDefault(IReadOnlyList<string>? localSubnets)
