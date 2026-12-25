@@ -2,7 +2,6 @@
 'require view';
 'require rpc';
 'require ui';
-'require dom';
 'require poll';
 
 // Native LuCI overview (spec #380, Approach §5): live state from the client's /api/state and
@@ -59,18 +58,30 @@ return view.extend({
 			return E('tr', {}, [ E('td', { 'width': '30%' }, r[0]), E('td', {}, String(r[1])) ]);
 		}));
 
-		var self = this;
+		// Live refresh (spec #464): re-read /api/state and rewrite the five value cells in place — never a
+		// re-render, so the page keeps its DOM and the poll registered below stays the only one. Connect and
+		// Disconnect call this right after their request, so the table reads the new state as soon as the
+		// button re-enables (/api/connect answers before the session is up: usually 'connecting').
+		function refresh() {
+			return apiFetch(data.base, data.token, '/api/state').then(function(res) {
+				s = res.json || {};
+				var cells = table.querySelectorAll('td');
+				var vals = [s.state || 'idle', s.profile || '—', s.overlayIp || '—', gatewayLabel(s), s.leakGuard ? _('active') : _('off')];
+				for (var i = 0; i < vals.length; i++) { cells[i * 2 + 1].textContent = String(vals[i]); }
+			});
+		}
+
 		var connectBtn = E('button', { 'class': 'btn cbi-button-positive', 'click': ui.createHandlerFn(this, function() {
 			return apiFetch(data.base, data.token, '/api/connect', 'POST', {}).then(function(res) {
 				ui.addNotification(null, E('p', res.json && res.json.error ? res.json.error : _('Connect requested')));
-				return self.load().then(function(d) { dom.content(self.render(d)); });
+				return refresh();
 			});
 		}) }, _('Connect'));
 
 		var disconnectBtn = E('button', { 'class': 'btn cbi-button-negative', 'click': ui.createHandlerFn(this, function() {
 			return apiFetch(data.base, data.token, '/api/disconnect', 'POST').then(function() {
 				ui.addNotification(null, E('p', _('Disconnect requested')));
-				return self.load().then(function(d) { dom.content(self.render(d)); });
+				return refresh();
 			});
 		}) }, _('Disconnect'));
 
@@ -80,15 +91,9 @@ return view.extend({
 			E('div', { 'class': 'cbi-page-actions' }, [ connectBtn, ' ', disconnectBtn ])
 		]);
 
-		// Live refresh: re-read /api/state every few seconds (the SPA uses SSE; a poll is enough for the native page).
-		poll.add(function() {
-			return apiFetch(data.base, data.token, '/api/state').then(function(res) {
-				s = res.json || {};
-				var cells = table.querySelectorAll('td');
-				var vals = [s.state || 'idle', s.profile || '—', s.overlayIp || '—', gatewayLabel(s), s.leakGuard ? _('active') : _('off')];
-				for (var i = 0; i < vals.length; i++) { cells[i * 2 + 1].textContent = String(vals[i]); }
-			});
-		}, 5);
+		// The poll is registered once per page load (render() runs once): the SPA uses SSE, a 5 s poll is
+		// enough for the native page, and it is the same refresh() the two buttons call.
+		poll.add(refresh, 5);
 
 		return node;
 	},
