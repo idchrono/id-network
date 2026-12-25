@@ -38,6 +38,8 @@ Rules for an agent doing UI work:
 
 All project documentation lives in **`knowledge-base/`** — one file per concept, grouped by purpose into `core/`, `server/`, `clients/`, `features/<feature>/`, `guides/`; `README.md`, `index.md` and `log.md` at the root. Never create `knowledge/`, `docs/` or any parallel tree, and don't invent new top-level groups without updating the `knowledge-base` skill. Plans that reference docs point at `knowledge-base/<group>/<concept>.md`.
 
+`knowledge-base/log.md` carries `merge=union` in `.gitattributes`, so concurrent branches that add entries under the same day heading merge locally with both entries kept — never resolve a `knowledge-base/log.md` conflict by hand. GitHub's server-side merge ignores `.gitattributes` merge drivers, so when a PR shows `CONFLICTING` after `develop` moved, run `git merge origin/develop` locally (it resolves cleanly), push the branch, and wait for `verify`.
+
 # Work tracking
 
 Features, tasks and bugs are GitHub issues in **`idchrono/id-network`** (private), tracked on the board [Project #1 `id-network`](https://github.com/users/idchrono/projects/1) (user-owned, `owner_type: user`, `project_number: 1`). There is no `plans/` directory — never create one.
