@@ -209,7 +209,7 @@ export type Action =
   // auth / shell
   | { type: "set-token"; token: string }
   | { type: "auth-ok" }
-  | { type: "auth-fail"; message: string } // enter() failed: token forgotten, gate shows the reason
+  | { type: "auth-fail"; message: string } // enter() failed: gate shows the reason, the in-memory token is dropped — the STORED copy survives unless the host answered 401 (issue #455: App.tsx forgets it there)
   | { type: "gate"; message: string } // 401 mid-session: back to the gate, token kept (exactly vanilla's showGate("token rejected …"))
   | { type: "logout" }
   | { type: "clear-gate-error" }

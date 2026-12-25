@@ -7,7 +7,7 @@
 // frame or a log line re-renders only the components that render it, not the whole shell. The open tab is mirrored into
 // location.hash ("#/routing"), so a reload, a re-entry after a 401 and Back/Forward all keep or switch the tab.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createApi } from "./api";
+import { createApi, TOKEN_REJECTED, TokenRejectedError } from "./api";
 import { ClientContext, useClient, type ClientCtx } from "./client";
 import ConnectionPage from "./pages/ConnectionPage";
 import RoutingPage from "./pages/RoutingPage";
@@ -202,6 +202,23 @@ export default function App() {
 
   // ---- token gate flow (app.js's enter/logout) --------------------------------------------------
 
+  // Issue #455: the retry ladder for a sign-in failure that is NOT a 401. A restarting or unreachable host keeps the stored
+  // token, and the same attempt runs again on the live stream's own doubling steps (1 s → 30 s); a gate submit, logout or
+  // unmount cancels the pending timer AND bumps the generation — an attempt already in flight when that happens sees its
+  // generation is stale, so both of its handlers stay silent: its failure schedules no zombie retry with the superseded
+  // token, and its success writes no token (review F5).
+  // A landed session (or a dead token) resets the ladder.
+  const bootRetry = useRef<{ timer: ReturnType<typeof setTimeout> | null; waitMs: number; gen: number }>({ timer: null, waitMs: SSE_RETRY_MIN_MS, gen: 0 });
+
+  const cancelBootRetry = useCallback(() => {
+    const r = bootRetry.current;
+    r.gen++; // any attempt in flight is now stale — its catch sees the bump and does nothing (#455)
+    if (r.timer !== null) {
+      clearTimeout(r.timer);
+      r.timer = null;
+    }
+  }, []);
+
   // Pull everything a signed-in session needs. Shared by enter() (desktop, after the token check) and the native
   // shell's auto-pass at mount — there is no token round-trip on Android, only this data load.
   const bootstrapSession = useCallback(async () => {
@@ -217,37 +234,62 @@ export default function App() {
   }, [api, d, refreshProfiles, refreshRoutingSettings]);
 
   // The candidate token signs the session's requests at once, but reaches localStorage only once the host accepted it (spec
-  // #321 item 20): a mistyped token or a stale ?token= link must not overwrite the token stored by an earlier sign-in. A
-  // failure forgets the stored token only when it IS the candidate — the stored-token boot path that just failed.
+  // #321 item 20): a mistyped token or a stale ?token= link must not overwrite the token stored by an earlier sign-in.
+  // Issue #455 splits the failure: a 401 (TokenRejectedError) forgets the stored copy only when it IS the candidate — the
+  // stored-token boot path that just failed — and leaves the new token to the user; any other failure (a restarting host's
+  // 5xx, a dropped request) is not about the token at all — the stored copy stays, the gate says it is retrying, and the
+  // same attempt runs again on the doubling ladder until the host answers.
   const enter = useCallback(
     async (token: string) => {
+      const gen = bootRetry.current.gen; // the generation this attempt belongs to — a cancel mid-flight makes the attempt stale
       tokenRef.current = token;
       d({ type: "set-token", token });
       history.replaceState(null, "", location.pathname + location.hash); // the ?token= query param is single-use — don't leave it in the URL bar (the #/tab stays)
       try {
         await bootstrapSession();
+        if (gen !== bootRetry.current.gen) return; // superseded mid-flight by a gate submit, logout or unmount — a stale attempt changes nothing: no token write, no ladder reset, exactly like its failure path (#455)
         localStorage.setItem(TOKEN_KEY, token);
+        bootRetry.current.waitMs = SSE_RETRY_MIN_MS; // a session that landed restarts the ladder
       } catch (e) {
-        if (localStorage.getItem(TOKEN_KEY) === token) localStorage.removeItem(TOKEN_KEY);
+        if (gen !== bootRetry.current.gen) return; // superseded mid-flight by a gate submit, logout or unmount — a stale attempt changes nothing: no retry, no gate line, no token touch (#455)
+        if (e instanceof TokenRejectedError) {
+          if (localStorage.getItem(TOKEN_KEY) === token) localStorage.removeItem(TOKEN_KEY);
+          tokenRef.current = null;
+          bootRetry.current.waitMs = SSE_RETRY_MIN_MS; // a dead token starts no ladder — the next sign-in begins at the first step
+          d({ type: "auth-fail", message: TOKEN_REJECTED });
+          return;
+        }
         tokenRef.current = null;
-        d({ type: "auth-fail", message: (e as Error)?.message || "cannot reach the client" });
+        const r = bootRetry.current;
+        if (r.timer === null) {
+          const wait = r.waitMs;
+          r.waitMs = Math.min(wait * 2, SSE_RETRY_MAX_MS);
+          r.timer = setTimeout(() => {
+            r.timer = null;
+            void enter(token);
+          }, wait);
+        }
+        const reason = (e as Error)?.message;
+        d({ type: "auth-fail", message: reason ? `cannot reach the client — retrying (${reason})` : "cannot reach the client — retrying" });
       }
     },
     [bootstrapSession, d],
   );
 
   const logout = useCallback(() => {
+    cancelBootRetry(); // a retry waiting on the old token must not outlive the logout (#455)
     localStorage.removeItem(TOKEN_KEY);
     tokenRef.current = null;
     d({ type: "logout" }); // SSE + polls die in their effect cleanups
-  }, [d]);
+  }, [cancelBootRetry, d]);
 
   const onGateSubmit = useCallback(
     (token: string) => {
+      cancelBootRetry(); // a fresh submit supersedes any pending retry — only the submitted token is tried (#455)
       d({ type: "clear-gate-error" });
       void enter(token);
     },
-    [d, enter],
+    [cancelBootRetry, d, enter],
   );
 
   // A token from the ?token= param or localStorage signs in on load, like app.js's last two lines. In native mode there
@@ -256,6 +298,7 @@ export default function App() {
   useEffect(() => {
     if (isNativeMode()) void bootstrapSession().catch((e) => d({ type: "auth-fail", message: (e as Error)?.message || "cannot reach the client" }));
     else if (tokenRef.current) void enter(tokenRef.current);
+    return cancelBootRetry; // an unmount with a retry pending drops it (#455) — the ladder belongs to this shell only
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

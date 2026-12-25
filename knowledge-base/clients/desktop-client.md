@@ -4,8 +4,11 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: ONE profile per device (#351 — import-only, a re-import replaces it), embedded React web UI, service mode, full-tunnel connections over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T05:18:24Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T13:27:42Z }
 sources:
+  - id: spec-455
+    resource: https://github.com/idchrono/id-network/issues/455
+    title: 'Client SPA sign-in: a failed sign-in on load forgets the stored token even when the host is only unreachable — forget it on 401 (TokenRejectedError) only; any other failure keeps it, says the gate is retrying and retries on the 1 s → 30 s ladder; demo switch IDNET_UI_DEMO_BOOT=unavailable'
   - id: spec-447
     resource: https://github.com/idchrono/id-network/issues/447
     title: 'Client: one-shot CLI commands always call 127.0.0.1 — follow the web UI''s bind address from the token file and add --web-host'
@@ -670,10 +673,18 @@ Canonical UI wordings (plan #74 glossary sweep, pinned by `__tests__/glossary-sw
 visible word), the table’s add buttons say **"+ app row"** / **"+ domain row"** / **"+ ip row"** (never "+ pattern"), the app picker’s own title stays **"+ add app**", and the token gate's submit reads
 **"Sign in"** (the gate authenticates, it connects nothing — the kit `TokenGate`, so in both SPAs).
 A refused token reads **"token rejected — enter a valid token"** on the gate (`api.ts` `TOKEN_REJECTED`; a 401 throws that
-wording, never the raw `"unauthorized"`), and a candidate token — typed, or from a `?token=` link — reaches
+wording as `TokenRejectedError`, never the raw `"unauthorized"`), and a candidate token — typed, or from a `?token=` link — reaches
 `localStorage` (`idnet.client.token`) only once the host accepted it: a mistyped token or a stale link never overwrites
-the token an earlier sign-in stored, and a failure forgets the stored token only when it is the candidate itself (the
-stored-token boot path) — spec [#321](https://github.com/idchrono/id-network/issues/321) item 20.
+the token an earlier sign-in stored — spec [#321](https://github.com/idchrono/id-network/issues/321) item 20. The stored
+token is forgotten **only on a 401** (issue [#455](https://github.com/idchrono/id-network/issues/455)): `enter` splits
+its catch on `TokenRejectedError` — the rejection forgets the stored copy only when it IS the candidate (the stored-token
+boot path that just failed) and leaves a rejected new candidate to the user, while any other failure (a restarting host's
+5xx, a dropped request) is not about the token at all — the stored copy stays, the gate reads
+**"cannot reach the client — retrying (<reason>)"** (the host's failure text as the reason) and the same attempt runs
+again on the live stream's own backoff ladder (1 s, doubled per failure, capped at 30 s — `SSE_RETRY_MIN_MS` /
+`SSE_RETRY_MAX_MS`; the live-stream recovery paragraph below documents the same steps). A session that
+landed resets the ladder and a rejection starts none — the next sign-in begins at the first step — and a gate submit,
+logout or unmount cancels the pending retry.
 **Live-stream recovery** (spec #321 item 16, the server SPA's approach): `GET /api/events` rides the browser's own
 `EventSource` reconnect, but a non-200 answer (a proxy 502 during a restart) makes the browser give up — `readyState`
 `CLOSED`, no native retry. The shell then waits one backoff step (1 s, doubled per failure, capped at 30 s), probes the
@@ -990,6 +1001,7 @@ first-valid-enabled-row verdict, the `-1` bad-ip index). The demo still serves `
 (`local` refused where `appLocal === false`, path ids refused without `appPaths`).
 `IDNET_UI_DEMO_TRACE=ok|mismatch|unreachable` (default `ok`, #300) picks what Diagnostics → Route trace answers for any URL, with scripted `trace-progress` frames and a downloadable last-trace report ([route trace](../features/observability/route-trace.md)). The sub-tab is absent on the android platforms.
 `IDNET_UI_DEMO_RESET=ok|leftovers` (default `ok`, #337) picks what `POST /api/diag/reset-network` answers on an idle, reset-capable host: `ok` the verified clean verdict (the state frame drops the leak guard), `leftovers` the still-present verdict naming the administrator-rights remedy; the two `detail` sentences are the host's own. The android demo hosts answer `platform.networkReset` false, so no card renders there; the demo boots connected, so the card is blocked until `IDNET_UI_DEMO_PROFILES=none` leaves an idle host.
+`IDNET_UI_DEMO_BOOT=unavailable` (default off, #455) simulates the restarting host — every `GET /api/state` answers `503 {"error":"demo: the client is restarting"}` — so the sign-in's first probe fails with a non-401: a stored token survives, the gate shows its **"cannot reach the client — retrying"** line while the ladder climbs, and the app signs in by itself once the switch is off and the host answers (the review surface for the #455 retry; without the switch the same `?token=demo` boot signs in as usual). The Storybook composite "Sign-in — host unreachable (retrying)" (`ClientComposites`) renders the same gate state.
 Not emulated: the Android native bridge (`/__idnet/*`), self-update, the tunnel itself. `npm run build` and `npm test`
 never load `demo/` (outside `tsc`'s include too), so the bundle carries no demo code.
 
