@@ -74,8 +74,11 @@ public static class LeakGuard
 
     /// <summary>Install (or re-converge) the guard from <paramref name="policy"/>. Throws with the failing command's
     /// stderr when the v4 half fails; the v6 half is skipped (never fatal) when ip6tables is absent — the host simply
-    /// has no v6 stack to guard. A refresh is an atomic rotation (#246): until the jump moves, the OLD chain keeps
-    /// standing, so a failed refresh can never leave OUTPUT without a complete DROP chain.</summary>
+    /// has no v6 stack to guard. When the v6 half fails AFTER the v4 half was published, a
+    /// <see cref="PartialGuardInstallException"/> reports the partial install (#449): the IPv4 block stands, the IPv6
+    /// half is missing — the caller keeps the arm and the session's Connected edge retries the rest. A refresh is an
+    /// atomic rotation (#246): until the jump moves, the OLD chain keeps standing, so a failed refresh can never leave
+    /// OUTPUT without a complete DROP chain.</summary>
     public static void Install(GuardPolicy policy)
     {
         ArgumentNullException.ThrowIfNull(policy);
@@ -114,7 +117,17 @@ public static class LeakGuard
 
         if (policy.IncludeIpv6 && HasIp6Tables(exec))
         {
-            RotateInstall(exec, "ip6tables", ChainV6, ChainV6Alt, CarveChainV6, InstallCommandsV6(policy), InstallCommandsV6(policy, ChainV6Alt));
+            try
+            {
+                RotateInstall(exec, "ip6tables", ChainV6, ChainV6Alt, CarveChainV6, InstallCommandsV6(policy), InstallCommandsV6(policy, ChainV6Alt));
+            }
+            catch (Exception ex)
+            {
+                // #449: the v4 half is already published — the jump moved (or the first install's jump was added) — so
+                // this is a PARTIAL install, not the plain "nothing stands" failure: the caller keeps the arm, reports
+                // the error to the doctor, and the session's Connected edge retries the v6 half with the live tunnel.
+                throw new PartialGuardInstallException($"the IPv4 guard stands; the IPv6 half failed: {ex.Message}", ex);
+            }
         }
     }
 
@@ -480,3 +493,11 @@ public sealed record GuardPolicy(
     // The plain DNS forwarders of a mixed list (plan dns-forwarding #135): numeric entry + its port, each needing BOTH
     // the udp (the query) and the tcp (the truncated reply) allow beside the DoH tcp/443 exemptions.
     IReadOnlyList<(string Address, int Port)>? PlainDnsAddresses = null);
+
+/// <summary>The partial-install failure of <see cref="LeakGuard.Install"/> (#449): the IPv4 half was published — the
+/// OUTPUT jump stands over a complete v4 chain — and the IPv6 half then failed (an ip6tables command error, or a #245
+/// lock timeout after the availability probe passed). Part of the block therefore STANDS: this is neither the plain
+/// "nothing was installed" failure (the caller drops the arm) nor a full install — the caller keeps the arm so the
+/// session's Connected-edge refresh re-installs with the live tunnel interface (retrying the v6 half), and reports the
+/// error to the doctor. The inner exception carries the failing ip6tables command.</summary>
+public sealed class PartialGuardInstallException(string message, Exception inner) : Exception(message, inner);

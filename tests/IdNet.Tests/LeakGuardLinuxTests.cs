@@ -346,6 +346,27 @@ public class LeakGuardLinuxTests
         Assert.DoesNotContain(fake.Calls, c => c.Program == "ip6tables" && !c.Args.Contains("-S OUTPUT"));
     }
 
+    [Fact] // #449: the v6 half failing AFTER the v4 half was published is a PARTIAL install — the new exception type
+    // names the failing ip6tables command, and the v4 OUTPUT jump really was issued first (the block stands, so the
+    // caller keeps the arm and the doctor reports the gap). On the pre-fix code the same failure threw a plain
+    // exception that read as "nothing was installed".
+    public void V6_Half_Failure_After_The_V4_Publish_Throws_A_Partial_Install()
+    {
+        var fake = new FakeExec { Ip6Tables = true, FailOnContains = "-A IDNETGUARD6 -d fe80::/10" };
+
+        var ex = Assert.Throws<PartialGuardInstallException>(() => LeakGuard.Install(Policy(), fake.Exec));
+
+        Assert.Contains("-A IDNETGUARD6 -d fe80::/10", ex.Message, StringComparison.Ordinal); // the failing command named
+        Assert.NotNull(ex.InnerException);                                                     // the raw failure rides along
+        Assert.Contains("scripted failure", ex.InnerException!.Message, StringComparison.Ordinal);
+
+        // …and the v4 half really was published before the failure: the first install's OUTPUT jump was issued
+        var jump = fake.Calls.FindIndex(c => c.Program == "iptables" && c.Args == $"-A OUTPUT -j {LeakGuard.Chain}");
+        var failed = fake.Calls.FindIndex(c => c.Program == "ip6tables" && c.Args.Contains("-A IDNETGUARD6 -d fe80::/10", StringComparison.Ordinal));
+        Assert.True(jump >= 0, "the IPv4 OUTPUT jump must have been issued before the v6 failure");
+        Assert.True(failed > jump, "the v6 failure lands after the v4 publish");
+    }
+
     [Fact] // The pure jump-target parser the doctor (task 02) and the rotation both read
     public void LiveJump_ParsesBothRotationNames_AndCountsRulePositions()
     {

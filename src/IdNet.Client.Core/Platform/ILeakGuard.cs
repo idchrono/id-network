@@ -22,7 +22,10 @@ public interface ILeakGuard
     /// <summary>Install the egress block + allow-list from <paramref name="policy"/> (idempotent: Linux rotates the two
     /// guard chains atomically — the candidate is filled off-jump, then the OUTPUT jump swaps over to it (#246); the other
     /// platforms' strip-and-rewrite converges over stale or crashed state). Throws with an actionable message when the
-    /// guard could NOT be installed — the caller logs and decides; a failed install must never fake the armed state.</summary>
+    /// guard could NOT be installed — the caller logs and decides; a failed install must never fake the armed state.
+    /// Linux's per-family install makes one failure shape its own exception (#449): <see cref="PartialGuardInstallException"/>
+    /// means the IPv4 half was published and the IPv6 half failed — part of the block STANDS, so the caller keeps the arm
+    /// (the session's refresh retries the rest) and reports the error, never the quiet "not armed" reading.</summary>
     void Install(GuardPolicy policy);
 
     /// <summary>Re-converge the installed guard onto a changed policy — the live session's tunnel interface materialized
