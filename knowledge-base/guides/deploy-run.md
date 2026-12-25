@@ -4,8 +4,11 @@ title: Deploy and run
 description: 'End-to-end deployment: server install (INSTALL.md one-liner or install-service by hand), the GitHub Actions release (the official update feed — the only update source since spec #461; the one-time manifest-key and APK release keystore mint, spec #405), VPS hardening, client join, verification, revocation, transport and log-level choice, backups, update/rollback (the server updates itself from the web UI), and the one-time move to GitHub-only updates (#461).'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T16:46:23Z }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-25T21:32:27Z }
 sources:
+  - id: spec-504
+    resource: https://github.com/idchrono/id-network/issues/504
+    title: 'Tests: temp-file classes fail without a TMPDIR pin — state files sit directly in the root-owned /tmp — give each test its own owned subdir'
   - id: spec-463
     resource: https://github.com/idchrono/id-network/issues/463
     title: 'Docs: INSTALL.md, README.md and deploy-run.md imply the install scripts verify the release — state that they check SHA-256 only'
@@ -343,7 +346,9 @@ ancestry, because the `develop` → `master` release PR makes every `develop` co
 sync PR the reverse — so a plain-ancestry check would publish a `develop` tag, or a re-run of one, as stable) →
 `dotnet test tests/IdNet.Tests -c Release` + the two vitest suites +
 `scripts/tests/run-all.sh` (the release gate — the SDK from `global.json`, Node 24; `TMPDIR` is pinned to the
-runner-owned temp dir so the profile-store tests' 0700 chmod never lands on the root-owned `/tmp`) → the APK release
+runner-owned temp dir as a belt-and-braces — since [#504](https://github.com/idchrono/id-network/issues/504) every
+state-file test fixture creates its own owned subdirectory under the temp root (`TestTempDir`), so the stores' 0700
+dir chmods never target the temp root itself and the suite passes pinned or unpinned) → the APK release
 keystore is decoded from `IDNET_ANDROID_KEYSTORE_B64` into `$RUNNER_TEMP/idnet-release.p12` under `umask 077` (an
 unset secret or an empty result → `::error::`, the run fails) → ONE
 `./scripts/build.sh --release --version "$TAG" --android --sign-android --out release` pass (the 6 canonical

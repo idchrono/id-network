@@ -21,8 +21,8 @@ public sealed class ExitNodeAdvertiseTests
 
         var platform = new ExitRolePlatform();
         var engine = TestClientApp.CreateEngine(platform);
-        engine.DohProviderRoutesStatePath = Path.Combine(Path.GetTempPath(), $"idnet-exit-adv-doh-{Guid.NewGuid():N}.json");
-        engine.LocalExitStatePath = Path.Combine(Path.GetTempPath(), $"idnet-exit-adv-le-{Guid.NewGuid():N}.json");
+        engine.DohProviderRoutesStatePath = Path.Combine(TestTempDir.Create("exit-adv"), $"idnet-exit-adv-doh-{Guid.NewGuid():N}.json");
+        engine.LocalExitStatePath = Path.Combine(TestTempDir.Create("exit-adv"), $"idnet-exit-adv-le-{Guid.NewGuid():N}.json");
         engine.ProviderHostResolver = _ => [];
         try
         {

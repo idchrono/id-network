@@ -19,7 +19,7 @@ public class ProcessRunnerTimeoutTests
             return; // the kill-proof below is util-linux flock; this host's CI is Linux (mac/Windows runners: manual)
         }
 
-        var lockPath = Path.Combine(Path.GetTempPath(), $"idnet-runner-{Guid.NewGuid():N}.lock");
+        var lockPath = Path.Combine(TestTempDir.Create("runner"), $"idnet-runner-{Guid.NewGuid():N}.lock");
         File.WriteAllBytes(lockPath, Array.Empty<byte>());
         var runner = new ProcessRunner();
         var timeout = TimeSpan.FromMilliseconds(500);
@@ -50,7 +50,7 @@ public class ProcessRunnerTimeoutTests
             return; // util-linux flock; see the test above
         }
 
-        var lockPath = Path.Combine(Path.GetTempPath(), $"idnet-runner-{Guid.NewGuid():N}.lock");
+        var lockPath = Path.Combine(TestTempDir.Create("runner"), $"idnet-runner-{Guid.NewGuid():N}.lock");
         File.WriteAllBytes(lockPath, Array.Empty<byte>());
         var runner = new ProcessRunner();
         try

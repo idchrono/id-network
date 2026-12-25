@@ -32,7 +32,7 @@ public sealed class EngineReconnectCancellationTests
         }
     }
 
-    private static string TempFile() => Path.Combine(Path.GetTempPath(), $"idnet-recon-cancel-{Guid.NewGuid():N}.json");
+    private static string TempFile() => Path.Combine(TestTempDir.Create("recon-cancel"), $"idnet-recon-cancel-{Guid.NewGuid():N}.json");
 
     /// <summary>The OS layer under test: records every kernel-facing call, parks the two calls the spec names on gates
     /// the test controls (<c>TeardownFullTunnel</c> — the loop's teardown of the dead session; <c>CreateTun</c> — a

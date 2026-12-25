@@ -11,7 +11,7 @@ public class NetworkStoreTests
 {
     private static string TempPath()
     {
-        var path = Path.Combine(Path.GetTempPath(), $"idnet-networks-{Guid.NewGuid():N}.json");
+        var path = Path.Combine(TestTempDir.Create("networks"), $"idnet-networks-{Guid.NewGuid():N}.json");
         return path;
     }
 

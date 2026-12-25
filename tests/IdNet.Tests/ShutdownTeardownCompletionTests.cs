@@ -29,7 +29,7 @@ public sealed class ShutdownTeardownCompletionTests
         }
     }
 
-    private static string TempFile() => Path.Combine(Path.GetTempPath(), $"idnet-shutdown-teardown-{Guid.NewGuid():N}.json");
+    private static string TempFile() => Path.Combine(TestTempDir.Create("shutdown-teardown"), $"idnet-shutdown-teardown-{Guid.NewGuid():N}.json");
 
     /// <summary>The OS layer under test: records every kernel-facing call, can park each teardown step on a gate the
     /// test controls (so the completion signal is proven against the REAL teardown order, never against Task.Run

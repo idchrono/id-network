@@ -13,7 +13,7 @@ namespace IdNet.Tests;
 /// real user profile.</summary>
 public class DesktopProfileTests
 {
-    private static string TempPath() => Path.Combine(Path.GetTempPath(), "idnet-test-" + Guid.NewGuid().ToString("N") + ".json");
+    private static string TempPath() => Path.Combine(TestTempDir.Create("profile"), "profiles.json");
 
     private static ClientConfig Cfg(string name = "office-pc", string clientId = "c-1", string? nodeKey = null, string? serverPub = null) => new()
     {

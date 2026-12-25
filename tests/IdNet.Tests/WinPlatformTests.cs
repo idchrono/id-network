@@ -204,5 +204,5 @@ public class WinPlatformTests
         Network = "default",
     });
 
-    private static string TempPath() => Path.Combine(Path.GetTempPath(), "idnet-client-win-test-" + Guid.NewGuid().ToString("N") + ".json");
+    private static string TempPath() => Path.Combine(TestTempDir.Create("client-win"), "state.json");
 }

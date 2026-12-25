@@ -814,5 +814,5 @@ public class MacPlatformTests
         return TestClientApp.Create(profilesPath, statsPath: TempPath(), platform: new MacPlatform(), updateSettingsPath: TempPath());
     }
 
-    private static string TempPath() => Path.Combine(Path.GetTempPath(), "idnet-client-mac-test-" + Guid.NewGuid().ToString("N") + ".json");
+    private static string TempPath() => Path.Combine(TestTempDir.Create("client-mac"), "idnet-client-mac-test-" + Guid.NewGuid().ToString("N") + ".json");
 }

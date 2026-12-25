@@ -33,7 +33,7 @@ public sealed class ClientDnsModesTests
     [Fact]
     public void Profiles_Carry_No_Dns_Fields_And_Old_Keys_Are_Dropped_On_Save()
     {
-        var path = Path.Combine(Path.GetTempPath(), $"idnet-profiles-{Guid.NewGuid():N}.json");
+        var path = Path.Combine(TestTempDir.Create("profiles"), "profiles.json");
         try
         {
             // A pre-server-controlled-dns file still carries the archived dns-over-https keys (doh.enabled/url/route); a
@@ -1457,7 +1457,7 @@ public sealed class ClientDnsModesTests
     private static int LiveDnsPort(Engine engine) =>
         engine.LocalResolverPort ?? throw new InvalidOperationException("the resolver is not live");
 
-    private static string TempFile() => Path.Combine(Path.GetTempPath(), $"idnet-dnsmodes-{Guid.NewGuid():N}.json");
+    private static string TempFile() => Path.Combine(TestTempDir.Create("dnsmodes"), "dnsmodes.json");
 
     private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken ct, int timeoutMs = 5_000)
     {

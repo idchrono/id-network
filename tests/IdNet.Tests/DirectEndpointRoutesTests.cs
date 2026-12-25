@@ -54,7 +54,7 @@ public class DirectEndpointRoutesTests
     private static readonly IPAddress Ip2 = IPAddress.Parse("192.168.1.12");
     private static readonly IPAddress Ip3 = IPAddress.Parse("10.30.0.4");
 
-    private readonly string _statePath = Path.Combine(Path.GetTempPath(), $"idnet-direct-routes-{Guid.NewGuid():N}.json");
+    private readonly string _statePath = Path.Combine(TestTempDir.Create("direct-routes"), $"idnet-direct-routes-{Guid.NewGuid():N}.json");
 
     [Fact]
     public void Active_Endpoints_Add_Once_And_A_Moving_Peer_Replaces_Only_What_Changed()

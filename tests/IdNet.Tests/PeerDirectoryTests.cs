@@ -98,7 +98,7 @@ public sealed class PeerDirectoryTests
     [Fact]
     public void A_50_Member_Snapshot_Writes_The_Outage_Cache_Once_And_A_Single_Join_Once_More()
     {
-        var path = Path.Combine(Path.GetTempPath(), $"idnet-mesh-cache-{Guid.NewGuid():N}.json");
+        var path = Path.Combine(TestTempDir.Create("mesh-cache"), $"idnet-mesh-cache-{Guid.NewGuid():N}.json");
         try
         {
             var dir = DirectoryWithCache(path);
@@ -122,7 +122,7 @@ public sealed class PeerDirectoryTests
     [Fact]
     public void Restoring_A_50_Member_Cache_Writes_It_Back_Once()
     {
-        var path = Path.Combine(Path.GetTempPath(), $"idnet-mesh-cache-{Guid.NewGuid():N}.json");
+        var path = Path.Combine(TestTempDir.Create("mesh-cache"), $"idnet-mesh-cache-{Guid.NewGuid():N}.json");
         try
         {
             var members = Enumerable.Range(1, 50)

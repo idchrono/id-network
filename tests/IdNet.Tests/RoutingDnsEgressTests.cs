@@ -111,7 +111,7 @@ public sealed class RoutingDnsEgressTests
         return engine;
     }
 
-    private static string TempFile() => Path.Combine(Path.GetTempPath(), $"idnet-dns-egress-{Guid.NewGuid():N}.json");
+    private static string TempFile() => Path.Combine(TestTempDir.Create("dns-egress"), $"idnet-dns-egress-{Guid.NewGuid():N}.json");
 
     private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken ct, int timeoutMs = 5_000)
     {

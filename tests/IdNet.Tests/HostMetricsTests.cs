@@ -202,7 +202,7 @@ public class HostMetricsSamplerTests
     [Fact]
     public void Non_Linux_Path_Returns_Empty_Sample_Object_Even_With_Data_Available()
     {
-        var sampler = new HostMetricsSampler(Path.GetTempPath(), () => MemFixture, () => MemFixture, () => "0.1 0.2 0.3 1/1 1", osIsLinux: false);
+        var sampler = new HostMetricsSampler(TestTempDir.Create("hostmetrics"), () => MemFixture, () => MemFixture, () => "0.1 0.2 0.3 1/1 1", osIsLinux: false);
         var s = sampler.Sample();
         Assert.Null(s.CpuPct);
         Assert.Null(s.RamUsedBytes);
@@ -235,7 +235,7 @@ public class HostMetricsSamplerTests
     }
 
     private static HostMetricsSampler Sampler(Func<string?>? stat = null, string? mem = null, string? load = null, string? dataDir = null)
-        => new(dataDir ?? Path.GetTempPath(),
+        => new(dataDir ?? TestTempDir.Create("hostmetrics"),
             stat ?? (() => null),
             () => mem,
             () => load,
@@ -641,7 +641,7 @@ public class HostMetricsReporterTests : IDisposable
             "cpu  100 0 0 800 100 0 0 0\n",         // total 1000, idle+iowait 900
             "cpu  200 0 0 1000 200 0 0 0\n",        // dTotal 400, dIdle 300 → busy 25 %
         });
-        var sampler = new HostMetricsSampler(Path.GetTempPath(), () => ticks.Count > 0 ? ticks.Dequeue() : null, () => null, () => null, osIsLinux: true);
+        var sampler = new HostMetricsSampler(TestTempDir.Create("hostmetrics"), () => ticks.Count > 0 ? ticks.Dequeue() : null, () => null, () => null, osIsLinux: true);
         var tickNumber = 0; // advancing injected clock so the two rows cannot tie on ts_utc
         var reporter = new HostMetricsReporter("unused-dir", store, clock: () => FrozenNow.AddMinutes(++tickNumber), sampler: sampler);
 
@@ -662,7 +662,7 @@ public class HostMetricsReporterTests : IDisposable
         var path = Path.Combine(_dir, "idnet.db");
         var store = new HostSampleStore(path, clock: () => FrozenNow);
         const string mem = "MemTotal:   16384256 kB\nMemAvailable: 8192128 kB\nSwapTotal:   4194300 kB\nSwapFree:    3145724 kB\n";
-        var sampler = new HostMetricsSampler(Path.GetTempPath(), () => null, () => mem, () => null, osIsLinux: true);
+        var sampler = new HostMetricsSampler(TestTempDir.Create("hostmetrics"), () => null, () => mem, () => null, osIsLinux: true);
         var reporter = new HostMetricsReporter("unused-dir", store, clock: () => FrozenNow, sampler: sampler);
 
         reporter.Tick();
@@ -688,7 +688,7 @@ public class HostMetricsReporterTests : IDisposable
         // throttle. A stale row re-seeded before each tick shows whether that tick pruned.
         var path = Path.Combine(_dir, "idnet.db");
         var store = new HostSampleStore(path, clock: () => FrozenNow);
-        var sampler = new HostMetricsSampler(Path.GetTempPath(), () => null, () => null, () => null, osIsLinux: true);
+        var sampler = new HostMetricsSampler(TestTempDir.Create("hostmetrics"), () => null, () => null, () => null, osIsLinux: true);
         var now = FrozenNow;
         var reporter = new HostMetricsReporter("unused-dir", store, clock: () => now, sampler: sampler);
         var seed = 0;
@@ -718,7 +718,7 @@ public class HostMetricsReporterTests : IDisposable
         var path = Path.Combine(_dir, "idnet.db");
         var store = new HostSampleStore(path, clock: () => FrozenNow);
         var boom = new Func<string?>(() => throw new IOException("proc gone"));
-        var sampler = new HostMetricsSampler(Path.GetTempPath(), boom, boom, boom, osIsLinux: true);
+        var sampler = new HostMetricsSampler(TestTempDir.Create("hostmetrics"), boom, boom, boom, osIsLinux: true);
         var warnings = new List<string>();
         var reporter = new HostMetricsReporter("unused-dir", store, warn: warnings.Add, clock: () => FrozenNow, sampler: sampler);
 
@@ -734,7 +734,7 @@ public class HostMetricsReporterTests : IDisposable
     {
         var path = Path.Combine(_dir, "idnet.db");
         var store = new HostSampleStore(path, clock: () => FrozenNow);
-        var reporter = new HostMetricsReporter(Path.GetTempPath(), store, cadence: TimeSpan.FromMilliseconds(40), clock: () => FrozenNow);
+        var reporter = new HostMetricsReporter(TestTempDir.Create("hostmetrics"), store, cadence: TimeSpan.FromMilliseconds(40), clock: () => FrozenNow);
 
         using var cts = new CancellationTokenSource();
         var loop = reporter.Start(cts.Token);
