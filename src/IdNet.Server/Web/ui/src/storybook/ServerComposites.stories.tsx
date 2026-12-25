@@ -9,6 +9,8 @@ import OverviewPage from "../components/OverviewPage";
 import LogsPage from "../components/LogsPage";
 import AccessPage from "../components/AccessPage";
 import MaintenancePage from "../components/MaintenancePage";
+import { DeviceAddedCard } from "../components/AddDeviceFlow";
+import type { AddClientResponse } from "../types";
 import { Join } from "../join";
 import { installDemoApi } from "./demoApi";
 import type { DemoApiOptions } from "./demoApi";
@@ -97,6 +99,23 @@ export const OverviewExitPending: Story = {
 export const OverviewExitDegraded: Story = {
     name: "Overview · exit NAT degraded",
     render: () => <AdminSurface demo={{ exit: "degraded" }}><OverviewPage /></AdminSurface>,
+};
+
+// #457: the expired "device added" card's two faces. The plain card keeps plan #82's regenerate CTA; the
+// replacement card (the Devices row's confirmed path, #197) points at the row instead — its device is joined,
+// so the bodyless re-issue its button would post is refused 409 every time.
+const EXPIRED_LINK: AddClientResponse = {
+    client: { clientId: "c001", name: "phone", online: false },
+    joinLink: "http://10.0.0.9:8787/join/Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56",
+    joinExpiresAtUtc: new Date(Date.now() - 60_000).toISOString(), // born expired — the countdown never runs
+};
+export const DevicesExpiredLinkCard: Story = {
+    name: "Devices · expired link card",
+    render: () => <AdminSurface><DeviceAddedCard resp={EXPIRED_LINK} /></AdminSurface>,
+};
+export const DevicesExpiredReplacementCard: Story = {
+    name: "Devices · expired replacement card",
+    render: () => <AdminSurface><DeviceAddedCard resp={EXPIRED_LINK} replaced /></AdminSurface>,
 };
 
 export const TokenGateStory: Story = {

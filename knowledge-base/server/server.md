@@ -4,8 +4,11 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (Overview · Logs · Access · Maintenance), the embedded mesh node as the mesh''s built-in internet exit (always-claimed gateway role, effective on approval), SQLite logging/metrics, data-dir backups and its own self-update from GitHub Releases (it hosts no client downloads since #461).'
 tags: [server, coordination, registry, backups, mesh-node]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T00:25:28Z }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-25T13:38:06Z }
 sources:
+  - id: spec-457
+    resource: https://github.com/idchrono/id-network/issues/457
+    title: 'Server UI: an expired replacement card offers a regenerate that always answers 409 — drop the button and point at the device row'
   - id: spec-444
     resource: https://github.com/idchrono/id-network/issues/444
     title: 'Install: install-service and restore report success while the unit crash-loops — check the unit stays running, exit 1 with a journalctl hint'
@@ -416,7 +419,9 @@ a never-connected row re-mints silently, a row whose identity was already used (
 [#197](https://github.com/idchrono/id-network/issues/197)) asks first — the kit `danger` confirm says the current config
 stops working immediately, the session drops and the device stays offline until it imports the new link (name and
 overlay IP unchanged) — and only the confirmed request carries `{"replace":true}`; the link card that follows repeats the
-replacement in a warn line. The server's embedded `server` row offers no such action at all.
+replacement in a warn line, and when that card's countdown expires it offers no re-issue — its line reads "expired —
+regenerate the join link from the device row" and carries no button, because the bodyless re-issue a replaced device
+would earn is refused `409` every time (#457). The server's embedded `server` row offers no such action at all.
 
 **From state to action (plan [#82](https://github.com/idchrono/id-network/issues/82)).** Where #81 made the SPA say
 what is wrong, #82 puts the next action beside it. A device row the server has **never** seen (`everConnected == false`
@@ -432,7 +437,9 @@ table's zero-device empty state a "**+ add your first device**" CTA onto the dev
 card is a real `<form>` — **Enter** submits
 exactly like OK. An **expired** "device added" card is no longer a dead end: the countdown line points at a
 **regenerate join link** button beside *copy*, which runs the same `POST /api/clients/{id}/join-link` as the row
-action and replaces the card with the fresh link (keyed on the new token so the countdown restarts). The Backups form
+action and replaces the card with the fresh link (keyed on the new token so the countdown restarts) — on the plain
+card only; the expired replacement card (#457) carries no button and its line points at the device row's confirmed
+replace path. The Backups form
 validates interval / keep / directory **inline before the PATCH** (same bounds, operator words — the number inputs'
 min/max don't fire outside a `<form>`), a 409 "a backup is already running" from **Create now** keeps the button
 disabled (a backup *is* running) until a `running:false` payload lands, and the page intro now **names the restore
