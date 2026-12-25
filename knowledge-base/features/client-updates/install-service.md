@@ -4,11 +4,14 @@ title: Client and server install (install-service / uninstall-service, GitHub in
 description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client, on the OpenWrt router client (procd + UCI lifecycle, #380) and on idnet-server; the script install surface is INSTALL.md + the static GitHub Release bootstraps under install/ (install.sh|install.ps1|install-server.sh|install-openwrt.sh — read releases/latest/download/manifest.json, SHA-256 verify, hand over to install-service; spec #386), the only one since spec #461 removed the server-rendered /downloads/ bootstraps with the downloads feature; the server installer runs the service as root by default (confined unit, ReadWritePaths= for the binary dir, the chown migration on --force) and accepts the retired --dl flags with a warning; plus the retired shell installers/deploy scripts.'
 tags: [client, server, install, deploy, systemd, launchd, windows-service, procd, openwrt]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T09:05:00Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T16:40:57Z }
 sources:
   - id: spec-497
     resource: https://github.com/idchrono/id-network/issues/497
     title: 'Release: drop the develop→prerelease channel — only master tags publish, and the two existing prereleases are deleted'
+  - id: spec-462
+    resource: https://github.com/idchrono/id-network/issues/462
+    title: "Install: install.ps1 under irm | iex closes the window on refusal, leaks session state, lacks TLS 1.2 and won't parse from disk on 5.1"
   - id: spec-461
     resource: https://github.com/idchrono/id-network/issues/461
     title: 'GitHub Releases as the only update source — the server-rendered /downloads/ bootstraps and publish-release are gone; install-service runs the server as root by default (ReadWritePaths= for --prefix, chown -R root:root of the data dir, re-owned on --force), --dl/--no-dl/--dl-dir accepted and ignored with a warning'
@@ -29,13 +32,13 @@ sources:
     title: 'Install by scripts from GitHub Releases: INSTALL.md and static bootstrap scripts, retire the /downloads page install block'
   - id: github-install-scripts
     resource: install/
-    title: Static GitHub Release install bootstraps (spec #386) — self-contained install.sh / install.ps1 / install-server.sh / install-openwrt.sh reading releases/latest/download/manifest.json, selecting the platform entry, verifying SHA-256 and handing over to install-service "$@"; install-openwrt.sh checks the router before any download/host change and carries the IDNET_INSTALL_TEST_ROOT test seam
+    title: Static GitHub Release install bootstraps (spec #386) — self-contained install.sh / install.ps1 / install-server.sh / install-openwrt.sh reading releases/latest/download/manifest.json, selecting the platform entry, verifying SHA-256 and handing over to install-service "$@"; install-openwrt.sh checks the router before any download/host change and carries the IDNET_INSTALL_TEST_ROOT test seam; since #462 install.ps1 is pure ASCII and irm|iex-safe — logic in Install-Idnet, one top-level report, exit only on a file run, TLS 1.2 enabled on Windows PowerShell Desktop
   - id: install-doc
     resource: INSTALL.md
-    title: The root install page (spec #386) — five copyable one-line platform commands pinned to raw.githubusercontent.com/idchrono/id-network/master/install/, flag pass-through examples (sh -s -- …, $env:IDNET_JOIN), re-run-updates rule, Android APK link, stable-only note
+    title: The root install page (spec #386) — five copyable one-line platform commands pinned to raw.githubusercontent.com/idchrono/id-network/master/install/, flag pass-through examples (sh -s -- …, $env:IDNET_JOIN), re-run-updates rule, Android APK link, stable-only note; since #462 the two Windows one-liners carry the TLS 1.2 prefix
   - id: github-install-tests
     resource: tests/IdNet.Tests/GithubInstallTests.cs
-    title: Docs-contract + static script assertions (GithubInstallTests) plus the runtime harnesses scripts/tests/github-install.test.sh (fake PATH + manifest/artifact fixtures, test-root seam) and scripts/tests/github-install.test.ps1 (stubbed cmdlets)
+    title: Docs-contract + static script assertions (GithubInstallTests — README/INSTALL.md commands with the #462 TLS prefix, raw paths exist, manifest URL equals UpdateFeeds.OfficialRoot + manifest.json, no {{…}} placeholders, install-service logic, the #462 iex-safe structure strings, the pure-ASCII byte fact) plus the runtime harnesses scripts/tests/github-install.test.sh (fake PATH + manifest/artifact fixtures, test-root seam) and scripts/tests/github-install.test.ps1 (stubbed cmdlets + the #462 irm|iex contract cases — a refusal keeps the host alive, a clean run leaves no session state)
   - id: spec-380
     resource: https://github.com/idchrono/id-network/issues/380
     title: 'OpenWrt client (idnet-client-openwrt): install-service writes the procd init (/etc/init.d/idnet) + the UCI lifecycle section (/etc/config/idnet), the https-only install-openwrt.sh bootstrap checks the 24.10+ floor/arch/dependencies before the SHA-256-verified install-service handover'
@@ -438,8 +441,8 @@ matching `releases/latest`; the URLs resolve once the scripts land on `master` w
 ```sh
 curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install.sh | sudo sh
 curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install.sh | sudo sh -s -- --join 'https://<server>/join/<token>'
-irm https://raw.githubusercontent.com/idchrono/id-network/master/install/install.ps1 | iex
-$env:IDNET_JOIN = 'https://<server>/join/<token>'; irm https://raw.githubusercontent.com/idchrono/id-network/master/install/install.ps1 | iex
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; irm https://raw.githubusercontent.com/idchrono/id-network/master/install/install.ps1 | iex
+$env:IDNET_JOIN = 'https://<server>/join/<token>'; [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; irm https://raw.githubusercontent.com/idchrono/id-network/master/install/install.ps1 | iex
 curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-server.sh | sudo sh
 curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-server.sh | sudo sh -s -- --force --web-port 8787
 curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-openwrt.sh | sh
@@ -475,14 +478,35 @@ floor from `/etc/openwrt_release`, aarch64-only arch — an x86_64 router is ref
 `ca-bundle`, `libstdcpp6`/`libgcc1`) and prefixes the absolute probes with the test-only root seam
 `IDNET_INSTALL_TEST_ROOT` (empty by default; the shell test supplies a fixture root).
 
+Spec [#462](https://github.com/idchrono/id-network/issues/462) hardened `install.ps1` for the `irm | iex` form (the
+POSIX scripts keep `exit` — `curl | sh` runs a child shell): the file stays **pure ASCII** (every byte below 0x80 —
+Windows PowerShell 5.1 reads BOM-less scripts in the ANSI code page, where a `—` in a string can break parsing of a
+saved copy; pinned by `GithubInstallTests.Install_ps1_is_ascii_only`), and the whole logic lives in the
+`Install-Idnet` function, so piping into `iex` never disturbs the host: `$ErrorActionPreference = 'Stop'` and
+`$ProgressPreference = 'SilentlyContinue'` are set inside the function (the session keeps its own defaults), every
+refusal `throw`s into ONE top-level catch that writes `error: <cause> - see
+https://github.com/idchrono/id-network/releases/latest` to stderr and sets `$global:LASTEXITCODE` (1 on refusal, the
+installer's own exit code otherwise), the script's three functions are removed when the run ends, and only a file run
+exits — `if ($MyInvocation.MyCommand.Path) { exit $LASTEXITCODE }` — so a refusal keeps the window open with the
+error readable instead of closing it. On Windows PowerShell (Desktop edition) the function also enables TLS 1.2
+(`[Net.SecurityProtocolType]::Tls12`) for its own manifest/artifact fetches, and the documented one-liner carries the
+`[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; ` prefix
+(`3072` = Tls12) because 5.1 does not enable TLS 1.2 by default on hosts whose default is `Ssl3, Tls` — without it
+the `irm` download of the script itself fails before any of this runs.
+
 Trust anchor: the same GitHub-over-HTTPS boundary that serves the script and the release; the artifact is pinned by
 the manifest's SHA-256, while the manifest's Ed25519 signature is not verifiable in portable shell (documented risk; a
-future verifier may add it). Tests: `GithubInstallTests` (docs contract — README `INSTALL.md` link, the five commands,
-raw paths resolving to `install/` files on `master`, every script's manifest URL equals
-`UpdateFeeds.OfficialRoot + "manifest.json"`, no `{{…}}` placeholders, expected platform/SHA/install-service logic),
-`scripts/tests/github-install.test.sh` (fake `PATH` tools + manifest/artifact fixtures across `install.sh`,
+future verifier may add it). Tests: `GithubInstallTests` (docs contract — README `INSTALL.md` link, the five commands
+(the two Windows lines carrying the #462 TLS prefix, pinned exactly once), raw paths resolving to `install/` files on
+`master`, every script's manifest URL equals `UpdateFeeds.OfficialRoot + "manifest.json"`, no `{{…}}` placeholders,
+expected platform/SHA/install-service logic including the #462 iex-safe structure strings, and the pure-ASCII byte
+fact), `scripts/tests/github-install.test.sh` (fake `PATH` tools + manifest/artifact fixtures across `install.sh`,
 `install-server.sh`, `install-openwrt.sh`) and `scripts/tests/github-install.test.ps1` (PowerShell 7 harness stubbing
-`Invoke-RestMethod`/`Invoke-WebRequest`/`Get-FileHash`, admin check and artifact invocation). Both run in CI: the POSIX
+`Invoke-WebRequest`/`Get-FileHash`, admin check and artifact invocation; since #462 its last two cases pipe the
+stubbed script through `Invoke-Expression` in a child `pwsh -Command` (not `-File` — inside a runner file
+`$MyInvocation.MyCommand.Path` is the runner's path, so the script's exit rule would end the child before the
+assertions) and pin the iex contract: a refusal keeps the host alive reporting `$LASTEXITCODE` 1, a successful run
+leaves `$ErrorActionPreference` at the default `Continue` with no leftover functions). Both run in CI: the POSIX
 harness in the `script-tests` job (`scripts/tests/run-all.sh`, also a release gate), the PowerShell one in
 `script-tests-windows` on a Windows runner.
 
