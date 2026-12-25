@@ -25,7 +25,7 @@ async function open(state: Record<string, unknown>) {
 }
 
 const chip = (c: HTMLElement) => c.querySelector("#chip-mode");
-const pickerCount = (c: HTMLElement) => c.querySelectorAll("#gateway-select").length; // ConnectBar picker + settings control share the id
+const pickerCount = (c: HTMLElement) => c.querySelectorAll("#gateway-select").length; // the settings row's Exit node control is the page's one #gateway-select (#458: the old ConnectBar picker is retired)
 
 describe("Connection page under the exit role", () => {
   it("role ON, idle — EXIT NODE chip pinned, no picker, no settings row", async () => {

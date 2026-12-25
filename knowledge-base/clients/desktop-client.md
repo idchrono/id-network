@@ -4,8 +4,11 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: ONE profile per device (#351 — import-only, a re-import replaces it), embedded React web UI, service mode, full-tunnel connections over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T11:18:04Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T14:46:55Z }
 sources:
+  - id: spec-458
+    resource: https://github.com/idchrono/id-network/issues/458
+    title: 'Client UI tests: render-isolation counts a never-mounted hero and an unregistered card — count the live components, delete dead hero files'
   - id: spec-451
     resource: https://github.com/idchrono/id-network/issues/451
     title: 'Linux: app mode aborts the full-tunnel setup on hosts without a usable ip6tables — skip its IPv6 half like the leak guard does'
@@ -168,9 +171,6 @@ sources:
   - id: ui-shacell
     resource: packages/ui/src/components/ShaCell.tsx
     title: 'kit ShaCell — the sha-256 table cell (16-char mono prefix + "copy the full sha-256"); with onCopied the page reports (admin toast), without it the button self-flips to "copied" for 1500 ms over kit copyText (execCommand fallback included)'
-  - id: web-ui-connect-bar-height
-    resource: src/IdNet.Client.Core/Web/ui/src/hooks/useConnectBarHeight.ts
-    title: useConnectBarHeight — ResizeObserver on the fixed compact #connect-bar writing the measured height (+ 2 × --s2, no safe-area) into --connect-bar-h on documentElement; inert without a ResizeObserver, where the :root 60 px fallback governs
   - id: plan-updates-duplicate-button
     resource: https://github.com/idchrono/id-network/issues/90
     title: 'Updates tab: duplicate "update" button — the restored details-head #run-update next to "check now" is the single apply button; the summary-row CTA is removed'
@@ -261,15 +261,15 @@ sources:
   - id: web-ui-rules-text
     resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/routingText.ts
     title: 'the text-mode grammar (#366) — serializeRoutingTable / parseRoutingText: the table as grouped plain text (this device / node <name|id> / block sections, a default line); a pure module — a valid parse lands wholesale into the draft via the store''s rules-replace action'
-  - id: web-ui-status-hero
-    resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/StatusHero.tsx
-    title: 'status hero (chip row #chip-server/#hero-transport/#chip-mode, overlay IP line, exit line #hero-exit — the one place the live auto-pick target is named since plan #92) + hero rates/sparkline and the HeroPing control-link RTT badge (tiny subscribers) + the down/error action row #hero-actions and the decoded refusal line #hero-connect-error (plan #72)'
+  - id: web-ui-connection-hero
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ConnectionHero.tsx
+    title: 'the Connection hero (plan #146 — the live composition''s hero; #458 deleted the pre-rebuild StatusHero it replaced, whose never-mounted default export the render-isolation test used to count): state pulse + #status, the #chip-mode EXIT NODE role badge (#181) + the transport badge, the profile line (#chip-server only on a cross-profile session, plans #71/#101), the #hero-facts truth line, the session uptime + the ONE #toggle primary action (utils.primaryToggle, #196), the metric-tile row (Download/Upload/#hero-ping/Overlay IP + the Exit-ping tile #hero-exit-ping when measurable, #190), the rates sparkline, the #hero-exit route chain naming the exit target (plans #92/#101 — the mirror defers to utils.heroExitLine, moved here from StatusHero with #458) + the #hero-run-diagnostics utility, and the decoded #hero-connect-error line (plan #72)'
   - id: web-ui-connect-errors
     resource: src/IdNet.Client.Core/Web/ui/src/connectErrors.ts
     title: decodeConnectError — only the two stable POST /api/connect refusal texts map to a decoded hero one-liner + the import-config action; anything else → null, raw rendering untouched
-  - id: web-ui-connect-bar
-    resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ConnectBar.tsx
-    title: 'hoisted connect bar — #profile-label + #toggle outside the card (the bar LABELS the device''s ONE profile as static text — #351: no pick remains; "no profile yet" with none), sticky at ≥1200px, fixed to the viewport bottom below 600px (its height fed into --connect-bar-h by useConnectBarHeight, plan #92)'
+  - id: web-ui-connection-settings
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ConnectionSettings.tsx
+    title: 'the Connection settings card (#settings-card, plan #146) — the machine-wide lines from kit controls: the Transport #transport-select SegmentedControl, the Leak-guard #leak-guard-switch (hidden where platform.leakGuard is false, #490), the "Exit node" SettingRow (ExitNodeSetting part="control" picker + part="status" mirror; the whole row drops under the exit role, #181), the apply-semantics InlineNotice + the machine-wide footer; subscribes only transport/leakGuard/exitRole, so a state frame never re-renders it (the render-isolation "connCard" counter, #458)'
   - id: web-ui-profile-card
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ProfileCard.tsx
     title: 'the device''s ONE profile (#351) — static ProfileCard (#profile-card: name, host:port, In use / Next connect / server-key badges) + the #reimport-cfg door; replaces the retired Profiles page / ProfileSelect / ProfileModal'
@@ -278,7 +278,7 @@ sources:
     title: Routing page composition — page head, policy strip and the ONE rules table (TrafficRulesPanel); #353 retired the sub-tab NavBar (the DNS-observation panel left with the capture surface) and #358 the Local network card below the table
   - id: web-ui-style
     resource: src/IdNet.Client.Core/Web/ui/src/style.css
-    title: page-layout CSS + client-only extras — design tokens in packages/ui/src/themes.css (#52) and since plan #66 P0 every shared rule (base/type, gate, header, table, card/modal, toasts) in packages/ui/src/ui.css; what is left is client geometry (button.big, the hero, statistics, diagnostics, the id-specific compact block — its --connect-bar-h 60 px FALLBACK plus the measured override, plan #92, and since plan #98 its shrinkable bar items + appearance/ellipsis trio + drawn themed chevron — and the always-wrapping .capture-bar filter row) with zero rules byte-identical to the kit sheets or the server SPA
+    title: page-layout CSS + client-only extras — design tokens in packages/ui/src/themes.css (#52) and since plan #66 P0 every shared rule (base/type, gate, header, table, card/modal, toasts) in packages/ui/src/ui.css; what is left is client geometry (button.big, the hero, statistics, diagnostics, the id-specific compact block — its --connect-bar-h 60 px FALLBACK, plan #92 (the bar's measuring hook left with #458 — the rules stand orphaned until #465), and since plan #98 its shrinkable bar items + appearance/ellipsis trio + drawn themed chevron — and the always-wrapping .capture-bar filter row) with zero rules byte-identical to the kit sheets or the server SPA
   - id: plan-ui-kit
     resource: https://github.com/idchrono/id-network/issues/52
     title: "Storybook + @idnet/ui shared component kit for both web UIs (npm workspaces, themes/tokens home, Button/Input/Field, pilot migration)"
@@ -321,6 +321,9 @@ sources:
   - id: single-title-test
     resource: src/IdNet.Client.Core/Web/ui/src/__tests__/single-title.test.tsx
     title: single-title-rule sweep (plan #113) — Statistics/DNS/Updates render no heading equal to their nav label (head actions + DNS apply badge survive), the multi-card Connection page keeps its "Connection" card title
+  - id: render-isolation-test
+    resource: src/IdNet.Client.Core/Web/ui/src/__tests__/render-isolation.test.tsx
+    title: 'the render-isolation pins — the hero ("hero" = ConnectionHero) and the settings card ("connCard" = ConnectionSettings) count their OWN renders, every zero preceded by a mounted check (#458: the live components — the counters used to wrap the never-mounted StatusHero and never registered the card at all); a stats frame re-renders the hero''s tiny subscribers (rates, #hero-ping, #hero-exit-ping) but not the hero, the rules panel, the pages or the profile card; a state frame re-renders the exit-node picker but not the settings card or the profile card (the hero DOES follow state frames — the positive control)'
   - id: web-ui-demo
     resource: src/IdNet.Client.Core/Web/ui/demo/plugin.ts
     title: dev-only fixture backend for `npm run dev:demo` (demo/dev.mjs sets IDNET_UI_DEMO=1; vite.config.ts loads it only then)
@@ -644,7 +647,7 @@ by `vite-plugin-singlefile`) built from sources under `src/IdNet.Client.Core/Web
 `app.js` + `style.css` in 2026-10 (a 1-for-1 behavior port that keeps every element id). It is served from **embedded resources**
 through a flat catch-all route (no traversal) so the single-file publish stays intact; the token rides along as a `?token=`
 query parameter, which the UI consumes on load. The page splits into **four views** behind a nav bar — **Connection**, **Traffic**, **Devices**, **Diagnostics** (`store.ts` `PAGES`; [#144](https://github.com/idchrono/id-network/issues/144)'s six views minus Profiles — the Profiles page is retired by [#351](https://github.com/idchrono/id-network/issues/351), one profile per device, and the DNS page is retired by [#352](https://github.com/idchrono/id-network/issues/352) (DNS egress is fixed — [client DNS egress](../features/system-dns/client-dns-modes.md)), landing the four-view shell; Statistics and Logs became Diagnostics sub-panels since plan [#124](https://github.com/idchrono/id-network/issues/124); the Traffic view keeps its original id `routing`, the Devices view was re-identified `firewall` → `devices` by [#361](https://github.com/idchrono/id-network/issues/361) (the retired `#/firewall` lands on it), and `#/profiles` and `#/dns` redirect to `#/connection`, so old deep links stay live) —
-**Connection** (the status hero; below it the hoisted connect bar with the static profile label `#profile-label` (the device's ONE profile since [#351](https://github.com/idchrono/id-network/issues/351) — there is no pick; the bar only labels), the big Connect toggle (`#toggle`) and — since plan [#74](https://github.com/idchrono/id-network/issues/74) — the "Exit node" target picker (`#gateway-select`, hidden while no profile), then the device's one profile — the static ProfileCard (`#profile-card`: the name, `host:tcpPort`, the In use / Next connect / network / server-key badges and the `#reimport-cfg` "Re-import config" button — the only edit door; #351 retired the Profiles page and the profile pick/rename/delete management), then the card carrying the machine-wide setting lines — at first run (zero profiles) the card is ONE onboarding block instead: the single "import config" CTA plus where the one-time JSON comes from (`#profiles-empty` / `#profiles-empty-import`), while the setting lines wait for the first profile (plan #72 — the import entry point is exactly once per state) — inside a collapsed `<details>` summarised "Advanced · applies at the next connect" (plan #74): the `#transport-select` UDP | TCP selector, applied at the next connect, and the Leak-guard Switch (`#leak-guard-switch`, off by default — "Blocks plain internet while the tunnel is the intended path — armed at the next connect, until Disconnect"; a toggle PUTs `{leakGuard}` and rides the reconnect banner's `leak guard` reason while connected; hidden on Android where `platform.leakGuard` is false, issue #490); the "Exit node" line sits in the connect bar — the target picker for unmatched traffic (connected or not): "auto (first available)", the exit-nodes, and "this device (direct)" where the host can route per destination or per app, while `#gateway-status` / `#gateway-local-hint` / `#gateways-empty` stay dim hint lines in the card with a collapsed "how it works" Hint — a one-liner since plan [#102](https://github.com/idchrono/id-network/issues/102) ("The tunnel decides in a fixed order — app groups, then domain rules, then the target picked here — the whole explanation lives on Routing → Traffic rules") plus this pick's own apply sentence (the Traffic rules hint is the single owner of the full order) — with one exception since plans [#92](https://github.com/idchrono/id-network/issues/92) / [#101](https://github.com/idchrono/id-network/issues/101): the exit-node target is named **once per screen**, so while the hero prints its `#hero-exit` line — the exported `heroExitLine` rule: connected, non-empty `gatewayStatusLine` — the card's `#gateway-status` renders nothing, and it keeps its single copy only for what the hero cannot show: idle frames and connected frames whose exit line is empty; a pick PUTs the table `{default}` — the Traffic page toolbar's Default picker writes the same slot — and applies at the NEXT connect (#347: the session's target is frozen at connect; a saved change while a session runs rides the shell's reconnect banner). There is no separate Exit Node card any more (plan exit-node-picker-in-connection-card). The app assignments are `app` rows of the one table; its toolbar Default picker (plan [#283](https://github.com/idchrono/id-network/issues/283)) is the second face of this same target. The Routing page's table stays EDITABLE everywhere (plan #74 kept the page-level `#routing-inert` banner for the hosts without per-destination routing: on Android the `app` rows steer the tunnel, the `domain`/`ip` rows are kept and not applied), **DNS card** — GONE with [#352](https://github.com/idchrono/id-network/issues/352): DNS egress is FIXED (forwarding through this device's detected resolver), so the mode selector, the forwarder chain editor and the Connection card's DNS line left the SPA entirely — there is no DNS UI any more (the page the card lived on was already gone with plan #124); see [client DNS egress](../features/system-dns/client-dns-modes.md), **Traffic** (view id `routing`; the ONE rules table — #353 retired the DNS-observation sub-tab with the capture surface, so the page has no sub-tabs any more; plan [#283](https://github.com/idchrono/id-network/issues/283) retired the local-subnets section (its behavior is the seeded `ip → local` row); the inert-state notice stayed ONE page-level `#routing-inert` banner — see [SPA architecture](#spa-architecture-webuisrc)), **Devices** (view id `devices` — renamed from `firewall` with [#361](https://github.com/idchrono/id-network/issues/361), the retired `#/firewall` bookmark lands here through `store.ts` `LEGACY_PAGES`; a **pure peer list** since #361 — the Access rules and Port forwards cards and the row's block/unblock toggle left end to end and every port to every peer is open (allow-all, no configurable exceptions, see [mesh-access](../guides/mesh-access.md)), and the page is the page head, the search box, the all/online chips, the "online first" sort and the peers table — no rule cards, no row actions, client-only choices kept in localStorage; the peers table names each device ONCE — display name with the dns name's part beyond it as a dim mono suffix, the full dns name instead when it is not an extension of the name, a nameless peer just its dns name or the short hex + `…`, and no separate "dns name" column since plan [#102](https://github.com/idchrono/id-network/issues/102) (search still matches dns names at the data level); since plan [#206](https://github.com/idchrono/id-network/issues/206) the **overlay ip** column fits a full IPv4 and its cell IS the copy control — the address as kit `CopyButton.copy-plain` text, click copies it and flips to "copied" ("—" stays plain when the peer has no address), and the old `ip` and `ssh`/`dns+ssh` copy buttons (with the `ssh user@…` command copy) are gone; the columns are **name / overlay ip / status** — the name cell carries the exit/LAN badges (#186's grey tcp badge) and the version, the status cell the online/offline badge; the rule's node cell and the add-rule modal's "all nodes" switch (the kit `Switch` since plan [#156](https://github.com/idchrono/id-network/issues/156)) left with the Access rules card (#361)),
+**Connection** (the hero `ConnectionHero` — the state + the ONE `#toggle` primary action (plan [#196](https://github.com/idchrono/id-network/issues/196)'s contract; `Connect with <stored>` on a re-import-mid-session switch, plan #71), the metric tiles (Download / Upload / Ping / Overlay IP + the Exit-ping tile while an exit RTT is measurable, #190), the rates spark, the `#hero-exit` route chain naming the exit target for any connected state and the `#hero-run-diagnostics` utility — and below it, since plan [#146](https://github.com/idchrono/id-network/issues/146)'s rebuild, the settings card `ConnectionSettings` carrying the machine-wide lines: the `#transport-select` UDP | TCP selector, applied at the next connect, and the Leak-guard Switch (`#leak-guard-switch`, off by default — "Blocks plain internet while the tunnel is the intended path — armed at the next connect, until Disconnect"; a toggle PUTs `{leakGuard}` and rides the reconnect banner's `leak guard` reason while connected; hidden on Android where `platform.leakGuard` is false, issue #490); the "Exit node" `SettingRow` — the target picker for unmatched traffic (connected or not): "auto (first available)", the exit-nodes, and "this device (direct)" where the host can route per destination or per app, while `#gateway-status` / `#gateway-local-hint` / `#gateways-empty` stay dim hint lines in the same row with a collapsed "how it works" Hint — a one-liner since plan [#102](https://github.com/idchrono/id-network/issues/102) ("The tunnel decides in a fixed order — app groups, then domain rules, then the target picked here — the whole explanation lives on Routing → Traffic rules") plus this pick's own apply sentence (the Traffic rules hint is the single owner of the full order) — with one exception since plans [#92](https://github.com/idchrono/id-network/issues/92) / [#101](https://github.com/idchrono/id-network/issues/101): the exit-node target is named **once per screen**, so while the hero names the exit in its chain — the shared `utils.heroExitLine` rule: connected, non-empty `gatewayStatusLine` — the card's `#gateway-status` renders nothing, and it keeps its single copy only for what the hero cannot show: idle frames and connected frames whose exit line is empty; a pick PUTs the table `{default}` — the Traffic page toolbar's Default picker writes the same slot — and applies at the NEXT connect (#347: the session's target is frozen at connect; a saved change while a session runs rides the shell's reconnect banner). There is no separate Exit Node card any more (plan exit-node-picker-in-connection-card) and no connect bar — the bar left with the #146 rebuild, its dead files deleted with #458 — then the device's one profile, the static ProfileCard (`#profile-card`: the name, `host:tcpPort`, the In use / Next connect / network / server-key badges and the `#reimport-cfg` "Re-import config" button — the only edit door; #351 retired the Profiles page and the profile pick/rename/delete management) and the always-visible Updates panel; at first run (zero profiles) the page is the onboarding block instead: the single "import config" CTA plus where the one-time JSON comes from (`#profiles-empty` / `#profiles-empty-import`), while the setting lines wait for the first profile (plan #72 — the import entry point is exactly once per state). The app assignments are `app` rows of the one table; its toolbar Default picker (plan [#283](https://github.com/idchrono/id-network/issues/283)) is the second face of this same target. The Routing page's table stays EDITABLE everywhere (plan #74 kept the page-level `#routing-inert` banner for the hosts without per-destination routing: on Android the `app` rows steer the tunnel, the `domain`/`ip` rows are kept and not applied), **DNS card** — GONE with [#352](https://github.com/idchrono/id-network/issues/352): DNS egress is FIXED (forwarding through this device's detected resolver), so the mode selector, the forwarder chain editor and the Connection card's DNS line left the SPA entirely — there is no DNS UI any more (the page the card lived on was already gone with plan #124); see [client DNS egress](../features/system-dns/client-dns-modes.md), **Traffic** (view id `routing`; the ONE rules table — #353 retired the DNS-observation sub-tab with the capture surface, so the page has no sub-tabs any more; plan [#283](https://github.com/idchrono/id-network/issues/283) retired the local-subnets section (its behavior is the seeded `ip → local` row); the inert-state notice stayed ONE page-level `#routing-inert` banner — see [SPA architecture](#spa-architecture-webuisrc)), **Devices** (view id `devices` — renamed from `firewall` with [#361](https://github.com/idchrono/id-network/issues/361), the retired `#/firewall` bookmark lands here through `store.ts` `LEGACY_PAGES`; a **pure peer list** since #361 — the Access rules and Port forwards cards and the row's block/unblock toggle left end to end and every port to every peer is open (allow-all, no configurable exceptions, see [mesh-access](../guides/mesh-access.md)), and the page is the page head, the search box, the all/online chips, the "online first" sort and the peers table — no rule cards, no row actions, client-only choices kept in localStorage; the peers table names each device ONCE — display name with the dns name's part beyond it as a dim mono suffix, the full dns name instead when it is not an extension of the name, a nameless peer just its dns name or the short hex + `…`, and no separate "dns name" column since plan [#102](https://github.com/idchrono/id-network/issues/102) (search still matches dns names at the data level); since plan [#206](https://github.com/idchrono/id-network/issues/206) the **overlay ip** column fits a full IPv4 and its cell IS the copy control — the address as kit `CopyButton.copy-plain` text, click copies it and flips to "copied" ("—" stays plain when the peer has no address), and the old `ip` and `ssh`/`dns+ssh` copy buttons (with the `ssh user@…` command copy) are gone; the columns are **name / overlay ip / status** — the name cell carries the exit/LAN badges (#186's grey tcp badge) and the version, the status cell the online/offline badge; the rule's node cell and the add-rule modal's "all nodes" switch (the kit `Switch` since plan [#156](https://github.com/idchrono/id-network/issues/156)) left with the Access rules card (#361)),
 **Statistics** (Diagnostics sub-tab `#/diagnostics/stats`, its `#page-statistics` root id kept; the session's traffic counters — the live ↓/↑ rate is hero-only since plan [#113](https://github.com/idchrono/id-network/issues/113): the `#st-rx-rate`/`#st-tx-rate` pair left this screen, `.stats-speed` carries the `#st-uptime` alone; the page opens with totals — a live session's four tiles above the lifetime stack (the page's own duplicate rx/tx sparkline is gone with plan #74, the hero
 keeps the only one — the all-time totals as short labelled mono lines under `#cum-line` (plan #74; one packed wall
 before), the drop
@@ -745,45 +748,106 @@ resets the ladder — the header indicator goes back to "live" instead of saying
 - **Selector store, no whole-app re-render.** The state lives OUTSIDE React state: `store.ts` `createStore(reducer, init)`
   (synchronous `dispatch`, subscribers notified only when the reducer returns a new state object) and
   `useStore(selector, isEqual = Object.is)` on `useSyncExternalStore` — each component subscribes to exactly the slices it
-renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the sparklines, the rate counters, the
-   ping badge and the DNS-observation panel, not the traffic-rules table or the profile card; a log
-   line re-renders only Logs.
-  `__tests__/render-isolation.test.tsx` pins this. The shell (`App.tsx`) subscribes only to auth/page/connection-liveness/version.
+renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the sparklines, the rate counters and the
+   ping / exit-ping tiles (the hero's tiny subscribers), not the hero itself, the traffic-rules table, the settings
+   card or the profile card; a state frame re-renders the exit-node picker, not the settings card or the profile
+   card; a log line re-renders only Logs.
+  `__tests__/render-isolation.test.tsx` pins this against the LIVE components — the hero (`ConnectionHero`, the
+   "hero" counter) and the settings card (`ConnectionSettings`, "connCard") count their OWN renders and every zero is
+   preceded by a mounted check, so a counter that never ran can never pass silently (#458: the counters used to wrap
+   the never-mounted `StatusHero` and never registered the settings card at all). The shell (`App.tsx`) subscribes
+   only to auth/page/connection-liveness/version.
 - **Stable context.** `ClientCtx` (`client.tsx`) carries only identity-stable members — `api`, `d` (dispatch), `getState()`, `toast` and
   the thunks (`refreshRoutingSettings`, `saveTrafficRules`, `doConnect`, `reconnect`, `copyText`, …) — so providing it never
   re-renders consumers; thunks read the current state through `getState()` at call time instead of closing over it.
 - **Export save seam (`transport.ts` `downloadBlob`, [#99](https://github.com/idchrono/id-network/issues/99)).** Every SPA-generated file — the Logs strip's **.log**/**.gz**, the Capture tab's export, the Diagnostics page's report — hands its bytes to one seam, `downloadBlob(fileName, mimeType, data: Blob | ArrayBuffer): Promise<boolean>`: it resolves **false in browser mode** (`__IDNET_NATIVE__` absent — desktop, vitest) which is the contract's signal for the caller to run its ordinary object-URL `<a download>` click, **untouched from before** — the desktop download path never changed. In the Android WebView (where anchor taps on `blob:` URLs are silently dropped) it streams the bytes to the shell over the intercepted `__idnet/dl-*` chunked GETs and resolves true only once the shell saved them; a mid-sequence failure aborts the half-saved session and rejects into the caller's existing `download failed: …` toast. The kit `LogManagement` gained the matching optional **`saveBlob?(fileName, mimeType, data): Promise<boolean>`** host prop — the client LogsPage wires it to `downloadBlob`, the server admin host passes nothing and keeps the anchor path; a hook resolving true skips the strip's anchor click entirely. Bridge contract + SAF save target: [Android client](android-client.md#download-bridge-saving-generated-files-on-android-99).
 - **Page / card layout.** Each page file under `pages/` is a thin composition of self-subscribing cards:
-  `pages/connection/` (`StatusHero` — state dot, large `#status`, a chip row replacing the old glued summary string
-  (`ServerChip` `#chip-server` — renders ONLY while the live session belongs to a **different** config than the device's one stored profile (`st.profile` set and ≠ the stored profile's name — the same rule the toggle's `Connect with <name>` wording uses; plans #71, #101; #351: the "different profile" case is a session that survived a re-import which REPLACED the stored profile): in every other state — idle, a session on the stored profile, a frame without the label — the ProfileCard is the screen's single render of the server address · `TransportChip` `#hero-transport`, which shows the LIVE plane and keeps warn colouring on a
-  TCP→UDP fallback · `ModeChip` `#chip-mode` — exit-role only: the `EXIT NODE` accent badge while `st.exitNode`, **no mode chip** otherwise (plan [#165](https://github.com/idchrono/id-network/issues/165) retired the `Full tunnel` badge; the card's "Exit node" `SettingRow` gained the canonical "Where unmatched traffic goes — traffic no app group or domain rule claims" as its `?` help tooltip via the `TITLE` import, restoring what the dead ConnectBar once showed)), while `st.leakGuard` is set and the session is not connected `#status` shows the canonical blocked truth ("connection lost — internet stays blocked by the leak guard (LAN only); retries continue, press Disconnect to restore") INSTEAD of the raw engine line, silent while connected (plan leak-guard-desktop), then its own overlay IP line (+ copy) and exit
-  line `#hero-exit` — `gatewayStatusLine(st)` while connected (`utils.ts`: `routing via <name | short id> (<overlay ip>)`,
-  `auto-selecting from N exit-node(s)`, empty when there is nothing to say) — since plan #92 the hero is where the live target is named, and since plan #101 its visibility is the **exported** `heroExitLine(st)` rule (connected, any non-empty line) that the card's mirror defers to;
-  and an active id missing from the live gateway list reads as `gatewayLabel`'s 12-char short form, never the raw 64-char hex;
-  then rates + sparkline and the `#hero-ping` control-link RTT badge; then the **action slot** (plan #72) — while the
-  session is down or the state carries an error (`connStateKind` = `error`) a `#hero-actions` row offers **Run diagnostics**
-  (`#hero-run-diagnostics`): it navigates to `#/diagnostics` and hands the run over through the one-shot store flag
-  (`diag-run-requested` → `diagRunRequested`, cleared first, then run by `DiagnosticsPage` when it becomes visible — the
-  SSE machinery is not duplicated), and while a refused `POST /api/connect` decodes through `connectErrors.ts` (only the
-  stable `no profile` prefix of `no profile — import a config first` → "no config imported yet — this client has no profile to connect with", and the
-  `missing or malformed server key` clause → "the selected profile has no usable server key — re-import a fresh config
-  from the server's web ui") a `#hero-connect-error` line shows that decoded one-liner plus **Import config**
-  (`#hero-import-cfg`, the same `ImportModal` callback as the card head's) — unknown refusal texts keep today's raw
-  rendering (the store's `connectError` slice, recorded by `App.doConnect`, clears on the next attempt and on a
-  `connected` state frame; the toast stays as before); `ConnectBar` — THE primary action hoisted out of the card:
-  `#profile-label` + `#toggle` + `ExitNodeSetting part="picker"` (the "Exit node" target select moved into the bar by plan #74; since plan [#113](https://github.com/idchrono/id-network/issues/113) the bar LABELS the profile as static text — its `#profile-select` is gone — and since [#351](https://github.com/idchrono/id-network/issues/351) there is no pick at all: the label names the device's ONE stored profile, "no profile yet" with none), sticky to the viewport top at ≥1200px and fixed to the viewport bottom below 600px — where its real height is
-  measured by `hooks/useConnectBarHeight.ts` (a `ResizeObserver` on the bar writing `--connect-bar-h` onto `documentElement`, plan #92; see [Compact Connect bar](#responsive-layout-phones-tablets-touch)) — while a
-  session is up and the stored profile is a **different** config than the session's (a re-import REPLACED it mid-session — #351), the toggle reads
-  `Connect with <stored>` and its click connects the stored profile instead of hiding a switch behind a plain "Disconnect"
-  (plan #71); otherwise unchanged (`Disconnect` / `Connecting…` / `Connect`); the device's one profile is `ProfileCard` (#351) — a static Panel
-  (`#profile-card`, reusing the `.profile-select-card` geometry): the name (`#profile-name`), `host:tcpPort`, the In use / Next connect / network / server-key badges, the re-import note and the `#reimport-cfg` "Re-import config" action — the only edit door (the Profiles page, `ProfilesTable`, `useSelectProfile` and `ProfileModal` — the rename modal that sent `PUT /api/profiles/{id}` — are retired with #351); `ConnectionCard` — the machine-wide
-  setting lines (at first run — zero profiles (`profiles.length === 0`) — the whole settings block is NOT rendered; the single onboarding block below is then the page's only import CTA, plan #72 — otherwise: the transport selector with its ApplyBadge, folded by plan #74 into a closed `<details className="conn-advanced">` whose summary reads "Advanced · applies at the next connect", and `ExitNodeSetting part="status"` — the status/hint half of the "Exit node" line; one component split by a required `part: "picker" | "status"` prop, its own store subscription kept, mounted `memo()`'d so the card's 1 Hz DNS-mode line never re-renders it; its `#gateway-status` paragraph renders only while the hero's exported `heroExitLine` rule prints nothing (since plan #101 the component imports that rule — the old auto-target-only guess was dead code for explicit targets), so the mirror stays for idle frames and connected frames with an empty exit line, while every state where the hero prints its line names the target exactly once — the bar's control plus the hero sentence); `ImportModal`) — "Import device": paste a one-time join link (or raw config JSON in the details
-   row); while a `POST /api/import-link` is in flight the modal latches — the import button reads `importing…` and both
-   buttons are disabled, so a second click sends nothing while the one-time link burns (plan #71) — and backdrop click /
-   Escape do not close it while any field is non-empty (the kit `Modal`'s `closeOnBackdrop`/`closeOnEscape` opt-outs; an
-   empty dialog still closes). **Zero-profile state** (plan #20, #351): `#profile-label` shows its "no profile yet" placeholder (the bar has no selector any more), `#toggle` is disabled ("import a config first") unless a session is up — a live
-   session can still be disconnected — and the profile slot gives way to `#profiles-empty` — the page's **single first-run onboarding block**: the "No profile yet" heading, where the config comes from ("Import the one-time config the server's web UI generates for this device.") and the one `#profiles-empty-import` "import config"
-   CTA opening the same `ImportModal` (the `.conn-settings` lines wait for the first profile too). The UI demo shows it with `IDNET_UI_DEMO_PROFILES=none`; the Updates panel (`pages/updates/UpdatePanel.tsx`) mounts directly on the Connection page (its own tab-page existed between plan web-ui-dns-updates-pages and plan [#124](https://github.com/idchrono/id-network/issues/124); the DNS card that used to mount here left with #352); `pages/routing/` is the ONE rules-table page since #353 —
+  `pages/connection/` — the live composition since plan [#146](https://github.com/idchrono/id-network/issues/146) is
+  `ConnectionHero` + `ConnectionSettings` + `ProfileCard` + `UpdatePanel` (the full surface is in
+  [control-center-shell](../features/client-web-ui/control-center-shell.md)): `ConnectionHero` (`#status-hero`, the
+  mock's single hero surface, one small subscriber per data slice so a 1 Hz stats frame never re-renders the hero
+  itself) — the state pulse + large `#status` ("Connected" / "Connecting…" / "Connection lost" / "Not connected"), a
+  `Leak guard active` err badge while the guard blocks, `#chip-mode` — the `EXIT NODE` accent badge ONLY while
+  `st.exitNode` (the process role, #181; **no mode chip** otherwise — plan
+  [#165](https://github.com/idchrono/id-network/issues/165) retired the `Full tunnel` badge) — and the transport
+  badge (UDP/TCP); the profile line (the live session's label while connected, else the stored profile's name) id'd
+  `#chip-server` ONLY while the live session belongs to a **different** config than the device's one stored profile
+  (plans #71, #101; #351: the "different profile" case is a session that survived a re-import which REPLACED the
+  stored profile) — in every other state the ProfileCard is the screen's single render of the server address — with
+  the `host:tcpPort` server line under it ("import a config to get started" with none); the `#hero-facts` truth line
+  — while `st.leakGuard` is set and the session is not connected the canonical blocked truth ("connection lost —
+  internet stays blocked by the leak guard (LAN only); retries continue, press Disconnect to restore") INSTEAD of the
+  raw engine line, silent while connected (plan leak-guard-desktop), while a saved Default `block` runs the session
+  "internet blocked — LAN only" (plan #283's felt-truth pattern), else the refused/error line; the session uptime and
+  the ONE primary action `#toggle` — the exported `utils.primaryToggle` contract (plan
+  [#196](https://github.com/idchrono/id-network/issues/196): connected `Disconnect` / a connect attempt in flight an
+  ACTIVE `Disconnect` aborting it / the abort executing a disabled `Disconnecting…` / idle `Retry now`|`Connect`),
+  reading `Connect with <stored>` while a re-import REPLACED the stored profile mid-session (plan #71 — its click
+  connects the stored profile instead of hiding a switch behind a plain "Disconnect"), plus an err-state
+  "Disconnect & restore internet" ghost button; while connected the metric-tile row (the kit `.metrics` auto-fit grid
+  — Download ↓, Upload ↑, Ping `#hero-ping`, Overlay IP `#hero-ip` + copy, and the Exit-ping tile `#hero-exit-ping`
+  appearing ONLY while an exit RTT is measurable — a missing RTT is an honest absence, not a dash, plan
+  [#190](https://github.com/idchrono/id-network/issues/190)), the rates sparkline + legend, and the **route chain**
+  (`RouteChain #hero-exit` — "This device → Routing table → Exit node → Internet", naming the exit target for ANY
+  connected state: the active gateway's name + overlay ip, "this device · direct" on a local target, the first
+  available node on auto) — since plan #92 the hero is where the live target is named, and since plan #101 the card's
+  mirror defers to the shared `heroExitLine(st)` rule (`utils.ts`: connected + non-empty `gatewayStatusLine` — moved
+  there from the dead `StatusHero` with #458); the idle/connecting/error shapes say the honest absence ("Direct
+  internet — not protected by the mesh", "Negotiating — control link + TUN", "LAN only — internet blocked by the
+  leak guard"). The `#hero-run-diagnostics` utility button rides the chain's row in every state (plan #72): it
+  navigates to `#/diagnostics` and hands the run over through the one-shot store flag (`diag-run-requested` →
+  `diagRunRequested`, cleared first, then run by `DiagnosticsPage` when it becomes visible — the SSE machinery is not
+  duplicated). A refused `POST /api/connect` decodes through `connectErrors.ts` (only the two stable refusal texts
+  map — the `no profile` prefix and the server-key clause) and the `#hero-connect-error` line shows the decoded
+  one-liner (the store's `connectError` slice, recorded by `App.doConnect`, clears on the next attempt and on a
+  `connected` state frame; the toast stays as before); while idle and not connecting the note reads "Live throughput,
+  latency and your overlay IP appear here after you connect." `ConnectionSettings` (`#settings-card`, the kit `Panel`
+  "Connection settings · machine-wide") — the machine-wide setting lines from kit controls: the Transport
+  `#transport-select` UDP | TCP `SegmentedControl` + static next-connect `ApplyBadge` (#347: applies at the next
+  connect); the Leak-guard Switch `#leak-guard-switch` (off by default — "Blocks plain internet while the tunnel is
+  the intended path — armed at the next connect, until Disconnect"; a toggle PUTs `{leakGuard}` and rides the
+  reconnect banner's `leak guard` reason while connected; hidden on Android where `platform.leakGuard` is false,
+  issue #490); the "Exit node" `SettingRow` — its `?` help is the canonical TITLE "Where unmatched traffic goes —
+  traffic no row of the routing table claims" (the `TITLE` import, restoring what the dead ConnectBar once showed) —
+  carrying `ExitNodeSetting part="control"`, the target picker for unmatched traffic (connected or not): "auto (first
+  available)", the exit-nodes, and "this device (direct)" where the host can route per destination or per app, with
+  the static next-connect `ApplyBadge` — and `part="status"` as the row's description: `#gateway-status` /
+  `#gateway-local-hint` / `#gateways-empty` hint lines + the collapsed "how it works" Hint (a one-liner since plan
+  [#102](https://github.com/idchrono/id-network/issues/102) — the Traffic rules hint is the single owner of the full
+  order). One component split by its required `part: "status" | "control"` prop (the old `"picker"` part — the label
+  row that rode the ConnectBar — left with that bar, #458), each mount keeping the same store subscription (the state
+  frame) and memo()'d by its host, so a state frame never re-renders the card (the render-isolation test's "connCard"
+  counter pins this, #458); the whole row drops under the exit role (#181 — the role forwards, never selects,
+  `ExitNodeSetting` returning null for every part). The exit-node target is named **once per screen** (plans
+  #92/#101): while `heroExitLine(st)` prints the hero's chain the card's `#gateway-status` renders nothing, keeping
+  its single copy only for what the hero cannot show — idle frames and connected frames whose exit line is empty; a
+  pick PUTs the table `{default}` — the Traffic page toolbar's Default picker writes the same slot — and applies at
+  the NEXT connect (#347: the session's target is frozen at connect; a saved change while a session runs rides the
+  shell's reconnect banner). There is no separate Exit Node card any more (plan
+  exit-node-picker-in-connection-card), and the card closes with the apply-semantics `InlineNotice` ("transport, the
+  exit-node target and the leak guard all apply at the next connect — a change saved while a session runs raises the
+  shell's reconnect banner") over the machine-wide footer. The device's one profile is `ProfileCard` (#351) — a
+  static Panel (`#profile-card`, reusing the `.profile-select-card` geometry): the name (`#profile-name`),
+  `host:tcpPort`, the In use / Next connect / network / server-key badges, the re-import note and the `#reimport-cfg`
+  "Re-import config" action — the only edit door (the Profiles page, `ProfilesTable`, `useSelectProfile` and
+  `ProfileModal` — the rename modal that sent `PUT /api/profiles/{id}` — are retired with #351); `UpdatePanel`
+  (`pages/updates/UpdatePanel.tsx`) mounts beside it (its own tab-page existed between plan web-ui-dns-updates-pages
+  and plan [#124](https://github.com/idchrono/id-network/issues/124); the DNS card that used to mount here left with
+  #352); `ImportModal` — "Import device": paste a one-time join link (or raw config JSON in the details row); while a
+  `POST /api/import-link` is in flight the modal latches — the import button reads `importing…` and both buttons are
+  disabled, so a second click sends nothing while the one-time link burns (plan #71) — and backdrop click / Escape do
+  not close it while any field is non-empty (the kit `Modal`'s `closeOnBackdrop`/`closeOnEscape` opt-outs; an empty
+  dialog still closes). **Zero-profile state** (plan #20, #351): the settings card is NOT rendered — the page shows
+  `#profiles-empty`, the **single first-run onboarding block** ("No profile yet" + where the one-time config comes
+  from) and its one `#profiles-empty-import` "import config" CTA opening the same `ImportModal` (plan #72 — the
+  import entry point is exactly once per state); the hero's `#toggle` stays disabled until a profile exists
+  (`primaryToggle`'s `none` gate) — a live session can still be disconnected — and the UI demo shows the block with
+  `IDNET_UI_DEMO_PROFILES=none`. The old `StatusHero`/`ConnectBar`/`ConnectionCard` composition these cards replaced
+  is gone for good: the files (`StatusHero.tsx`, `ConnectBar.tsx`, `hooks/useConnectBarHeight.ts`) and
+  `ExitNodeSetting`'s `"picker"` part were dead since the control-center rebuild and deleted with
+  [#458](https://github.com/idchrono/id-network/issues/458) — the render-isolation test used to count the
+  never-mounted `StatusHero` as the "hero" and never registered the settings card at all); `pages/routing/` is the
+  ONE rules-table page since #353 —
   **Traffic rules** (`TrafficRulesPanel`) only; the **Local network** card that rode below it left with [#358](https://github.com/idchrono/id-network/issues/358), the DNS-observation sub-tab
   (`DnsObservationPanel`) left with the capture surface, and the retired `#/routing/apps` / `#/routing/capture` /
   `#/routing/dns` / `#/routing/rules` hashes still parse and land on the table. Since plan [#283](https://github.com/idchrono/id-network/issues/283) the whole policy is ONE
@@ -824,13 +888,16 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   client-only `uid` (React key, never sent — `utils.ts` `wireExitNodes` builds the wire body). The Devices peer list has
   search, all/online chips (kit `ChipGroup`; the `blocked` chip left with the rule layer, #361) and an "online first" sort (kept in `localStorage`); the light theme
   is the `prefers-color-scheme` block of `@idnet/ui`'s `themes.css` (the token home since #52).
-- **The ping badge (tiny subscriber).** `StatusHero`'s `HeroPing` subscribes to exactly the live session's ping slice
-  (`x.stats?.session ? x.stats.ping ?? null : null`, `shallowEqual`) and lives in the hero's head next to the rates —
-  the hero itself never reads it (isolation pinned by `__tests__/render-isolation.test.tsx` alongside the rates case).
-  Mono badge `id="hero-ping"`: `42 ms` while only the last sample exists, `42 ms · avg 45 ±3` once the average/jitter
-  exist (≥2 heartbeat samples); the `title` tooltip reads "control-link round trip to the server — measured Ns ago"
-  (the sample age). Renders nothing while idle or before the first pong — and since heartbeats fire every 15 s
-  regardless of inbound control traffic (#306), the sample stays fresh even on a session busy with constant traffic.
+- **The ping badge (tiny subscriber).** The hero's Ping metric tile — `#hero-ping`, one of the hero's small stats
+  subscribers (`HeroMetrics` reads the `stats` slice, `shallowEqual`): the tiles, the spark and the route chain follow
+  a 1 Hz frame while `ConnectionHero` itself never re-renders — isolation pinned by
+  `__tests__/render-isolation.test.tsx` against the LIVE hero counter since #458, alongside the rates case (the
+  pre-rebuild `StatusHero`'s `HeroPing` left with the file). Mono value `42 ms` while only the last sample exists,
+  the `avg 45 ms · ±3 ms` sub-line once the average/jitter exist (≥2 heartbeat samples), "awaiting first pong" before
+  the first; the whole tile row renders only while connected. The Exit-ping tile beside it (`#hero-exit-ping`, #190)
+  carries the "ICMP round trip to exit node <name> — measured Ns ago" tooltip and hides entirely without a sample.
+  Since heartbeats fire every 15 s regardless of inbound control traffic (#306), the sample stays fresh even on a
+  session busy with constant traffic.
 - **Apply semantics.** Every setting shows WHEN it takes effect as a quiet icon from the kit `ApplyBadge` (`@idnet/ui` since #66 P3; `data-apply` + per-kind classes stay as CSS/test hooks) — one SVG glyph per kind (bolt = live, rotate = next connect, floppy = on save, radio waves = re-registration) whose `title` tooltip explains the timing and whose explicit `aria-label` ("applies: …") keeps the wording for screen readers: `live` (auto-update), `next connect` (transport, and — static since
   [#347](https://github.com/idchrono/id-network/issues/347) — the Connection page's Exit node picker: the target saves and
   applies at the next connect), `on save` (the Traffic rules draft — the ordered `rules` rows AND the toolbar's Default select, folded into the one Save since plan [#283](https://github.com/idchrono/id-network/issues/283) AC4: a Save PUT carries `default` only when the select moved, mirroring `routing-settings.md`; the Connection page's target picker PUTs `{default}` on the spot, but the live session keeps its FROZEN target until the next connect — #347: the rows stay hot, the default slot does not move mid-session)). Saving a next-connect setting while connected
@@ -946,19 +1013,22 @@ Since #57 the compact ☰ menu and the compact nav-strip hiding rules are no lon
 - **Modals / sheets.** At every width a modal card (the kit `Modal`, `#modal`/`#modal-card`) is capped at the viewport height (`100dvh`, `100vh` fallback) and
   scrolls inside, so a long form or an open soft keyboard never pushes it off-screen. In compact the card becomes a
   full-screen sheet whose `.btns` action row is `position: sticky` at the sheet bottom. The kit `TokenGate` and the kit `Overlay` (restart) are not modals and keep their floating card.
-- **Compact Connect bar.** `#connect-bar` is `position: fixed` at the viewport bottom (its row is `nowrap`: the profile
-  picker flexes into what is left, `#toggle` keeps its natural width); `#page-connection` reserves its height
-  as bottom padding and toasts stack above the bar while the Connection page is shown. Elsewhere it is hidden with its page.
-  The compensation reads ONE custom property, `--connect-bar-h`, declared as a **fallback** on `:root` (60 px = the 44 px
-  coarse-pointer Connect + 2 × `--s2`, safe-area excluded — every formula re-adds `env(safe-area-inset-bottom)` itself). Since
-  plan [#92](https://github.com/idchrono/id-network/issues/92) the real height is **measured**: `hooks/useConnectBarHeight.ts`
-  attaches a `ResizeObserver` to the bar and overwrites the property on `document.documentElement` with the observed content
-  height + 2 × the bar's vertical padding — the fallback's exact semantics, deliberately NOT the border-box height, which
-  already contains the safe-area padding and would inflate the bar's own `min-height` on every callback (a device-pixel
-  feedback loop). So when a long "Connect with <name>" label makes the bar taller than the fallback, the page padding, the
-  toast lift and the bar's `min-height` all move together instead of the last card line hiding under the bar; a hidden bar
-  reports 0 and changes nothing, and where `ResizeObserver` does not exist (old WebViews, jsdom) the hook never fires and the
-  60 px fallback governs.
+- **Compact Connect bar — retired; the rules stand orphaned (#458, cleanup specified in #465).** The bar is GONE:
+  `ConnectBar.tsx` and its measuring hook `hooks/useConnectBarHeight.ts` were dead files since the control-center
+  rebuild (the hero's `#toggle` has been the ONE primary action since then) and deleted with
+  [#458](https://github.com/idchrono/id-network/issues/458) — nothing renders `#connect-bar` any more and nothing
+  writes `--connect-bar-h`: the `:root` 60 px fallback (60 px = the 44 px coarse-pointer Connect + 2 × `--s2`,
+  safe-area excluded — every formula re-adds `env(safe-area-inset-bottom)` itself, plan
+  [#92](https://github.com/idchrono/id-network/issues/92)) is never overwritten, and the `ResizeObserver` measurement
+  that used to feed it (the observed content height + 2 × the bar's vertical padding — deliberately NOT the
+  border-box height, which already contains the safe-area padding and would inflate the bar's own `min-height` in a
+  device-pixel feedback loop) died with the hook. What remains in `style.css` is the orphaned compact block — the
+  fixed-bottom `#connect-bar` rule, the `#page-connection` bottom padding and the toast lift that read
+  `--connect-bar-h`, the ≥1200px sticky rule, the #98 shrinkable-item + select-appearance trio — with later rules
+  (`#page-connection { padding-bottom: var(--s5); }` and the compact-zone toast bottom) already cancelling their
+  padding and toast lift, so they have no on-screen effect today; their removal, and the two sweep tests that pin
+  their rule texts (`responsive-conventions.test.tsx`, `layout-grid-sweep.test.tsx`), is specified in
+  [#465](https://github.com/idchrono/id-network/issues/465).
 - **Capture filter row.** The Routing page's Capture filter / sort / group row (`.capture-bar`) is `flex-wrap: wrap` at the
   **base** of the client stylesheet (plan #92): with the kit select's 220 px minimum width the row overflowed its card through
   the whole 600–1199 px zone, where the compact wrap rules do not apply; the filter input takes `min-width: 0` so it shrinks

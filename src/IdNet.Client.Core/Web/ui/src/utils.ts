@@ -46,6 +46,14 @@ export function gatewayStatusLine(st: Pick<StateFrame, "activeGateway" | "gatewa
   return "";
 }
 
+// The hero's exit-line visibility rule, shared with the Exit-node status mirror (plan #101 C-5): the live session's
+// gatewayStatusLine words while connected, "" otherwise — ConnectionHero's route chain (RouteChain #hero-exit) names
+// the exit target in every connected state, so ExitNodeSetting part="status" stays silent exactly while this returns
+// non-empty, and the same node never shows in the hero AND the card's #gateway-status mirror.
+export function heroExitLine(st: StateFrame): string {
+  return st.state === "connected" ? gatewayStatusLine(st) : "";
+}
+
 // The tunnel's target for traffic that neither a selected app nor a domain rule claims (plan full-tunnel-app-domain-rules):
 // the persisted ExitNodes.Default — "" (missing) = auto (the first available node), "local" = this device (direct), else a node
 // id. The stored value is the truth: every pick on the Connection page persists it first, and the live session's activeGateway

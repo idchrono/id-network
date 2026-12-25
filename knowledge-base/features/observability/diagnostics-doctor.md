@@ -163,7 +163,7 @@ Since #171 the head carries one more ghost button, left of "Run diagnostics": **
 
 > **#144 UI:** Connection keeps a quiet `Run diagnostics` utility next to the traffic route; the old hero button and the Capture sub-tab are gone. The checklist/Statistics/Logs diagnostics surface is unchanged; Statistics has no Top peers table.
 
-Since plan [#72](https://github.com/idchrono/id-network/issues/72) the suite is reachable **from the point of failure**: while the session is down or its state carries an error, the Connection hero shows a **Run diagnostics** button (`StatusHero`'s `#hero-run-diagnostics`). It navigates to `#/diagnostics` (the App hash effect mirrors the page dispatch) and hands the run over through a one-shot store flag (`diag-run-requested` → `diagRunRequested`) that `DiagnosticsPage` consumes when it becomes visible — cleared FIRST, so re-renders never re-fire it and a second visit only runs when asked; the page then starts its existing `run()` (the `POST /api/diag/run` + SSE progress path is not duplicated).
+Since plan [#72](https://github.com/idchrono/id-network/issues/72) the suite is reachable **from the point of failure**: while the session is down or its state carries an error, the Connection hero shows a **Run diagnostics** button (`ConnectionHero`'s `#hero-run-diagnostics`). It navigates to `#/diagnostics` (the App hash effect mirrors the page dispatch) and hands the run over through a one-shot store flag (`diag-run-requested` → `diagRunRequested`) that `DiagnosticsPage` consumes when it becomes visible — cleared FIRST, so re-renders never re-fire it and a second visit only runs when asked; the page then starts its existing `run()` (the `POST /api/diag/run` + SSE progress path is not duplicated).
 
 # Dependencies
 
