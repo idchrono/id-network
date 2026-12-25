@@ -52,10 +52,10 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         {
             Routing = new RecordingOps(Record),
             CgroupControllersFile = controllers, // cgroup v2 host
-            AppScopeWatcherFactory = (routes, slots) =>
+            AppScopeWatcherFactory = (routes, slots, ipv6) =>
             {
                 _watchersCreated++;
-                return new LinuxAppScopeWatcher(routes, slots, _root, RecordWatcher, safetyRescan: TimeSpan.FromHours(1), pollInterval: TimeSpan.FromHours(1), useInotify: false);
+                return new LinuxAppScopeWatcher(routes, slots, _root, RecordWatcher, safetyRescan: TimeSpan.FromHours(1), pollInterval: TimeSpan.FromHours(1), useInotify: false, ipv6: ipv6);
             },
         };
         ((IAppSplitTunnel)_platform).AppRoutesProvider = () => RoutesView(_allowed, _viaNode, _local);
@@ -269,7 +269,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         ((IAppSplitTunnel)_platform).AppRoutesProvider = () => DesktopApp.SessionAppRoutes(exitNode, [.. list.Select(app => new RoutingSettings.RuleRecord("a-" + app, "app", app, "gateway", "gw-1"))]); // the table's app rows, re-read on every call — like the live store behind DesktopApp.SessionAppRoutes
         LinuxAppScopeWatcher? watcher = null;
         var inner = _platform.AppScopeWatcherFactory;
-        _platform.AppScopeWatcherFactory = (routes, slots) => watcher = inner(routes, slots);
+        _platform.AppScopeWatcherFactory = (routes, slots, ipv6) => watcher = inner(routes, slots, ipv6);
 
         _platform.SetupFullTunnel(_routing); // connect: the engine's session exists before the platform's setup runs
         Assert.True(_platform.AppModeActive);
@@ -333,6 +333,38 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         ], _steps);
         Assert.True(_platform.AppModeActive);
         Assert.Equal(1, _watchersCreated);
+    }
+
+    /// <summary>The #451 warning line, counted process-wide like the retry line above (AppLog is process-wide).</summary>
+    private static int CountIp6UnavailableWarns() =>
+        AppLog.Snapshot().Split('\n').Count(l => l.Contains("app groups: ip6tables is unavailable"));
+
+    [Fact] // issue #451: a host without a usable ip6tables starts app mode WITHOUT its IPv6 half — the flag reaches
+    // SetupAppMode and the watcher factory, one warning names the missing reject, and nothing throws (f4a65376:
+    // the failing ip6tables hook tore the full tunnel down and the session ran mesh-only)
+    public void App_Mode_On_A_Host_Without_Ip6tables_Starts_Without_The_Ipv6_Half()
+    {
+        _allowed.Add("firefox");
+        _platform.Routing = new RecordingOps(Record) { Ip6TablesAvailableValue = false };
+        bool? watcherIpv6 = null;
+        var inner = _platform.AppScopeWatcherFactory;
+        _platform.AppScopeWatcherFactory = (routes, slots, ipv6) => { watcherIpv6 = ipv6; return inner(routes, slots, ipv6); };
+        var warned = CountIp6UnavailableWarns();
+
+        _platform.SetupFullTunnel(_routing); // must not throw — the engine keeps the tunnel up, app rules and all
+
+        Assert.Equal(
+        [
+            $"SetupFullTunnel {Iface} {Lan}",
+            $"SetupAppMode {Iface} {Overlay} ipv6:false",     // the setup's IPv6 half skipped at the source
+            $"InstallAppTunnelDefault {Lan}",
+            "InstallAppLocalRule",
+            $"watcher {Firefox}=0x4945",                      // the watcher runs on — IPv4-only restores (pinned in LinuxAppScopeWatcherTests)
+        ], _steps);
+        Assert.False(watcherIpv6 is null);                    // the factory got the session's one decision…
+        Assert.False(watcherIpv6!.Value);                     // …and it is "no usable ip6tables"
+        Assert.Equal(1, CountIp6UnavailableWarns() - warned); // exactly one warning names the missing IPv6 reject
+        Assert.True(_platform.AppModeActive);
     }
 
     [Theory]
@@ -475,7 +507,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         _allowed.Add("firefox");
         LinuxAppScopeWatcher? watcher = null;
         var inner = _platform.AppScopeWatcherFactory;
-        _platform.AppScopeWatcherFactory = (routes, slots) => watcher = inner(routes, slots);
+        _platform.AppScopeWatcherFactory = (routes, slots, ipv6) => watcher = inner(routes, slots, ipv6);
         _platform.SetupFullTunnel(_routing);
         _platform.TeardownFullTunnel(_routing);
         _steps.Clear();
@@ -609,6 +641,9 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         /// <summary>The failure text appended to the throw (null = the plain test text).</summary>
         public string? FailText { get; set; }
 
+        /// <summary>The scripted answer of <see cref="Ip6TablesAvailable"/> (#451; default true — a host with a usable ip6tables).</summary>
+        public bool Ip6TablesAvailableValue { get; set; } = true;
+
         private void Step(string name, string args = "")
         {
             record((name + " " + args).TrimEnd());
@@ -628,7 +663,8 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         public void RemoveGlobalTunnelDefault(IReadOnlyList<string>? localSubnets) => Step(nameof(RemoveGlobalTunnelDefault), Subnets(localSubnets));
         public void AddTunnelRoute(IPAddress ip) => Step(nameof(AddTunnelRoute), ip.ToString());
         public void CleanupRouting() => Step(nameof(CleanupRouting));
-        public void SetupAppMode(string iface, IPAddress overlayIp) => Step(nameof(SetupAppMode), $"{iface} {overlayIp}");
+        public bool Ip6TablesAvailable() => Ip6TablesAvailableValue; // the probe pair itself is LeakGuard's own pinned contract; here it is the scripted session answer (#451)
+        public void SetupAppMode(string iface, IPAddress overlayIp, bool ipv6) => Step(nameof(SetupAppMode), $"{iface} {overlayIp}{(ipv6 ? "" : " ipv6:false")}"); // the flag rides the recorded step (#451)
         public void TeardownAppMode() => Step(nameof(TeardownAppMode));
         public void InstallAppTunnelDefault(IReadOnlyList<string>? localSubnets) => Step(nameof(InstallAppTunnelDefault), Subnets(localSubnets));
         public void RemoveAppTunnelDefault() => Step(nameof(RemoveAppTunnelDefault));

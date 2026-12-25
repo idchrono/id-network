@@ -148,9 +148,7 @@ public sealed class EngineConnectFailureTests
     /// <summary>Generous deadline — the slowest path waits out MeshNode's hard-coded 10 s register timeout first; a miss here is a test failure with a clear message.</summary>
     private static Task WaitUntilAsync(Func<bool> condition) => ControlClient.WaitUntilAsync(condition, CancellationToken.None, 45_000);
 
-    private static Engine NewEngine() => new(new RecordingPlatform())
-    {
-    };
+    private static Engine NewEngine() => TestClientApp.CreateEngine(new RecordingPlatform());
 
     /// <summary>Records kernel-facing calls minimally (the DesiredConnectionStateTests pattern): loopback TUN pair so a session can start; everything else is a no-op because none of it runs before registration fails.</summary>
     private sealed class RecordingPlatform : IClientPlatform

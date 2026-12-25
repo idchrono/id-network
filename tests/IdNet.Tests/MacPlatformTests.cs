@@ -400,6 +400,28 @@ public class MacPlatformTests
     }
 
     [Fact]
+    public void A_Profile_Left_By_An_Earlier_Sudo_Run_Is_Named()
+    {
+        // issue #453: after the pin a root run reads /var/root/.config/idnet — the pure check behind the start-up
+        // Warn names the profile an earlier sudo run left in the caller's ~/.config/idnet (never migrated: key material).
+        const string configDir = "/var/root/.config/idnet";
+        const string home = "/Users/alice";
+        var callerProfiles = Path.Combine(home, ".config", "idnet", "profiles.json");
+
+        var hint = MacPlatform.SudoProfileHint(configDir, home, p => p == callerProfiles);
+
+        Assert.NotNull(hint);
+        Assert.Contains(Path.Combine(home, ".config", "idnet"), hint); // the leftover directory…
+        Assert.Contains(configDir, hint); // …and the directory this run uses
+        Assert.Contains($"sudo cp {callerProfiles} {configDir}/profiles.json", hint); // the copy command
+
+        Assert.Null(MacPlatform.SudoProfileHint(configDir, home, _ => false)); // no leftover profile — silence
+        Assert.Null(MacPlatform.SudoProfileHint(configDir, home, _ => true)); // the pinned directory has one too — not a leftover
+        Assert.Null(MacPlatform.SudoProfileHint(configDir, "/var/root", _ => true)); // the caller's home IS root's home
+        Assert.Null(MacPlatform.SudoProfileHint(configDir, null, _ => true)); // no HOME to compare
+    }
+
+    [Fact]
     public void Real_Path_Resolves_A_Symlinked_Directory_And_File()
     {
         var root = Path.Combine(Path.GetTempPath(), "idnet-mac-realpath-" + Guid.NewGuid().ToString("N"));
@@ -484,7 +506,7 @@ public class MacPlatformTests
     public void Host_Wiring_Publishes_The_Inventory_And_The_App_Group_Capabilities()
     {
         var platform = new MacPlatform();
-        var app = new DesktopApp(TempPath(), statsPath: TempPath(), routingPath: TempPath(), platform: platform, updateSettingsPath: TempPath()); // a temp routing.json — the real ~/.config/idnet must stay untouched
+        var app = TestClientApp.Create(TempPath(), statsPath: TempPath(), routingPath: TempPath(), platform: platform, updateSettingsPath: TempPath()); // a temp routing.json — the real ~/.config/idnet must stay untouched
 
         Assert.True(platform.CurrentAppRoutes().IsEmpty); // not wired yet
         ClientHost.WireAppSplitTunnel(app, platform);
@@ -789,7 +811,7 @@ public class MacPlatformTests
     private static DesktopApp NewApp(out string profilesPath)
     {
         profilesPath = TempPath();
-        return new DesktopApp(profilesPath, statsPath: TempPath(), platform: new MacPlatform(), updateSettingsPath: TempPath());
+        return TestClientApp.Create(profilesPath, statsPath: TempPath(), platform: new MacPlatform(), updateSettingsPath: TempPath());
     }
 
     private static string TempPath() => Path.Combine(Path.GetTempPath(), "idnet-client-mac-test-" + Guid.NewGuid().ToString("N") + ".json");

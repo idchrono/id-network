@@ -542,7 +542,7 @@ public sealed class ApiContractGoldenTests
         public Fixture()
         {
             Dir = Directory.CreateTempSubdirectory("idnet-golden-").FullName;
-            App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
+            App = TestClientApp.Create(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
                 Path.Combine(Dir, "routing.json"), new RecordingPlatform(),
                 Path.Combine(Dir, "update-settings.json"), Path.Combine(Dir, "connection-state.json"),
                 manifestFetcher: _ => Task.FromResult<string?>(null)); // spec #378: no source seeded → the start-of-life check falls back to the official feed; this fixture stays network-free (null answer → the check records unreachable)

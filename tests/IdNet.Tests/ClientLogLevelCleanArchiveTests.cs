@@ -41,7 +41,7 @@ public class ClientLogLevelCleanArchiveTests : IAsyncLifetime
         _tmp = Path.Combine(Path.GetTempPath(), $"idnet-cllog-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_tmp);
         _configDir = Path.Combine(_tmp, "config");
-        _app = new DesktopApp(
+        _app = TestClientApp.Create(
             profilesPath: Path.Combine(_tmp, "profiles.json"),
             routingPath: Path.Combine(_tmp, "routing.json"),
             updateSettingsPath: Path.Combine(_tmp, "update-settings.json"));
@@ -455,7 +455,7 @@ public class ClientLogLevelCleanArchiveTests : IAsyncLifetime
     public async Task Handlers_Answer_Gracefully_With_No_Store_And_A_Bare_App_Like_ApiDispatcher()
     {
         AppLog.DetachStore(); // the ring-only posture; nothing below may touch storage or throw.
-        var bareApp = new DesktopApp(profilesPath: Path.Combine(_tmp, "bare-profiles.json"), updateSettingsPath: Path.Combine(_tmp, "bare-update-settings.json")); // no Settings wired — Android's shape.
+        var bareApp = TestClientApp.Create(profilesPath: Path.Combine(_tmp, "bare-profiles.json"), updateSettingsPath: Path.Combine(_tmp, "bare-update-settings.json")); // no Settings wired — Android's shape.
         try
         {
             foreach (var (method, path) in new[]

@@ -811,15 +811,16 @@ public sealed class FullTunnelEngineTests
 
     // ---- helpers ------------------------------------------------------------------------------------------------------------
 
-    private static Engine NewEngine(RecordingPlatform platform, string localExitState) => new(platform)
+    private static Engine NewEngine(RecordingPlatform platform, string localExitState)
     {
-        DnsBindPort = TakeFreeUdpPort(),
-        DohProviderRoutesStatePath = TempFile(),
-        LocalExitStatePath = localExitState, // never the real client state dir
-        SocketMarkEscapes = true,            // no DoH provider host routes: every add-direct/add-tunnel below is the router's
-        ProviderHostResolver = _ => [IPAddress.Parse("203.0.113.53")],
-        DohClientFactory = (url, pins, diag) => new DohClient(url, TimeSpan.FromSeconds(2), 0, false, diag, new FakeProvider(), pinnedAddresses: pins),
-    };
+        var engine = TestClientApp.CreateEngine(platform);
+        engine.DohProviderRoutesStatePath = TempFile();
+        engine.LocalExitStatePath = localExitState; // never the real client state dir
+        engine.SocketMarkEscapes = true;            // no DoH provider host routes: every add-direct/add-tunnel below is the router's
+        engine.ProviderHostResolver = _ => [IPAddress.Parse("203.0.113.53")];
+        engine.DohClientFactory = (url, pins, diag) => new DohClient(url, TimeSpan.FromSeconds(2), 0, false, diag, new FakeProvider(), pinnedAddresses: pins);
+        return engine;
+    }
 
     private static string? Connect(Engine engine, MeshServerFixture fx, ClientDnsMode dns, bool appMode = false)
     {
@@ -831,12 +832,6 @@ public sealed class FullTunnelEngineTests
     private static int CountLog(string prefix) => AppLog.Entries().Count(e => e.Message.StartsWith(prefix, StringComparison.Ordinal));
 
     private static string TempFile() => Path.Combine(Path.GetTempPath(), $"idnet-fulltunnel-{Guid.NewGuid():N}.json");
-
-    private static int TakeFreeUdpPort()
-    {
-        using var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-        return ((IPEndPoint)probe.Client.LocalEndPoint!)!.Port;
-    }
 
     private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken ct, int timeoutMs = 5_000)
     {
@@ -874,12 +869,11 @@ public sealed class FullTunnelEngineTests
         {
             Platform = platform;
             Dir = Directory.CreateTempSubdirectory("idnet-fulltunnel-").FullName;
-            App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
+            App = TestClientApp.Create(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
                 Path.Combine(Dir, "routing.json"), platform,
                 Path.Combine(Dir, "update-settings.json"), Path.Combine(Dir, "connection-state.json"));
             App.Engine.DohProviderRoutesStatePath = Path.Combine(Dir, "doh-routes.json");
             App.Engine.LocalExitStatePath = Path.Combine(Dir, "local-exit.json");
-            App.Engine.DnsBindPort = TakeFreeUdpPort();
             App.Engine.ProviderHostResolver = _ => [];
         }
 

@@ -36,7 +36,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         _profilesPath = tmp + "-profiles.json";
         _routingPath = tmp + "-routing.json";   // same for routing: /api/routing writes must never touch the real user's file
         _statsPath = tmp + "-stats.json";       // same for stats: the idle-shape test must not read (nor flush into) an installed client's counters
-        _app = new DesktopApp(_profilesPath, statsPath: _statsPath, routingPath: _routingPath, updateSettingsPath: tmp + "-update-settings.json");
+        _app = TestClientApp.Create(_profilesPath, statsPath: _statsPath, routingPath: _routingPath, updateSettingsPath: tmp + "-update-settings.json");
     }
 
     public Task InitializeAsync()
@@ -1147,11 +1147,9 @@ public class DesktopWebApiTests : IAsyncLifetime
 
         public PlatformWeb(IClientPlatform platform)
         {
-            App = new DesktopApp(Path.Combine(_dir, "profiles.json"), Path.Combine(_dir, "stats.json"), Path.Combine(_dir, "routing.json"), platform,
-                Path.Combine(_dir, "update-settings.json"), Path.Combine(_dir, "connection-state.json"))
-            {
-                Apps = new FakeInventory(),
-            };
+            App = TestClientApp.Create(Path.Combine(_dir, "profiles.json"), Path.Combine(_dir, "stats.json"), Path.Combine(_dir, "routing.json"), platform,
+                Path.Combine(_dir, "update-settings.json"), Path.Combine(_dir, "connection-state.json"));
+            App.Apps = new FakeInventory();
             _web = new ClientWebServer(new WebOptions("127.0.0.1", 0, Token, App));
             _web.Start();
             _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(5) };

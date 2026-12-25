@@ -305,7 +305,6 @@ public class DiagnosticsApiTests
             NodeKeyHex = cfg.NodeKeyHex,
             Network = cfg.Network,
         });
-        fx.App.Engine.DnsBindPort = FreeUdpPort(); // the session's resolver binds a free loopback port, never 53
         Assert.Equal(HttpStatusCode.Accepted, (await fx.SendAsync(HttpMethod.Post, "/api/connect", new { profileId = profile.Id })).StatusCode);
         await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Connected, CancellationToken.None, 20_000);
 
@@ -524,12 +523,6 @@ public class DiagnosticsApiTests
         return ((IPEndPoint)l.LocalEndpoint!).Port;
     }
 
-    private static int FreeUdpPort()
-    {
-        using var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-        return ((IPEndPoint)probe.Client.LocalEndPoint!).Port;
-    }
-
     /// <summary>Spec #337: a recording platform whose reset half is observable — <see cref="Calls"/> proves the shared
     /// NetworkReset.Run order, <see cref="Unavailable"/>/<see cref="Leftovers"/> script the refusal and leftover branches, and
     /// the guard seam lets the standing-block case run its real lifecycle. Kernel members are no-ops; CreateTun only feeds the
@@ -621,7 +614,7 @@ public class DiagnosticsApiTests
                 File.WriteAllText(connectionStatePath, $$"""{"connectOnStart":true,"profileId":"{{connectOnStartProfileId}}"}""");
             }
 
-            App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
+            App = TestClientApp.Create(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
                 Path.Combine(Dir, "routing.json"), platform,
                 Path.Combine(Dir, "update-settings.json"), connectionStatePath);
             Web = new ClientWebServer(new WebOptions("127.0.0.1", 0, Token, App));
