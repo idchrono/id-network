@@ -10,30 +10,28 @@
 // apply semantics (stored, applies at the next connect).
 // Plan exit-node-picker-in-connection-card: this was the separate Exit Node card (a section.card-block with its own .net-head and "Exit Node"
 // h2, pinned to column 2 of the wide grid), then a single .conn-settings line. Plan #74 (dedupe-hints-glossary-hierarchy) splits the one
-// component in two by its `part` prop, mounted and memo()'d separately: "picker" is the label.conn-setting "Exit node" row wrapping
-// #gateway-select (the label names the select — no aria-label of its own), rendered inside #connect-bar next to the primary action;
-// "status" is #gateway-status / #gateway-local-hint / #gateways-empty as dim hint lines
-// plus the explanatory Hint, still in the Connection card's .conn-settings. Each mount keeps the same store
-// subscription (the state frame) and its host memo()'s it, so the card's 1 Hz DNS-mode line never re-renders the status lines, a bar
-// frame reaches only what it changed, and a state frame never re-renders the card. The picker's row carries a static
-// next-connect ApplyBadge (#347): the pick saves and applies at the next connect on every platform now, so a fixed glyph tells the truth.
+// component by its `part` prop, each mount memo()'d by its host: "control" is the settings row's #gateway-select with the static
+// next-connect ApplyBadge (#347: the pick saves and applies at the next connect on every platform now, so a fixed glyph tells the truth);
+// "status" is #gateway-status / #gateway-local-hint / #gateways-empty as dim hint lines plus the explanatory Hint, in the Connection
+// card's .conn-settings. Each mount keeps the same store subscription (the state frame) and its host memo()'s it, so the card's
+// 1 Hz DNS-mode line never re-renders the status lines and a state frame never re-renders the card. (#458: the old "picker" part —
+// the label row that rode the retired ConnectBar — left with that bar.)
 import { ApplyBadge, EmptyState, Hint, Select } from "@idnet/ui";
 import { useClient } from "../../client";
 import { shallowEqual, useStore } from "../../store";
-import { AUTO_TARGET, LOCAL_EXIT, gatewayLabel, gatewayStatusLine, localTargetOffered, unmatchedTarget, unmatchedTargetLabel } from "../../utils";
+import { AUTO_TARGET, LOCAL_EXIT, gatewayLabel, gatewayStatusLine, heroExitLine, localTargetOffered, unmatchedTarget, unmatchedTargetLabel } from "../../utils";
 import { exitRoleActive } from "./exitRole";
-import { heroExitLine } from "./StatusHero";
 
 // the old visible label ("Unmatched traffic goes to") survives as the line's tooltip; the line itself reads "Exit node"
 export const TITLE = "Where unmatched traffic goes — traffic no row of the routing table claims";
 
-export default function ExitNodeSetting({ part }: { part: "picker" | "status" | "control" }) {
+export default function ExitNodeSetting({ part }: { part: "status" | "control" }) {
   const { d, api, toast, getState } = useClient();
   const s = useStore((x) => ({ st: x.st, exitDefault: x.exitDefault }), shallowEqual);
 
   const st = s.st;
   // Plan exit-node-role honesty (#181): the ROLE forwards — it never picks an exit target. Every part of this setting
-  // (ConnectBar picker, settings control, status mirror) renders nothing while the role stands; the hero's EXIT NODE chip
+  // (settings control, status mirror) renders nothing while the role stands; the hero's EXIT NODE chip
   // is the honest mode indicator instead. A role that cannot meaningfully differ from "nothing to configure" here.
   if (exitRoleActive(st)) {
     return null;
@@ -51,8 +49,8 @@ export default function ExitNodeSetting({ part }: { part: "picker" | "status" | 
   // auto: what the live session actually picked (shared with the status hero's exit line); an explicit target: that target
   const live = target === AUTO_TARGET ? gatewayStatusLine(st) : "";
   const gatewayStatus = live || `unmatched traffic → ${unmatchedTargetLabel(target, gateways)}`;
-  // plan #92 dedupe, fixed by plan #101 C-5: the hero prints gatewayStatusLine(st) for ANY target, so the mirror defers to the
-  // hero's own exported rule (heroExitLine — connected, non-empty line) instead of the old auto-target-only guess that left
+  // plan #92 dedupe, fixed by plan #101 C-5: the hero names the exit in its route chain for ANY target, so the mirror defers to
+  // the shared rule (utils.heroExitLine — connected, non-empty line) instead of the old auto-target-only guess that left
   // the explicit target printed three times. Everything the hero hides (idle, or a connected frame whose line is
   // empty) keeps its single card copy.
   const heroShowsLive = heroExitLine(st) !== "";
@@ -100,13 +98,6 @@ export default function ExitNodeSetting({ part }: { part: "picker" | "status" | 
     </Select>
   );
 
-  if (part === "picker") {
-    return (
-      <label htmlFor="gateway-select" className="conn-setting" title={TITLE}>
-        Exit node {select}
-      </label>
-    );
-  }
   // #347: the settings row's picker carries the static next-connect ApplyBadge — the pick saves and applies at the next
   // connect on every platform now (the same cell shape the Transport row's badge rides).
   if (part === "control")

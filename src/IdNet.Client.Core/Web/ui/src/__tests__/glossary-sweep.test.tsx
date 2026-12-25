@@ -78,7 +78,7 @@ describe("glossary sweep (plan #74)", () => {
     const { view } = await renderAuthed();
     const c = view.container;
 
-    // Connection page: the Exit node picker in the connect bar — auto first, the nodes, this device last, in canonical words
+    // Connection page: the settings card's Exit node control — auto first, the nodes, this device last, in canonical words
     expect(optionPairs(c.querySelector<HTMLSelectElement>("#gateway-select")!)).toEqual([
       ["", "auto (first available)"],
       ["gw1", "frankfurt (10.0.0.11)"],
