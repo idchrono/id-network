@@ -4,8 +4,14 @@ title: macOS client (idnet-client-mac)
 description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, the session resolver on loopback:53 with the active network service''s DNS pointed at it (snapshotted to dns-override.json, restored on teardown/crash, proven through the system resolver), runtime pf anchors (leak guard, exit-node NAT; the app-direct pair and the retired DNS rdr anchor are cleanup-only), per-app routing by socket-owner lookup, userspace termination relay for "this device", launchd service.'
 tags: [macos, client]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-12-24T04:10:00+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-25T11:32:25Z }
 sources:
+  - id: spec-454
+    resource: https://github.com/idchrono/id-network/issues/454
+    title: 'Docs: macOS help, comments and KB still describe the retired /etc/pf.conf and /etc/resolver design — rewrite to anchors + DNS override'
+  - id: pf-leak-guard
+    resource: src/IdNet.Core/Net/PfLeakGuard.cs
+    title: 'PfLeakGuard — the macOS leak guard: the guard block loaded into the runtime anchor com.apple/000.idnet under the stock com.apple/* wildcard (load + read-back + verify + flush), and the pre-#254 /etc/pf.conf marker block as legacy cleanup only (#254)'
   - id: spec-495
     resource: https://github.com/idchrono/id-network/issues/495
     title: 'OpenWrt: the DNS redirect proof probes `.invalid`, which dnsmasq answers locally under default `boguspriv` — probe the `.idnet` zone and retry across the dnsmasq restart'
@@ -168,7 +174,7 @@ shared host.
 | `IAppFlowIdentities` | `AppFor(flow)` — the socket-owner lookup names the flow's app; the routing table's `app` rows decide its node ([#283](https://github.com/idchrono/id-network/issues/283)); `AppExitNodesUnsupported` null |
 | `AppLocalUnsupported` / `AppPaths` / `NormalizeAppId` | `AppLocalPendingReason` ("this device for app groups on macOS is awaiting verification on macOS 26") / true / the real path of a `/…` id |
 | `IAppLocalEgress` | `InstallAppDirect` / `RemoveAppDirect` / `Reflect` — the userspace `MacLocalRelay` (terminated TCP flows + UDP/ICMP over one raw-BPF egress; installs **no pf rule**; implemented; not reached while `AppLocalUnsupported` is set) |
-| `CleanupRouting()` | flushes the `/1` defaults, flushes the pf anchors still installed (leak guard, exit NAT) and the **retired** `com.apple/000.idnet-dns` anchor, strips any **pre-#254** marker block plus a **stale** app-direct pair an older run left, restores a killed session's DNS servers from `dns-override.json` (then deletes it), and clears the per-destination host/provider routes a killed run left |
+| `CleanupRouting()` | flushes the `/1` defaults, flushes the exit-NAT anchor and the **retired** `com.apple/000.idnet-dns` anchor — never the leak-guard anchor (#319: the `cleanup-routing` verb lifts it through `CleanupLeakGuardDebris` → `PfLeakGuard.Remove` unless `--keep-leak-guard`, and `uninstall-service` does too), strips any **pre-#254** marker block plus a **stale** app-direct pair an older run left, restores a killed session's DNS servers from `dns-override.json` (then deletes it), and clears the per-destination host/provider routes a killed run left |
 | `RoutingProbe` (doctor) | the server escape route must leave through a physical interface; an app-direct pf block is **expected never** — a surviving pair is a stale run ("run cleanup-routing", `MacProbe.AppDirectVerdict`) |
 | `LeakGuardProbe` (doctor) | reads the live kernel, not a file (#254): `pfctl -s info` (pf status) + `pfctl -sr` (the main ruleset's stock `anchor "com.apple/*"` attachment) + `pfctl -a com.apple/000.idnet -s rules` (the anchor's rules), judged by `MacProbe.ParseGuard`; an unattached anchor is inert, and a host `/etc/pf.conf` syntax error is appended as host state — never a guard verdict |
 

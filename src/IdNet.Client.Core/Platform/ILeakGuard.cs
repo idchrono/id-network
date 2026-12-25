@@ -15,7 +15,7 @@ namespace IdNet.Client.Platform;
 /// android-leak-guard).</para>
 /// <para>Every method is idempotent and converge-style: <see cref="Install"/> over a crashed run's leftovers rewrites them
 /// into exactly the intended state (the OS state outlives this process BY DESIGN — the guard is installed with OS-native
-/// persistence: an iptables chain, a pf config block, persistent firewall rules), and <see cref="Remove"/> is best-effort,
+/// persistence: an iptables chain, a pf anchor, persistent firewall rules), and <see cref="Remove"/> is best-effort,
 /// never throwing (a half-removed guard is retried by <c>cleanup-routing</c>, and the doctor reports what it sees).</para></remarks>
 public interface ILeakGuard
 {
