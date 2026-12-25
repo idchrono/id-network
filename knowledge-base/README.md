@@ -50,7 +50,7 @@ src/IdNet.Core/                  # shared library: protocol, crypto, mesh engine
   Security/      Totp.cs            # RFC 6238 TOTP for the server admin second factor
   Settings/      SettingsStore.cs   # versioned JSON settings document (<data|config>/settings.json), atomic tmp+move
 src/IdNet.Server/                # -> idnet-server: coordination + relay + embedded web UI + embedded mesh node (the built-in internet exit; effective once approved in Devices) (Linux, loopback-by-default web)
-  Program.cs EmbeddedServerNode.cs SecurityService.cs Net/ServerNodeIface.cs Net/PublicAddress.cs   # SecurityService: web-admin TOTP lifecycle, session store, login lockout
+  Program.cs ServerCli.cs EmbeddedServerNode.cs SecurityService.cs Net/ServerNodeIface.cs Net/PublicAddress.cs   # SecurityService: web-admin TOTP lifecycle, session store, login lockout; ServerCli: pure `--web-port` parser (default 8787) extracted from Program.cs (#545)
  Logging/       ServerLog.cs       # server log facade: live ring + SqliteLogStore
   Backup/        BackupService.cs TarGz.cs
   Maintenance/   TempFilesService.cs   # the server's declared debris classes (backup .part, data-dir *.tmp) behind GET /api/temp + POST /api/temp/clean (#237 S4); DirectoryOverlap.cs — the #315 rule between the data and backup dirs

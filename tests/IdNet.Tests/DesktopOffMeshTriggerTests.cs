@@ -31,18 +31,22 @@ public class DesktopOffMeshTriggerTests
     /// <paramref name="manifest"/> answers per manifest URL (default: a newer linux-x64 release signed with the suite's stand-in release
     /// key — every check lands an offer); <paramref name="offMeshChecker"/> rides the ctor seam (assigned BEFORE the trigger task starts)
     /// so the start-of-life check already runs the platform checker instead of the service's own.</summary>
-    private static DesktopApp NewApp(string dir, TimeSpan interval, ConcurrentQueue<string> fetched, Func<string, string?>? manifest = null, Func<Task>? offMeshChecker = null) => new(
-        Path.Combine(dir, "profiles.json"), Path.Combine(dir, "stats.json"),
-        Path.Combine(dir, "routing.json"),
-        updateSettingsPath: Path.Combine(dir, "update-settings.json"), connectionStatePath: Path.Combine(dir, "connection-state.json"),
-        updateCheckInterval: interval, // tests never wait on production's ~6 h cadence
-        manifestFetcher: url =>
-        {
-            fetched.Enqueue(url);
-            return Task.FromResult(manifest is null ? TestManifests.SignedJson(Newer, ("linux-x64", "idnet-client-linux-x64", "aa")) : manifest(url));
-        },
-        offMeshChecker: offMeshChecker)
-    { Updates = { RidProvider = () => "linux-x64" } };
+    private static DesktopApp NewApp(string dir, TimeSpan interval, ConcurrentQueue<string> fetched, Func<string, string?>? manifest = null, Func<Task>? offMeshChecker = null)
+    {
+        var app = TestClientApp.Create(
+            Path.Combine(dir, "profiles.json"), Path.Combine(dir, "stats.json"),
+            Path.Combine(dir, "routing.json"),
+            updateSettingsPath: Path.Combine(dir, "update-settings.json"), connectionStatePath: Path.Combine(dir, "connection-state.json"),
+            updateCheckInterval: interval, // tests never wait on production's ~6 h cadence
+            manifestFetcher: url =>
+            {
+                fetched.Enqueue(url);
+                return Task.FromResult(manifest is null ? TestManifests.SignedJson(Newer, ("linux-x64", "idnet-client-linux-x64", "aa")) : manifest(url));
+            },
+            offMeshChecker: offMeshChecker);
+        app.Updates.RidProvider = () => "linux-x64";
+        return app;
+    }
 
     [Fact]
     public async Task Idle_App_Runs_Exactly_One_Check_Of_The_Official_Feed_Shortly_After_Start()
@@ -212,7 +216,7 @@ public sealed class DesktopOldServerFramesSessionTests
             var profile = ProfileStore.FromClientConfig(cfg with { TcpPort = Fx.Server.TcpPort, UdpPort = Fx.Server.UdpPort });
             ProfileStore.Save([profile], profile.Id, Path.Combine(Dir, "profiles.json"));
 
-            App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
+            App = TestClientApp.Create(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
                 Path.Combine(Dir, "routing.json"), new RecordingPlatform(),
                 updateSettingsPath: SettingsPath, connectionStatePath: Path.Combine(Dir, "connection-state.json"),
                 updateCheckInterval: TimeSpan.FromHours(6), // no timer fire inside a test: every check below is the start one or a manual press
@@ -221,7 +225,6 @@ public sealed class DesktopOldServerFramesSessionTests
             App.Engine.DohProviderRoutesStatePath = Path.Combine(Dir, "doh-routes.json");
             App.Engine.LocalExitStatePath = Path.Combine(Dir, "local-exit.json");
             App.Engine.ProviderHostResolver = _ => [];
-            App.Engine.DnsBindPort = FreeLoopbackPort(); // never collide with a running client's local resolver port
         }
 
         public async Task ConnectAsync()
@@ -275,12 +278,6 @@ public sealed class DesktopOldServerFramesSessionTests
         await sc.App.CheckForUpdatesNowAsync(); // the next check…
         Assert.All(sc.Fetched.ToArray(), url => Assert.Equal(UpdateFeeds.OfficialRoot + "manifest.json", url)); // …and every one before it: the official feed only
         Assert.True(sc.Fetched.Count > before);
-    }
-
-    private static int FreeLoopbackPort()
-    {
-        using var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-        return ((IPEndPoint)probe.Client.LocalEndPoint!).Port;
     }
 
     /// <summary>Minimal recording platform (the supervisor-fixture pattern): loopback TUN pair so sessions start, everything else no-op.</summary>

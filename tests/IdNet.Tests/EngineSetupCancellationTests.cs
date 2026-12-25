@@ -32,13 +32,6 @@ public sealed class EngineSetupCancellationTests
         }
     }
 
-    /// <summary>A free loopback UDP port for this test's engine (a running client on this machine may hold LocalDnsPort).</summary>
-    private static int TakeFreeUdpPort()
-    {
-        using var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-        return ((IPEndPoint)probe.Client.LocalEndPoint!).Port; // released here — the engine binds it moments later (test-only race window)
-    }
-
     private static string TempFile(string prefix) => Path.Combine(Path.GetTempPath(), $"idnet-{prefix}-{Guid.NewGuid():N}.json");
 
     /// <summary>The OS layer under test: records every kernel-facing call in order, and can park the three setup
@@ -111,13 +104,10 @@ public sealed class EngineSetupCancellationTests
         var platform = new ParkingPlatform();
         armPark(platform);
         var stateFile = TempFile("setup-cancel");
-        var engine = new Engine(platform)
-        {
-            DnsBindPort = TakeFreeUdpPort(),
-            DohProviderRoutesStatePath = TempFile("setup-cancel-doh"),
-            LocalExitStatePath = stateFile, // never the real client state dir
-            ProviderHostResolver = _ => throw new InvalidOperationException("plain forwarding entries are dialed by number — no hostname resolution anywhere"),
-        };
+        var engine = TestClientApp.CreateEngine(platform);
+        engine.DohProviderRoutesStatePath = TempFile("setup-cancel-doh");
+        engine.LocalExitStatePath = stateFile; // never the real client state dir
+        engine.ProviderHostResolver = _ => throw new InvalidOperationException("plain forwarding entries are dialed by number — no hostname resolution anywhere");
         engine.SocketMarkEscapes = false; // the same session shape on every OS: host-routed provider, SO_MARK never assumed
         try
         {

@@ -204,7 +204,7 @@ public sealed class DiagChecksLeakGuardTests
         try
         {
             var platform = new GuardedProbePlatform();
-            var app = new DesktopApp(Path.Combine(dir, "profiles.json"), Path.Combine(dir, "stats.json"),
+            var app = TestClientApp.Create(Path.Combine(dir, "profiles.json"), Path.Combine(dir, "stats.json"),
                 Path.Combine(dir, "routing.json"), platform,
                 Path.Combine(dir, "update-settings.json"), Path.Combine(dir, "connection-state.json"),
                 desiredReconnectBackoff: _ => TimeSpan.FromHours(1));

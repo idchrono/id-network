@@ -64,12 +64,6 @@ public sealed class LegacyRuleFilesTests
         }
     }
 
-    private static int FreeLoopbackPort()
-    {
-        using var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-        return ((IPEndPoint)probe.Client.LocalEndPoint!).Port;
-    }
-
     // ---- AC 5: a packet addressed to a peer is always sent ------------------------------------------------
 
     [Fact]
@@ -144,12 +138,11 @@ public sealed class LegacyRuleFilesTests
             // A client constructed the post-#361 way: the ctor takes no accessRulesPath / portForwardsPath any
             // more and no code reads the two file names, so the files sit exactly where the old client looked
             // for them and are never touched — the session comes up with nothing applied from them.
-            var app = new DesktopApp(profilesPath, Path.Combine(dir, "stats.json"), Path.Combine(dir, "routing.json"),
+            var app = TestClientApp.Create(profilesPath, Path.Combine(dir, "stats.json"), Path.Combine(dir, "routing.json"),
                 new LoopbackPlatform(), updateSettingsPath: Path.Combine(dir, "update-settings.json"),
                 connectionStatePath: Path.Combine(dir, "connection-state.json"), updateCheckInterval: TimeSpan.FromHours(6)); // no timer fires inside a test
             app.Engine.DohProviderRoutesStatePath = Path.Combine(dir, "doh-routes.json"); // never the real client state dir
             app.Engine.LocalExitStatePath = Path.Combine(dir, "local-exit.json");
-            app.Engine.DnsBindPort = FreeLoopbackPort(); // never collide with a running client's local resolver port
 
             try
             {

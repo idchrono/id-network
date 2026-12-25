@@ -175,7 +175,16 @@ public sealed class Engine
 
     /// <param name="platform">The OS layer (TUN, routing, system DNS redirect) — the ONLY place this engine
     /// touches the kernel, so the same lifecycle runs unchanged on every supported platform.</param>
-    public Engine(IClientPlatform platform) => _platform = platform;
+    public Engine(IClientPlatform platform) : this(platform, LocalDnsPort) { }
+
+    /// <summary>Test seam: constructs the engine with a constructor-owned requested resolver bind port.
+    /// <paramref name="resolverBindPort"/> is 0 for an OS-assigned ephemeral port; production keeps
+    /// <see cref="LocalDnsPort"/> through the public constructor.</summary>
+    internal Engine(IClientPlatform platform, int resolverBindPort)
+    {
+        _platform = platform;
+        ResolverBindPort = resolverBindPort;
+    }
 
     /// <summary>The OS layer this engine drives — the web/API layer reads its name and its unsupported-feature
     /// reasons to explain platform refusals in the UI.</summary>
@@ -256,14 +265,15 @@ public sealed class Engine
 
     private RoutePolicy? _exitRouting;
 
-    /// <summary>The loopback port this engine's local resolver binds (plan server-controlled-dns). Production keeps
-    /// <see cref="LocalDnsPort"/> — tests point it at a free port so the suite never collides with a running client.</summary>
-    internal int DnsBindPort { get; set; } = LocalDnsPort;
+    /// <summary>The requested loopback port this engine's local resolver binds (plan server-controlled-dns), fixed at
+    /// construction. Production keeps <see cref="LocalDnsPort"/> (15353); tests request 0 so the OS assigns an ephemeral
+    /// port, and read the actual bound port through <see cref="LocalResolverPort"/> / <see cref="DnsStatus"/>.</summary>
+    internal int ResolverBindPort { get; }
 
     /// <summary>Test hook: replaces the Windows :53 bind-fallback selection (null in production, where
     /// <see cref="WinResolverBind.Select"/> runs when the adapter-DNS override goes live). An injected fake forces the
     /// same wiring — the chosen address as the resolver's <c>bind:</c> and <see cref="IClientPlatform.SetupDnsRedirect"/>'s
-    /// <c>serverAddress</c> — at <see cref="DnsBindPort"/>, so CI never touches netsh or port 53 and a scripted throw
+    /// <c>serverAddress</c> — at <see cref="ResolverBindPort"/>, so CI never touches netsh or port 53 and a scripted throw
     /// exercises the selection-failure degrade path.</summary>
     internal Func<int, WinResolverBind.Selection>? ResolverBindSelector { get; set; }
 
@@ -1345,18 +1355,18 @@ public sealed class Engine
         // the redirecting resolver on loopback:53. Windows does it through its adapters (plan
         // windows-exit-rules-dns-observation), macOS through the ACTIVE network service (spec #322); a busy :53 moves the
         // resolver down the platform's alias ladder, and an exhausted ladder fails the build below (a doh session then
-        // degrades to system). Every other platform keeps LocalDnsPort. A test-set DnsBindPort wins so the suite never
-        // binds :53.
+        // degrades to system). Every other platform keeps LocalDnsPort. A test-requested ResolverBindPort wins so the
+        // suite never binds :53 (0 means the OS assigns an ephemeral port).
         var systemResolverOverride = wantRedirect && _platform.DnsRedirectUsesSystemResolver; // #322: the platform points the OS resolver at us
-        var overridePort = wantRedirect && DnsBindPort == LocalDnsPort && (OperatingSystem.IsWindows() || systemResolverOverride);
+        var overridePort = wantRedirect && ResolverBindPort == LocalDnsPort && (OperatingSystem.IsWindows() || systemResolverOverride);
         var dnsPort = overridePort
             ? (OperatingSystem.IsWindows() ? WinDnsOverride.OverridePort : MacDnsOverride.OverridePort)
-            : DnsBindPort;
+            : ResolverBindPort;
         // Loopback :53 is commonly squatted (ICS svchost on 0.0.0.0:53, Win11's dnscache stub on 127.0.0.53:53, and on
         // macOS mDNSResponder owns 127.0.0.53) — plan windows-exit-rules-dns-observation + spec #322: a fallback chain
         // picks the address the resolver CAN actually hold, the resolver binds exactly that, and the override below points
         // the system at the same address instead of assuming 127.0.0.1. A test-injected selector exercises the identical
-        // wiring at DnsBindPort, so CI never touches netsh, port 53 or a real network service.
+        // wiring at ResolverBindPort, so CI never touches netsh, port 53 or a real network service.
         var needBindSelect = wantRedirect && (ResolverBindSelector is not null || overridePort || systemResolverOverride);
 
         try

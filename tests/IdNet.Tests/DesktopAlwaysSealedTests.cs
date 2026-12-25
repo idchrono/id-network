@@ -32,12 +32,11 @@ public sealed class DesktopAlwaysSealedTests
                 $$"""{"Profiles":[{"Id":"p1","Name":"always-seal","Host":"127.0.0.1","TcpPort":{{fx.Server.TcpPort}},"UdpPort":{{fx.Server.UdpPort}},"ServerPubHex":"{{cfg.ServerPubHex}}","NodeKeyHex":"{{cfg.NodeKeyHex}}","ClientId":"{{cfg.ClientId}}","Network":"{{cfg.Network}}","DeviceName":""}],"Active":"p1"}""");
 
             var platform = new RecordingPlatform();
-            var app = new DesktopApp(profilesPath, Path.Combine(dir, "stats.json"),
+            var app = TestClientApp.Create(profilesPath, Path.Combine(dir, "stats.json"),
                 Path.Combine(dir, "routing.json"), platform, Path.Combine(dir, "update-settings.json"));
             app.Engine.DohProviderRoutesStatePath = Path.Combine(dir, "doh-routes.json");
             app.Engine.LocalExitStatePath = Path.Combine(dir, "local-exit.json");
             app.Engine.ProviderHostResolver = _ => [];
-            app.Engine.DnsBindPort = FreeLoopbackPort(); // never collide with a running client's local resolver port
 
             var baseline = AppLog.Snapshot().Split('\n');
             try
@@ -63,12 +62,6 @@ public sealed class DesktopAlwaysSealedTests
             }
         }
         finally { try { Directory.Delete(dir, true); } catch { /* temp cleanup */ } }
-    }
-
-    private static int FreeLoopbackPort()
-    {
-        using var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-        return ((IPEndPoint)probe.Client.LocalEndPoint!).Port;
     }
 
     /// <summary>Minimal recording platform (the supervisor-fixture pattern): loopback TUN pair so sessions start, everything else no-op.</summary>

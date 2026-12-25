@@ -163,19 +163,12 @@ public sealed class ExitNatSessionTeardownTests
         File.WriteAllText(profilesPath,
             $$"""{"Profiles":[{"Id":"p1","Name":"{{name}}","Host":"127.0.0.1","TcpPort":{{fx.Server.TcpPort}},"UdpPort":{{fx.Server.UdpPort}},"ServerPubHex":"{{cfg.ServerPubHex}}","NodeKeyHex":"{{cfg.NodeKeyHex}}","ClientId":"{{cfg.ClientId}}","Network":"{{cfg.Network}}","DeviceName":""}],"Active":"p1"}""");
         platform = new ExitNatPlatform();
-        var app = new DesktopApp(profilesPath, Path.Combine(dir, "stats.json"),
+        var app = TestClientApp.Create(profilesPath, Path.Combine(dir, "stats.json"),
             Path.Combine(dir, "routing.json"), platform, Path.Combine(dir, "update-settings.json"));
         app.Engine.DohProviderRoutesStatePath = Path.Combine(dir, "doh-routes.json");
         app.Engine.LocalExitStatePath = Path.Combine(dir, "local-exit.json");
         app.Engine.ProviderHostResolver = _ => [];
-        app.Engine.DnsBindPort = FreeLoopbackPort();
         return (app, dir);
-    }
-
-    private static int FreeLoopbackPort()
-    {
-        using var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-        return ((IPEndPoint)probe.Client.LocalEndPoint!).Port;
     }
 
     /// <summary>Recording platform with the two NAT seams #247 cares about: setup and teardown counters.</summary>
