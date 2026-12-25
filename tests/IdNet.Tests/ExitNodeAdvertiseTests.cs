@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Sockets;
 using IdNet.Client.Platform;
 using IdNet.Client.Tunnel;
 using IdNet.Core.Tun;
@@ -21,13 +20,10 @@ public sealed class ExitNodeAdvertiseTests
         await using var fx = MeshServerFixture.Create();
 
         var platform = new ExitRolePlatform();
-        var engine = new Engine(platform)
-        {
-            DohProviderRoutesStatePath = Path.Combine(Path.GetTempPath(), $"idnet-exit-adv-doh-{Guid.NewGuid():N}.json"),
-            LocalExitStatePath = Path.Combine(Path.GetTempPath(), $"idnet-exit-adv-le-{Guid.NewGuid():N}.json"),
-            DnsBindPort = FreeUdpPort(), // the role forces system DNS — no resolver work, but keep off the real client port
-            ProviderHostResolver = _ => [],
-        };
+        var engine = TestClientApp.CreateEngine(platform);
+        engine.DohProviderRoutesStatePath = Path.Combine(Path.GetTempPath(), $"idnet-exit-adv-doh-{Guid.NewGuid():N}.json");
+        engine.LocalExitStatePath = Path.Combine(Path.GetTempPath(), $"idnet-exit-adv-le-{Guid.NewGuid():N}.json");
+        engine.ProviderHostResolver = _ => [];
         try
         {
             var (cfg, _) = fx.Mint();
@@ -49,12 +45,6 @@ public sealed class ExitNodeAdvertiseTests
             await engine.DisconnectAsync();
             engine.Shutdown();
         }
-    }
-
-    private static int FreeUdpPort()
-    {
-        using var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-        return ((IPEndPoint)probe.Client.LocalEndPoint!).Port;
     }
 
     /// <summary>Minimal engine platform (the DesktopAlwaysSealedTests shape): loopback TUN, role supported, NAT counted.</summary>

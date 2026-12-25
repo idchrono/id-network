@@ -38,7 +38,7 @@ public sealed class DesiredConnectionStateTests
             Dir = Directory.CreateTempSubdirectory("idnet-desired-").FullName;
             ConnectionStatePath = Path.Combine(Dir, "connection-state.json");
             Platform = new RecordingPlatform(); // CreateTun records every call — the restore tests' observability of "a connect was really attempted"
-            App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
+            App = TestClientApp.Create(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
                 Path.Combine(Dir, "routing.json"), Platform,
                 Path.Combine(Dir, "update-settings.json"), ConnectionStatePath);
             // Keep every engine-side state file out of the real user config dir (same discipline as FullTunnelEngineTests):
