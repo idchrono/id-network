@@ -12,7 +12,7 @@ namespace IdNet.Core.Net;
 /// runtime and verified present in the kernel ruleset before "armed" is reported, so it survives the death of the tunnel —
 /// a crashed session leaves the block, not a physical route — while never rewriting or reloading the host's
 /// <c>/etc/pf.conf</c> (macOS 26 refuses a whole-file <c>pfctl -f</c> on a live pf, and the host file may not parse at all).
-/// <para/>The block COEXISTS with <see cref="PfDnsRedirect"/>'s and <see cref="PfNat"/>'s marker pairs; the anchor is a child
+/// <para/>The block COEXISTS with <see cref="PfNat"/>'s anchor (com.apple/000.idnet-nat) and the retired DNS anchor; the anchor is a child
 /// of the stock <c>anchor "com.apple/*"</c> wildcard, named to sort before Apple's own children, so our passes and
 /// catch-all block are evaluated first (pf is first-match). The old marker block in <c>/etc/pf.conf</c> is legacy cleanup
 /// only — <see cref="Remove"/> strips it once, byte-for-byte safely, and reloads the file only when it actually changed.
@@ -161,7 +161,7 @@ public static class PfLeakGuard
         catch { return false; }
     }
 
-    /// <summary>The marker-delimited guard block as written into the pf config (exposed for tests). Order is load-bearing:
+    /// <summary>The guard block loaded into the anchor (its marker lines stay as comments) — exposed for tests. Order is load-bearing:
     /// pf is first-match, so every pass stands before the catch-all block, and <c>quick</c> on each rule stops the
     /// evaluation from diving into foreign anchors that could pass the dropped traffic.</summary>
     internal static string Block(GuardPolicy policy)
