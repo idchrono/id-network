@@ -4,8 +4,11 @@ title: OpenWrt client (idnet-client-openwrt)
 description: 'The OpenWrt router client on the shared Client.Core: the router joins the mesh as an ordinary member and full-tunnels its home LAN (MASQUERADE to its own overlay IP + a FORWARD leak guard for IPv4 and IPv6), dnsmasq upstream → session resolver → WAN resolvers, procd/UCI service lifecycle, a hybrid LuCI app (native overview/service, SPA iframe deep pages) over a CORS origin allowlist, musl self-contained publish (aarch64-only since #387) and the openwrt-arm64 release-manifest key (#380).'
 tags: [client, openwrt, router, luci, procd, uci, musl, gateway, leak-guard, dns]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T10:35:00Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T18:16:55Z }
 sources:
+  - id: spec-464
+    resource: https://github.com/idchrono/id-network/issues/464
+    title: 'LuCI: Connect and Disconnect re-render the Overview into a detached node and add a 5 s poll per press — refresh the table in place'
   - id: spec-452
     resource: https://github.com/idchrono/id-network/issues/452
     title: 'OpenWrt: offload and dnsmasq snapshots are written non-atomically and a broken one is never recovered — write atomically (ServiceFiles.WriteSecretFile), recover safely (pure parse helpers, the redirect signature, the named re-enable Warns)'
@@ -69,12 +72,18 @@ sources:
   - id: packaging
     resource: packaging/openwrt/README.md
     title: the manual ipk recipes (no opkg feed) — idnet-client-openwrt Makefile (kmod-tun, ip-full, iptables-nft, kmod-nft-nat, ca-bundle, libstdcpp6, libgcc1) + the separate luci-app-idnet (rpcd token ACL, menu, views)
+  - id: luci-overview
+    resource: packaging/openwrt/luci-app-idnet/htdocs/luci-static/resources/view/idnet/overview.js
+    title: 'the native LuCI Overview view — live /api/state table with Connect/Disconnect over the rpcd token; the #464 in-place refresh: one refresh() re-reads /api/state and rewrites the five value cells, shared by the once-per-page-load 5 s poll and both buttons, never a re-render'
   - id: build
     resource: scripts/build.sh
     title: publish_openwrt — linux-musl-arm64 self-contained single-file publish (the x64 build left with #387), canonical name, --no-openwrt, .release-stamp openwrt-arm64 entry
   - id: tests
     resource: tests/IdNet.Tests/OpenWrtGatewayTests.cs
     title: the off-host pins — OpenWrtGatewayTests / OpenWrtDnsTests / OpenWrtSystemDnsTests / OpenWrtServiceTests / OpenWrtPlatformTests / OpenWrtInstallerTests / OpenWrtReleaseTests / ClientWebCorsTests (+ the additive DesktopWebApiTests / ReleasePublisherTests cases)
+  - id: packaging-tests
+    resource: tests/IdNet.Tests/OpenWrtPackagingTests.cs
+    title: 'OpenWrtPackagingTests — the static pin over the LuCI views (#464): every dom.content() call passes a node and children, no view calls self.render()/this.render() (LuCI mounts render()''s return value once), and overview.js registers exactly one poll.add()'
 ---
 
 # Purpose
@@ -319,6 +328,14 @@ and the per-run token then matters).
   `/api/*` with the Bearer token) and **Service** (UCI `enabled`/`web_host` via rpcd `uci`), while **Advanced
   UI** embeds the existing SPA in an iframe (`http://<web_host>:8788/?token=…` — the SPA's own boot path; one UI
   logic, no second rules UI outside `@idnet/ui`).
+- **The Overview refreshes in place** (#464): LuCI calls a view's `render()` once per page load and mounts what
+  it returns, so the Overview never re-renders itself — one `refresh()` re-reads `/api/state` and rewrites the
+  five value cells, registered once per page load as the 5 s poll, and Connect and Disconnect call it right
+  after their request, so the State row reads the new state as soon as the button re-enables (`/api/connect`
+  answers before the session is up: usually `connecting`, the poll moves it on within 5 s). The pre-#464
+  handlers rebuilt the page into a detached node (`dom.content` with one argument puts nothing on screen) and
+  added one poll per press. `OpenWrtPackagingTests.Luci_Views_Render_Once_And_Poll_Once` pins the pattern
+  statically — there is no runtime harness for LuCI's `view`/`rpc`/`ui`/`poll`/`dom`.
 - **Token access** — the rpcd plugin `/usr/libexec/rpcd/idnet` exposes `token` (the 0600 `web-token` file +
   `web_host`) and `restart` under a **root-only ACL** (`luci-app-idnet.json`); the token is never exposed to a
   non-root LuCI session and never lives in UCI.
@@ -428,6 +445,8 @@ loop (the file is cleared, so the leftovers probe and Network reset stop reporti
 Off-host command-string and renderer pins (NetConfig-style, no router needed): `OpenWrtGatewayTests`,
 `OpenWrtDnsTests`, `OpenWrtSystemDnsTests`, `OpenWrtServiceTests`, `OpenWrtPlatformTests`,
 `OpenWrtReleaseTests` (the additive manifest goldens — canonical bytes unchanged for existing platforms),
+`OpenWrtPackagingTests` (the static pin over the LuCI views — every `dom.content()` call takes a node and
+children, no view re-renders itself, `overview.js` registers exactly one poll — #464),
 `ClientWebCorsTests` (the allowlist boundary) and the additive `DesktopWebApiTests` cases (`OpenWrtInstallerTests`
 and `ReleasePublisherTests` were deleted with their subjects by #461). Device/integration cases (reboot, fw4
 reload, offload, LuCI) follow the specification's acceptance criteria.

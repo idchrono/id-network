@@ -7,8 +7,9 @@
 # Runs install.ps1 in a child PowerShell process per case with stubbed Invoke-WebRequest, Get-FileHash, admin check and
 # artifact invocation. The assertions cover: selecting win-x64 from the official manifest, forwarding --join (from
 # IDNET_JOIN) and --dry-run, refusing non-elevated runs, missing entries, malformed/unfetchable manifests, non-https
-# URLs and SHA-256 mismatches before execution. Prints PASS/FAIL per check; exits non-zero on failure. Requires
-# PowerShell 7+ (pwsh).
+# URLs and SHA-256 mismatches before execution, and the `irm | iex` contract of spec #462: a refusal keeps the host
+# alive with $LASTEXITCODE set, and a successful run leaves the session clean (no leftover functions, default
+# $ErrorActionPreference). Prints PASS/FAIL per check; exits non-zero on failure. Requires PowerShell 7+ (pwsh).
 
 $ErrorActionPreference = 'Stop'
 
@@ -70,7 +71,8 @@ $badManifest = Join-Path $work 'bad.json'
 [System.IO.File]::WriteAllText($badManifest, '{"latest":"' + $version + '","versions":[{"version":')
 
 # The harness stubs the two .NET-dependent functions (admin check and artifact invocation) in an in-memory copy of
-# install.ps1; the cmdlets are shadowed by functions in the child runner below.
+# install.ps1; the cmdlets are shadowed by the functions in cmdlet-stubs.ps1, dot-sourced by the child runner (file
+# runs) and by the -Command child (iex runs).
 $adminPattern = '(?ms)^function Test-IdnetAdministrator[^\r\n]*\{.*?^\}'
 $installerPattern = '(?ms)^function Invoke-IdnetInstaller[^\r\n]*\{.*?^\}'
 $adminStub = @'
@@ -83,6 +85,7 @@ function Invoke-IdnetInstaller([string]$Path, [string[]]$Arguments) {
     if ($env:FAKE_INVOKE_LOG) {
         [System.IO.File]::WriteAllText($env:FAKE_INVOKE_LOG, ($Arguments -join ' '))
     }
+    return 0
 }
 '@
 $source = [System.IO.File]::ReadAllText($installPs1)
@@ -93,9 +96,8 @@ $modified = [regex]::Replace($modified, $installerPattern, $installerStub.Replac
 $modifiedScript = Join-Path $work 'install-under-test.ps1'
 [System.IO.File]::WriteAllText($modifiedScript, $modified)
 
-$runnerPath = Join-Path $work 'runner.ps1'
-$runner = @'
-param([switch]$DryRun)
+$stubsPath = Join-Path $work 'cmdlet-stubs.ps1'
+$cmdletStubs = @'
 function Invoke-WebRequest {
     param([string]$Uri, [string]$OutFile, [switch]$UseBasicParsing)
     if (-not $OutFile) {
@@ -111,6 +113,13 @@ function Get-FileHash {
     if ($env:FAKE_HASH_MODE -eq 'fail') { throw 'simulated hash failure' }
     return [pscustomobject]@{ Algorithm = $Algorithm; Hash = $env:FAKE_HASH; Path = $Path }
 }
+'@
+[System.IO.File]::WriteAllText($stubsPath, $cmdletStubs)
+
+$runnerPath = Join-Path $work 'runner.ps1'
+$runner = @'
+param([switch]$DryRun)
+. $env:FAKE_STUBS
 $global:LASTEXITCODE = 0
 try {
     if ($DryRun) { & $env:FAKE_SCRIPT -DryRun } else { & $env:FAKE_SCRIPT }
@@ -132,6 +141,7 @@ function New-Case {
     [System.IO.File]::WriteAllText($script:WebLog, '')
     [System.IO.File]::WriteAllText($script:InvokeLog, '')
     $env:FAKE_SCRIPT = $modifiedScript
+    $env:FAKE_STUBS = $stubsPath
     $env:FAKE_ADMIN = '1'
     $env:FAKE_MANIFEST = $mainManifest
     $env:FAKE_MANIFEST_MODE = 'ok'
@@ -151,6 +161,20 @@ function Invoke-Case {
     $ErrorActionPreference = 'Continue'
     try {
         $script:Output = (& $pwsh @childArgs 2>&1 | Out-String)
+        $script:Rc = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $previousPreference
+    }
+}
+
+# Runs a command text in a child pwsh via -Command (not -File): inside a file $MyInvocation.MyCommand.Path is the
+# runner's path, so an install.ps1 file run would exit and never reach the assertions that follow the script.
+function Invoke-CommandText([string]$CommandText) {
+    $previousPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $script:Output = (& $pwsh -NoProfile -NonInteractive -Command $CommandText 2>&1 | Out-String)
         $script:Rc = $LASTEXITCODE
     }
     finally {
@@ -232,6 +256,38 @@ try {
     Check 'install.ps1: a non-https artifact URL is refused before downloading it' (
         $script:Rc -ne 0 -and (Read-Log $script:WebLog).Trim() -eq '' -and (Read-Log $script:InvokeLog).Trim() -eq '' -and
         (Has-Text $script:Output 'non-https') -and (Has-Text $script:Output $releasesUrl))
+
+    # 9. iex refusal keeps the host (spec #462): the stubbed script piped through Invoke-Expression in a child
+    #    process reports the elevation error, the sentinel still runs and $LASTEXITCODE is 1.
+    New-Case
+    $env:FAKE_ADMIN = '0'
+    $iexRefusal = @"
+. '$stubsPath'
+Get-Content -Raw -LiteralPath '$modifiedScript' | Invoke-Expression
+'STILL-RUNNING'
+'EXITCODE=' + `$global:LASTEXITCODE
+"@
+    Invoke-CommandText $iexRefusal
+    Check 'install.ps1: an iex refusal keeps the host alive, reports the elevation error and leaves $LASTEXITCODE 1' (
+        (Has-Text $script:Output 'elevated PowerShell') -and (Has-Text $script:Output 'STILL-RUNNING') -and
+        (Has-Text $script:Output 'EXITCODE=1') -and (Has-Text $script:Output $releasesUrl))
+
+    # 10. iex leaves the session clean (spec #462): after a successful stubbed run $ErrorActionPreference is still
+    #     the default Continue, none of the script's functions are left behind and the exit code is the installer's.
+    New-Case
+    $iexClean = @"
+. '$stubsPath'
+Get-Content -Raw -LiteralPath '$modifiedScript' | Invoke-Expression
+'STILL-RUNNING'
+'ERRORPREF=' + `$ErrorActionPreference
+'LEFTOVERS=' + @(Get-Command Fail, Install-Idnet, Test-IdnetAdministrator, Invoke-IdnetInstaller -ErrorAction SilentlyContinue).Count
+'EXITCODE=' + `$global:LASTEXITCODE
+"@
+    Invoke-CommandText $iexClean
+    Check 'install.ps1: a successful iex run leaves the session clean and the exit code set' (
+        (Has-Text $script:Output 'STILL-RUNNING') -and (Has-Text $script:Output 'ERRORPREF=Continue') -and
+        (Has-Text $script:Output 'LEFTOVERS=0') -and (Has-Text $script:Output 'EXITCODE=0') -and
+        (Read-Log $script:InvokeLog).Trim() -eq 'install-service')
 
     if ($script:Fails -eq 0) {
         Write-Host ''
