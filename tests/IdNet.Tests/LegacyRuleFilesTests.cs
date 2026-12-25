@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Net;
-using System.Net.Sockets;
 using IdNet.Client;
 using IdNet.Client.App;
 using IdNet.Client.Platform;

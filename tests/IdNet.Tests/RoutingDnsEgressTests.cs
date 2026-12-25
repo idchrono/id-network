@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Http;
-using System.Net.Sockets;
 using IdNet.Client;
 using IdNet.Client.Platform;
 using IdNet.Client.Tunnel;
