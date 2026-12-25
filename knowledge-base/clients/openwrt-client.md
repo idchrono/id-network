@@ -4,8 +4,11 @@ title: OpenWrt client (idnet-client-openwrt)
 description: 'The OpenWrt router client on the shared Client.Core: the router joins the mesh as an ordinary member and full-tunnels its home LAN (MASQUERADE to its own overlay IP + a FORWARD leak guard for IPv4 and IPv6), dnsmasq upstream → session resolver → WAN resolvers, procd/UCI service lifecycle, a hybrid LuCI app (native overview/service, SPA iframe deep pages) over a CORS origin allowlist, musl self-contained publish (aarch64-only since #387) and the openwrt-arm64 release-manifest key (#380).'
 tags: [client, openwrt, router, luci, procd, uci, musl, gateway, leak-guard, dns]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-12-24T04:10:00+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T10:35:00Z }
 sources:
+  - id: spec-452
+    resource: https://github.com/idchrono/id-network/issues/452
+    title: 'OpenWrt: offload and dnsmasq snapshots are written non-atomically and a broken one is never recovered — write atomically (ServiceFiles.WriteSecretFile), recover safely (pure parse helpers, the redirect signature, the named re-enable Warns)'
   - id: spec-495
     resource: https://github.com/idchrono/id-network/issues/495
     title: 'OpenWrt: the DNS redirect proof probes `.invalid`, which dnsmasq answers locally under default `boguspriv` — probe the `.idnet` zone and retry across the dnsmasq restart'
@@ -187,8 +190,12 @@ with fw4 as a UCI **zone `idnet`** (`device 'idnet+'`) plus a `lan → idnet` fo
 - **Flow offload** — fw4 flow offloading bypasses netfilter hooks for offloaded flows, so while the guard is
   armed both UCI toggles (`firewall.@defaults[0].flow_offloading` / `flow_offloading_hw`) are set to 0,
   committed and fw4 reloaded. The operator's values are snapshotted to `<config dir>/openwrt-offload.json`
-  BEFORE the disable (persisted, so a crashed run is restorable) and restored on release; a failed disable
-  Warns ("offloaded flows may bypass the guard") but never fakes the armed state. Accepted trade-off: no
+  BEFORE the disable — through `ServiceFiles.WriteSecretFile` (#452: temp file, flushed, renamed — a crash
+  mid-write can never leave a partial snapshot) — persisted so a crashed run is restorable, and restored on
+  release; a failed disable Warns ("offloaded flows may bypass the guard") but never fakes the armed state.
+  An UNREADABLE snapshot never loops (#452): the arm Warns (naming the one-line re-enable), deletes it,
+  re-captures the live toggles and re-saves; the release leaves the toggles as they are, deletes the file and
+  Warns the re-enable commands. Accepted trade-off: no
   offload acceleration while the tunnel is the intended path — the kill-switch promise outranks throughput.
 
 Every command string lives in this one ops class, pure and testable NetConfig-style (the builders take data
@@ -209,12 +216,21 @@ LAN client → dnsmasq (:53) → session resolver (<loopback>#<port>) → idnet.
 ```
 
 - **Install** (`SetupDnsRedirect` → `OpenWrtDns.InstallUpstream`): snapshot `dhcp.@dnsmasq[0]`'s `noresolv` +
-  `server` list to `<config dir>/openwrt-dns.json` first, then `noresolv=1`, replace the server list with the
+  `server` list to `<config dir>/openwrt-dns.json` first — through `ServiceFiles.WriteSecretFile` (#452: temp
+  file, flushed, renamed — a crash mid-write can never leave a partial snapshot) — then `noresolv=1`, replace
+  the server list with the
   single `<resolverAddress>#<port>` upstream (the address/port the resolver ACTUALLY bound — never assumed
-  `127.0.0.1:53`), `uci commit dhcp`, restart dnsmasq. A failed install restores the snapshot and throws — the
+  `127.0.0.1:53`), `uci commit dhcp`, restart dnsmasq. An existing snapshot that will not parse (#452 — a
+  partial write or a power cut) is recaptured from the live dnsmasq config (`RecaptureSnapshot`: stock over a
+  stuck idnet redirect, the operator's own section otherwise) and re-saved atomically. A failed install
+  restores the snapshot and throws — the
   engine degrades the session to system DNS.
 - **Restore** (`TeardownDnsRedirect`, a failed install, `cleanup-routing`): the captured `noresolv` (unset →
-  delete) and server list back, commit, restart. The router is never left without upstreams.
+  delete) and server list back, commit, restart. The router is never left without upstreams. An UNREADABLE
+  snapshot never loops (#452, `RestorePlan`): the live section is read, and idnet's redirect signature
+  (`LooksRedirected` — `noresolv='1'` and every server a loopback `address#port`) decides between the stock
+  reset (a stuck redirect — the Warn names the re-add) and leaving the operator's own config alone; the file
+  is deleted either way.
 - **WAN resolver detection** (`DetectSystemDns` → `OpenWrtSystemDns.Detect`): the WAN-side servers netifd writes
   to `/tmp/resolv.conf.auto`, with a `ubus call network.interface.wan status` `dns-server` fallback — **never
   dnsmasq's loopback** (that would loop the chain; the #352 fixed-egress contract,
@@ -359,7 +375,10 @@ desire owns it); only the manual `cleanup-routing` removes it (unless `--keep-le
 `RoutingLeftoversPresent` probes the reused routing markers, the gateway chains, the dnsmasq snapshot and the offload snapshot (guard-gated);
 `NetworkResetUnavailableReason` names root when unprivileged (the Diagnostics → Network settings reset gate,
 #337). The offload snapshot (`openwrt-offload.json`) and the DNS snapshot (`openwrt-dns.json`) persist under the
-state dir so a crashed run's changes are restorable; an absent snapshot means idnet owns nothing.
+state dir so a crashed run's changes are restorable — both written through `ServiceFiles.WriteSecretFile`
+(#452: temp file, flushed, renamed, so a partial file can never exist); an absent snapshot means idnet owns
+nothing, and an UNREADABLE one gets the explicit recovery of the install/restore sections above instead of a
+loop (the file is cleared, so the leftovers probe and Network reset stop reporting it).
 
 # Dependencies
 

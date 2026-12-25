@@ -92,6 +92,64 @@ public static class OpenWrtDns
     private static List<string> Unquote(string value) =>
         [.. Regex.Matches(value, "'([^']*)'").Select(m => m.Groups[1].Value)];
 
+    /// <summary>Parses the persisted snapshot file (#452): the record, or <c>null</c> for empty, truncated or
+    /// non-JSON text — a partial write (ENOSPC mid-write, a power cut) must never read as "idnet owns nothing"
+    /// nor as a snapshot, so the recovery rules decide instead.</summary>
+    public static DnsSnapshot? ParseSnapshotFile(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<DnsSnapshot>(text);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The OpenWrt default dnsmasq state (no <c>noresolv</c>, no server list) — what a stuck redirect
+    /// resets to when the snapshot that would restore the operator's own upstreams is unreadable.</summary>
+    public static DnsSnapshot StockSnapshot => new(null, []);
+
+    /// <summary>Whether a live dnsmasq section carries idnet's redirect signature (#452): <c>noresolv='1'</c> and
+    /// every server a loopback <c>address#port</c> upstream — exactly what <see cref="InstallCommands"/> writes.
+    /// Anything else is the operator's own config, never idnet's to reset.</summary>
+    public static bool LooksRedirected(DnsSnapshot live) =>
+        live.NoResolv == "1"
+        && live.Servers.All(s =>
+        {
+            var hash = s.IndexOf('#');
+            if (hash <= 0)
+            {
+                return false;
+            }
+
+            return IPAddress.TryParse(s[..hash], out var address)
+                && IPAddress.IsLoopback(address)
+                && int.TryParse(s[(hash + 1)..], out var port)
+                && port is > 0 and <= 65535;
+        });
+
+    /// <summary>The restore plan for a teardown / <c>cleanup-routing</c> (#452): a parsable snapshot restores
+    /// exactly what it captured; an unparsable one restores the stock dnsmasq ONLY while the live section carries
+    /// the redirect signature (a stuck idnet redirect), and plans nothing when the operator's own config stands —
+    /// their upstreams were never changed, so they are never wiped.</summary>
+    public static IReadOnlyList<NetCommand> RestorePlan(DnsSnapshot? saved, DnsSnapshot live) =>
+        saved is not null
+            ? RestoreCommands(saved)
+            : LooksRedirected(live) ? RestoreCommands(StockSnapshot) : [];
+
+    /// <summary>What a recaptured snapshot holds when the previous one is unreadable (#452): the stock dnsmasq
+    /// over a live redirect (a crashed run's stuck state), the live section otherwise — the operator's own
+    /// upstreams are snapshotted, never overwritten with stock.</summary>
+    public static DnsSnapshot RecaptureSnapshot(DnsSnapshot live) =>
+        LooksRedirected(live) ? StockSnapshot : live;
+
     // ---- production execution -----------------------------------------------------------------------------------
 
     /// <summary>Point dnsmasq at the session resolver (snapshot first, then converge the upstream). Needs root.
@@ -106,8 +164,15 @@ public static class OpenWrtDns
             if (!File.Exists(SnapshotPath))
             {
                 var snapshot = ParseSnapshot(Capture("uci", "show dhcp.@dnsmasq[0]"));
-                ServiceFiles.EnsureDirectory(ConfigPaths.Directory);
-                File.WriteAllText(SnapshotPath, JsonSerializer.Serialize(snapshot));
+                SaveSnapshot(snapshot);
+            }
+            else if (ParseSnapshotFile(File.ReadAllText(SnapshotPath)) is null)
+            {
+                // An unparsable snapshot (#452 — a partial write or a power cut): the live section decides what
+                // the snapshot must hold, and the atomic writer replaces the broken file in one rename.
+                var live = ParseSnapshot(Capture("uci", "show dhcp.@dnsmasq[0]"));
+                SaveSnapshot(RecaptureSnapshot(live));
+                AppLog.Warn("dns: the saved dnsmasq snapshot was unreadable — recaptured from the live dnsmasq config");
             }
 
             NetConfig.RunAll(InstallCommands(address, localPort));
@@ -120,8 +185,10 @@ public static class OpenWrtDns
         }
     }
 
-    /// <summary>Restore the operator's dnsmasq upstreams from the snapshot (best effort, never throws) — session
-    /// teardown, a failed install, and <c>cleanup-routing</c>. Absent snapshot = nothing we own.</summary>
+    /// <summary>Restores the operator's dnsmasq upstreams from the snapshot (best effort, never throws) — session
+    /// teardown, a failed install, and <c>cleanup-routing</c>. Absent snapshot = nothing we own. An unparsable
+    /// snapshot never loops (#452): the live section is read, and the redirect signature decides between the stock
+    /// reset (a stuck idnet redirect) and leaving the operator's config alone; the file is deleted either way.</summary>
     public static void Restore()
     {
         try
@@ -131,20 +198,40 @@ public static class OpenWrtDns
                 return;
             }
 
-            var snapshot = JsonSerializer.Deserialize<DnsSnapshot>(File.ReadAllText(SnapshotPath));
+            var snapshot = ParseSnapshotFile(File.ReadAllText(SnapshotPath));
             if (snapshot is not null)
             {
                 NetConfig.RunAll(RestoreCommands(snapshot));
+                File.Delete(SnapshotPath);
+                AppLog.Info("dns: dnsmasq upstreams restored (the session resolver redirect is gone)");
+                return;
+            }
+
+            var live = ParseSnapshot(Capture("uci", "show dhcp.@dnsmasq[0]"));
+            var plan = RestorePlan(null, live);
+            if (plan.Count > 0)
+            {
+                NetConfig.RunAll(plan);
+                AppLog.Warn("dns: the saved dnsmasq snapshot was unreadable — dnsmasq was reset to the stock config (noresolv and the server list removed); re-add your own upstreams: uci add_list dhcp.@dnsmasq[0].server=<upstream>; uci commit dhcp; /etc/init.d/dnsmasq restart");
+            }
+            else
+            {
+                AppLog.Warn("dns: the saved dnsmasq snapshot was unreadable, but the live dnsmasq config is not idnet's redirect — left untouched");
             }
 
             File.Delete(SnapshotPath);
-            AppLog.Info("dns: dnsmasq upstreams restored (the session resolver redirect is gone)");
         }
         catch (Exception ex)
         {
-            AppLog.Warn($"dns: could not restore dnsmasq upstreams ({ex.Message}) — restore manually: uci revert dhcp; /etc/init.d/dnsmasq restart");
+            AppLog.Warn($"dns: could not restore dnsmasq upstreams ({ex.Message}) — restore manually: uci -q delete dhcp.@dnsmasq[0].noresolv; uci -q delete dhcp.@dnsmasq[0].server; uci commit dhcp; /etc/init.d/dnsmasq restart — then re-add your own upstreams");
         }
     }
+
+    /// <summary>The snapshot save (#452): through <see cref="ServiceFiles.WriteSecretFile"/> — a temp file in the
+    /// same directory, flushed and renamed over the target, so a crash mid-write can never leave a partial
+    /// snapshot and "the file exists" again means "a complete snapshot was saved before the change".</summary>
+    private static void SaveSnapshot(DnsSnapshot snapshot) =>
+        ServiceFiles.WriteSecretFile(SnapshotPath, JsonSerializer.Serialize(snapshot));
 
     /// <summary>The cleanup-routing leftovers probe: true when we own a dnsmasq change (the snapshot stands). A
     /// crashed run's redirect is restorable exactly while this file exists.</summary>
