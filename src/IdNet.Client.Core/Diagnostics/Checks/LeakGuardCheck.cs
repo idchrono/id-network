@@ -12,6 +12,9 @@ namespace IdNet.Client.Diagnostics.Checks;
 /// refreshes at the next session). Not armed while a block stands is debris (fail, cleanup-routing drains it); not armed and
 /// nothing installed is the honest idle state — UNLESS the arm itself failed for a standing connect desire (issue #177): the
 /// quiet pass hid the pfctl-bug session running unprotected, so a failed arm now FAILS beside the armed-but-open row.
+/// Armed WITH a remembered arm error (#449 — the Linux install's partial shape: the IPv4 half stands, the IPv6 half
+/// failed, and the lifecycle keeps the arm) FAILS as its own row: part of the block is missing, so some traffic may
+/// leave direct.
 /// The layer runs before Server on purpose: while the guard holds, "the server
 /// is unreachable" reads very differently — and nothing may hide this check behind a lower gate.</summary>
 public sealed class LeakGuardCheck : IDiagCheck
@@ -68,6 +71,16 @@ public sealed class LeakGuardCheck : IDiagCheck
                 return Result(DiagStatus.Fail,
                     "leak guard armed but egress is not blocked — traffic is leaving direct",
                     "reconnect (the guard re-installs at the Connect press) or restart the client; the doctor treats an armed-but-open guard as the leak this feature exists to catch. Detail: " + observed.Detail);
+            }
+
+            if (armError is not null)
+            {
+                // #449: the partial install KEPT the arm — the IPv4 half stands while the IPv6 half is missing, and the
+                // intent carries the remembered error. A clean pass would hide the missing half; the debris and
+                // failed-arm rows belong to not-armed intents, so this is its own FAIL.
+                return Result(DiagStatus.Fail,
+                    "leak guard armed, but part of its install failed — some traffic may be leaving direct",
+                    "reconnect (the guard re-installs at the Connect press) or restart the client; part of the block is missing. Arm error: " + armError);
             }
 
             if (!observed.AllowListMatches)

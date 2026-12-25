@@ -865,6 +865,20 @@ public sealed class DesktopApp
                 AppLog.Info("leak guard armed: internet blocked, LAN stays reachable — until Disconnect (the tunnel is the exception)");
                 ResyncCarveOuts(); // spec #373: after the success record — its own failure path must never rewrite the arm verdict
             }
+            catch (PartialGuardInstallException ex)
+            {
+                // #449: the IPv4 half was published before the IPv6 half threw — the arm KEEPS (the profile and policy
+                // stay, /api/state reads the block standing), the error rides the intent for the doctor, and the
+                // Connected edge's refresh re-installs with the live tunnel interface, retrying the v6 half. Dropping
+                // the arm here (the generic catch's shape) would strand the arm-time chain — no tunnel allow — with no
+                // refresh ever coming.
+                _guardArmed = true;
+                _guardBlockMayStand = true;
+                _guardBlockStands = true;
+                _guardArmError = ex.Message;
+                AppLog.Error($"leak guard: armed only in part: {ex.Message} — the session start retries the rest; the doctor reports it");
+                ResyncCarveOuts(); // spec #373: like the success path — after the record, its own failure path never rewrites the arm verdict
+            }
             catch (Exception ex)
             {
                 _guardProfile = null;
@@ -960,11 +974,28 @@ public sealed class DesktopApp
                     // The session's live reads (interface name, DoH/plain addresses) are lock-free session-field reads —
                     // safe under the guard lock by _guardLock's order note.
                     _guardPolicy = BuildGuardPolicy(p, Engine.TunInterfaceName, Engine.DohProviderAddresses, Engine.PlainDnsEntries);
-                    guard.Install(_guardPolicy); // idempotent converge
-                    _guardArmed = true;
-                    _guardBlockMayStand = true;
-                    _guardBlockStands = true; // spec #349: the refresh re-confirms the standing block on the record
-                    ResyncCarveOuts();        // spec #373: the refresh re-syncs the carve surface from the router's applied set
+                    try
+                    {
+                        guard.Install(_guardPolicy); // idempotent converge
+                        _guardArmed = true;
+                        _guardBlockMayStand = true;
+                        _guardBlockStands = true; // spec #349: the refresh re-confirms the standing block on the record
+                        _guardArmError = null;    // #449: a clean install clears the partial-arm story — the block is whole again
+                        ResyncCarveOuts();        // spec #373: the refresh re-syncs the carve surface from the router's applied set
+                    }
+                    catch (PartialGuardInstallException ex)
+                    {
+                        // #449: the refresh's v6 half failed after its v4 half was published — the arm KEEPS (the v4
+                        // block stands and the intent stays armed), the error rides the intent for the doctor, and a
+                        // later press or session edge retries the rest. The generic catch below stays for every other
+                        // throw (the old chain keeps standing, fail-closed, as before).
+                        _guardArmed = true;
+                        _guardBlockMayStand = true;
+                        _guardBlockStands = true;
+                        _guardArmError = ex.Message;
+                        AppLog.Error($"leak guard: re-evaluated only in part: {ex.Message} — the doctor reports it; the next press or session edge retries the rest");
+                        ResyncCarveOuts(); // spec #373: like the success path — the carve surface re-syncs either way
+                    }
                 }
             }
             catch (Exception ex)

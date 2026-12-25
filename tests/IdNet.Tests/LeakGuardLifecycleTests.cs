@@ -358,6 +358,55 @@ public sealed class LeakGuardLifecycleTests
         finally { await server.DisposeAsync(); }
     }
 
+    [Fact] // #449 (AC3): a PartialGuardInstallException at the press KEEPS the arm — the intent reports Armed with the
+    // error and /api/state reads standing, the Connected edge still re-installs with the live tunnel interface (the
+    // retry of the v6 half), and that clean install clears the error. On the pre-fix code the generic catch dropped
+    // the profile and the armed flag, so the refresh never ran and the arm-time chain — no tunnel allow — stranded.
+    public async Task Partial_Arm_Keeps_The_Desire_Armed_And_The_Session_Edge_Still_Refreshes()
+    {
+        using var fx = new Fixture();
+        var networks = new NetworkStore(null);
+        var serverKey = KeyPair.Generate();
+        var clients = new ClientStore(null, serverKey.Public);
+        var cfg = clients.CreateClient("guard-live", serverHost: "127.0.0.1");
+        int tcp = FreeLoopbackPort(), udp = FreeLoopbackPort();
+        var p = fx.App.AddProfile(new Profile
+        {
+            Name = "live",
+            Host = "127.0.0.1",
+            TcpPort = tcp,
+            UdpPort = udp,
+            ServerPubHex = cfg.ServerPubHex,
+            NodeKeyHex = cfg.NodeKeyHex,
+            Network = cfg.Network,
+        });
+
+        var server = MeshServerFixture.Create(networks, clients, serverKey, tcp, udp);
+        try
+        {
+            fx.Platform.InstallThrows = new PartialGuardInstallException(
+                "the IPv4 guard stands; the IPv6 half failed: `ip6tables -t filter -A IDNETGUARD6 -d fe80::/10 -j ACCEPT` failed: scripted failure",
+                new Exception("scripted")); // the press's arm (#1) throws the partial shape…
+            Assert.Null(fx.App.RequestConnect(p));
+            fx.Platform.InstallThrows = null; // …the Connected edge's refresh (#2) installs clean
+
+            var intent = fx.App.LeakGuardIntent();
+            Assert.NotNull(intent);
+            Assert.True(intent.Armed); // the arm was KEPT — the desire still reads armed, not failed-and-dropped
+            Assert.Contains("IPv6 half failed", intent.ArmError);
+            Assert.True(fx.LeakGuardFlag()); // /api/state reads the block standing
+
+            await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Connected && fx.Platform.Installs >= 2 && fx.Platform.ResyncedSets.Count >= 2, CancellationToken.None, 30_000);
+
+            Assert.Equal(2, fx.Platform.Installs); // the Connected edge refreshed — the profile survived the partial arm
+            Assert.Null(fx.Platform.Policies[0].TunnelInterface);
+            Assert.False(string.IsNullOrEmpty(fx.Platform.Policies[1].TunnelInterface)); // the retry names the live interface
+            Assert.Null(fx.App.LeakGuardIntent()!.ArmError); // the clean install cleared the partial-arm story
+            Assert.True(fx.LeakGuardFlag());
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
     [Fact]
     public async Task Disconnect_Racing_The_Connected_Refresh_Leaves_No_Block()
     {
