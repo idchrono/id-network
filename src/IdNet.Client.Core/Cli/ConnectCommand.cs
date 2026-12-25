@@ -13,7 +13,7 @@ internal static class ConnectCommand
 {
     public static async Task<int> RunAsync(string[] args, string binary)
     {
-        var usage = $"usage: {binary} connect [profile-name] [--web-port N] [--web-token T] — ask the running instance to connect (the client keeps ONE profile: the name argument is accepted for compatibility and resolves through GET /api/profiles)";
+        var usage = $"usage: {binary} connect [profile-name] [--web-port N] [--web-host IP] [--web-token T] — ask the running instance to connect (the client keeps ONE profile: the name argument is accepted for compatibility and resolves through GET /api/profiles)";
         if (args.Length >= 2 && args[1] is "-h" or "--help") { Console.WriteLine(usage); return 0; }
 
         var (client, openExit, positional) = OneShotClient.Open(args, binary);
@@ -48,7 +48,7 @@ internal static class ConnectCommand
                 var body = await res.Content.ReadAsStringAsync();
                 if (res.IsSuccessStatusCode)
                 {
-                    Console.WriteLine($"connect requested — follow it in the web ui at http://127.0.0.1:{client.Port}");
+                    Console.WriteLine($"connect requested — follow it in the web ui at {client.DisplayUrl}");
                     return 0;
                 }
 

@@ -4,7 +4,7 @@ title: Accessing mesh peers (SSH/RDP)
 description: How members reach each other directly — DNS names, overlay IPs (incl. the server's own admin UI on its overlay IP), split vs full-tunnel behavior. Every port to every peer is open: the sender-side allow/block rule layer and the port-forward relay left end-to-end with #361.
 tags: [usage, ssh, dns]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-13T18:01:03Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T05:18:24Z }
 sources:
   - id: issue-361
     resource: https://github.com/idchrono/id-network/issues/361
@@ -115,7 +115,7 @@ directly).
   row actions and no rule cards**: the Access rules and Port forwards cards and the row's block/unblock toggle left
   with [#361](https://github.com/idchrono/id-network/issues/361), and the view id is `devices` now — an old `#/firewall`
   bookmark lands on it through `store.ts` `LEGACY_PAGES`.
-- **CLI**: `idnet-client-linux peers [--web-port N] [--web-token T | $IDNET_WEB_TOKEN]` (`idnet-client-mac peers` on macOS — same
+- **CLI**: `idnet-client-linux peers [--web-port N] [--web-host IP] [--web-token T | $IDNET_WEB_TOKEN]` (`idnet-client-mac peers` on macOS — same
   command, shared code) — reads the running instance's web API
   (default port 8788; a generated token is never printed — it lives 0600 in `<config dir>/web-token`, which every
   one-shot command (`peers`, `doctor`, `status`, `connect`, `disconnect`) reads after flag/env; see

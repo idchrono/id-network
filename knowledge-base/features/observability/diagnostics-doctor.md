@@ -4,8 +4,11 @@ title: Diagnostics ("doctor")
 description: Layered connectivity check runner in Client.Core — engine, /api/diag API, SPA "Diagnostics" page and `doctor` CLI passthrough; automates the troubleshooting workflow order inside the running client, and `system-dns-path` judges macOS by the session's own system-path proof (a fresh name through the OS resolver counted by the session resolver) instead of an honest unknown, skipping an exit-node session instead of calling it inert.
 tags: [diagnostics, cli, web-api, ui]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-23T13:52:31Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T05:18:24Z }
 sources:
+  - id: spec-447
+    resource: https://github.com/idchrono/id-network/issues/447
+    title: 'Client: one-shot CLI commands always call 127.0.0.1 — follow the web UI''s bind address from the token file and add --web-host'
   - id: issue-420
     resource: https://github.com/idchrono/id-network/issues/420
     title: 'Windows: an adapter absent at Disconnect keeps DNS on 127.0.0.1 forever — keep failed restores pending by GUID and retry them'
@@ -142,7 +145,7 @@ The same `/api/diag` area also carries the **route trace** ([#300](https://githu
 
 ## CLI passthrough
 
-`<binary> doctor [--web-port N] [--web-token T] [--json]` (all desktop binaries; env `IDNET_WEB_TOKEN`; args/error wording mirror `peers`, see [desktop client](../../clients/desktop-client.md)). Prints a LAYER/CHECK/STATUS/DETAIL table with `hint:` lines under failed rows; `--json` prints the raw API body. Exit codes: 0 no fails, 1 any fail (or unreachable/unauthorized instance), 2 usage error. HttpClient timeout 25 s (> the server-side run cap). `-h`/`--help` prints its one-line usage and exits 0 without acting (plan [#73](https://github.com/idchrono/id-network/issues/73)). The usage line draws the split of the one-shot family: **doctor runs the active checklist suite, `status` only echoes state** (the whole one-shot family — doctor, peers, status, connect, disconnect — falls back to the 0600 `<config dir>/web-token` token file after flag/env — see [desktop client — Command-line surface](../../clients/desktop-client.md#command-line-surface)). **`doctor report [file]`** (#171) is the same verb's download sibling: it GETs `/api/diag/report` and writes the Markdown to FILE (stdout when no path is given — pipe it anywhere), exit 1 when the instance is unreachable; the `CliUsage` table carries the row.
+`<binary> doctor [--web-port N] [--web-host IP] [--web-token T] [--json]` (all desktop binaries; env `IDNET_WEB_TOKEN`; args/error wording mirror `peers`, see [desktop client](../../clients/desktop-client.md)). Prints a LAYER/CHECK/STATUS/DETAIL table with `hint:` lines under failed rows; `--json` prints the raw API body. Exit codes: 0 no fails, 1 any fail (or unreachable/unauthorized instance), 2 usage error. HttpClient timeout 25 s (> the server-side run cap). `-h`/`--help` prints its one-line usage and exits 0 without acting (plan [#73](https://github.com/idchrono/id-network/issues/73)). The usage line draws the split of the one-shot family: **doctor runs the active checklist suite, `status` only echoes state** (the whole one-shot family — doctor, peers, status, connect, disconnect — falls back to the 0600 `<config dir>/web-token` token file after flag/env — see [desktop client — Command-line surface](../../clients/desktop-client.md#command-line-surface)). **`doctor report [file]`** (#171) is the same verb's download sibling: it GETs `/api/diag/report` and writes the Markdown to FILE (stdout when no path is given — pipe it anywhere), exit 1 when the instance is unreachable; the `CliUsage` table carries the row.
 
 ## SPA page
 

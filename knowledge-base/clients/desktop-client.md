@@ -4,8 +4,11 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: ONE profile per device (#351 — import-only, a re-import replaces it), embedded React web UI, service mode, full-tunnel connections over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-23T05:59:04+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T05:18:24Z }
 sources:
+  - id: spec-447
+    resource: https://github.com/idchrono/id-network/issues/447
+    title: 'Client: one-shot CLI commands always call 127.0.0.1 — follow the web UI''s bind address from the token file and add --web-host'
   - id: spec-415
     resource: https://github.com/idchrono/id-network/issues/415
     title: 'Client: a Disconnect during session setup leaves routes/NAT installed and the UI "connected" — every pump setup step and the Connected write run under the session install lock that teardown also takes'
@@ -401,7 +404,7 @@ sources:
     title: generated -h/--help command table beside the dispatch (status vs doctor wording)
   - id: one-shot-client
     resource: src/IdNet.Client.Core/Cli/OneShotClient.cs
-    title: shared running-instance plumbing for status/connect/disconnect — [--web-port N] [--web-token T], flag > env > token file, exit 0/1/2
+    title: shared running-instance plumbing for status/connect/disconnect — [--web-port N] [--web-host IP] [--web-token T], token flag > env > token file, target host/port --web-host > token-file URL line > 127.0.0.1/8788 (#447), exit 0/1/2
   - id: one-shot-commands
     resource: src/IdNet.Client.Core/Cli/StatusCommand.cs
     title: status (GET /api/state echo) + ConnectCommand.cs / DisconnectCommand.cs (POST /api/connect|/api/disconnect; name→id via GET /api/profiles)
@@ -1516,19 +1519,26 @@ secret. An operator-supplied token is their own value and keeps the ready-to-ope
 ### One-shot commands against the running instance
 
 `status`, `connect [profile-name]` and `disconnect` (plan #73) join `peers`/`doctor` and drive the **running
-instance's web API** through the shared `Cli/OneShotClient` — `http://127.0.0.1:<port>` (`[--web-port N]`, default
-8788), Bearer auth, 5 s timeout; unreachability is `error: cannot reach the running <binary> web ui at
-127.0.0.1:<port>: … — start the client first (or pass --web-port PORT)` on stderr, exit 1. Token resolution there is
-**`--web-token` > `$IDNET_WEB_TOKEN` > the token file** — the file fallback lets all three authenticate on the
-machine that started the client with no explicit token (the older `peers`/`doctor` stay flag/env only). The
+instance's web API** through the shared `Cli/OneShotClient` — Bearer auth, 5 s timeout. The **target** resolves
+(#447, `OneShotClient.ResolveBaseUrl`): host `--web-host IP` (an IP literal, the daemon flag's rule and wording) >
+the token file's URL line > `127.0.0.1`; port `--web-port N` > the URL line's port > 8788. The URL line counts only
+in the writer's `{url}\n{token}` shape — two or more non-empty lines, a one-line file is a bare token — and only as
+`http://<IP literal>:<port>` with an explicit port and no path; anything else is ignored and the loopback default
+stands. An unspecified bind reads as loopback (`0.0.0.0` → `127.0.0.1`, `::` → `::1`), so a client bound to a LAN
+address (OpenWrt's `uci idnet.main.web_host`, a desktop `--web-host IP`) stays reachable with no flag — the bind
+address the client recorded next to the token is enough, and `--web-host` corrects a stale file in one step.
+Unreachability is `error: cannot reach the running <binary> web ui at <host>:<port>: … — start the client first (or
+pass --web-host IP / --web-port PORT)` on stderr, exit 1 — the host and port actually tried, not a hard-coded
+loopback. Token resolution is **`--web-token` > `$IDNET_WEB_TOKEN` > the token file** for all five one-shots — the
+file fallback lets every one authenticate on the machine that started the client with no explicit token. The
 file-editing command (`rules`) needs no token at all. A 401 from
 any of them exits 1 with the `pass --web-token TOKEN … or set IDNET_WEB_TOKEN` guidance.
 
 | Command | What it does | Exit codes |
 |---|---|---|
-| `status [--web-port N] [--web-token T]` | pure **echo** of `GET /api/state` — `state`, `profile`, `overlay IP`, `gateway` (the active gateway's name + id from `gateways[]`), `web ui` URL; absent fields echo `—`. The state echo; `doctor` is the active checklist suite | 0 echoed · 1 unreachable/unauthorized/malformed body · 2 usage |
-| `connect [profile-name] [--web-port N] [--web-token T]` | `POST /api/connect`. #351: the client keeps ONE profile, so the name argument is accepted for compatibility — it resolves to an id through `GET /api/profiles` when it matches the stored name, and anything else (an unmatched name, a raw id, no argument) rides along and the server resolves it to the one profile; a bare connect, a stale id and the stored name all land on the same profile. On 202 prints `connect requested — follow it in the web ui at …` | 0 accepted · 1 unreachable/unauthorized · 2 usage **or server refusal** (400/409 messages echoed verbatim: nothing imported, bad key — an unknown target is never a refusal any more) |
-| `disconnect [--web-port N] [--web-token T]` | `POST /api/disconnect` — the session teardown runs server-side (the web UI follows it over SSE); the app and its web UI keep running | 0 accepted · 1 unreachable/unauthorized · 2 usage |
+| `status [--web-port N] [--web-host IP] [--web-token T]` | pure **echo** of `GET /api/state` — `state`, `profile`, `overlay IP`, `gateway` (the active gateway's name + id from `gateways[]`), `web ui` URL (the resolved target); absent fields echo `—`. The state echo; `doctor` is the active checklist suite | 0 echoed · 1 unreachable/unauthorized/malformed body · 2 usage |
+| `connect [profile-name] [--web-port N] [--web-host IP] [--web-token T]` | `POST /api/connect`. #351: the client keeps ONE profile, so the name argument is accepted for compatibility — it resolves to an id through `GET /api/profiles` when it matches the stored name, and anything else (an unmatched name, a raw id, no argument) rides along and the server resolves it to the one profile; a bare connect, a stale id and the stored name all land on the same profile. On 202 prints `connect requested — follow it in the web ui at …` (the resolved target) | 0 accepted · 1 unreachable/unauthorized · 2 usage **or server refusal** (400/409 messages echoed verbatim: nothing imported, bad key — an unknown target is never a refusal any more) |
+| `disconnect [--web-port N] [--web-host IP] [--web-token T]` | `POST /api/disconnect` — the session teardown runs server-side (the web UI follows it over SSE); the app and its web UI keep running | 0 accepted · 1 unreachable/unauthorized · 2 usage |
 
 ### Start warnings and TUN errors
 

@@ -8,7 +8,7 @@ internal static class DisconnectCommand
 {
     public static async Task<int> RunAsync(string[] args, string binary)
     {
-        var usage = $"usage: {binary} disconnect [--web-port N] [--web-token T] — ask the running instance to disconnect";
+        var usage = $"usage: {binary} disconnect [--web-port N] [--web-host IP] [--web-token T] — ask the running instance to disconnect";
         if (args.Length >= 2 && args[1] is "-h" or "--help") { Console.WriteLine(usage); return 0; }
 
         var (client, openExit, _) = OneShotClient.Open(args, binary);
