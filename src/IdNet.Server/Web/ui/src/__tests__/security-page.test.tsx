@@ -229,3 +229,64 @@ describe("security page", () => {
         expect(document.querySelector("#security-retry")).toBeNull(); // the error branch is gone
     });
 });
+
+// #460: the secret copy used to call navigator.clipboard.writeText raw — on a plain-http page (the mesh address, a LAN
+// bind) that API does not exist and the click threw a TypeError with nothing copied and nothing shown; where the API
+// existed but refused, the rejected promise was dropped by `void`. The kit copyText runs the execCommand fallback and
+// never rejects; the page toasts either outcome and selects the secret when every copy path fails.
+describe("secret copy rides the kit clipboard path and toasts the truth (#460)", () => {
+    async function openSetup() {
+        await openSecurity(securityStatus(false));
+        fireEvent.click(document.querySelector("#security-enable")!);
+        await settle(); // POST /api/security/totp/setup lands → the setup panel with the secret is on screen
+        expect(document.querySelector("#security-copy")).not.toBeNull();
+    }
+
+    it("copy on a plain-http page uses the execCommand fallback and toasts \"secret copied\"", async () => {
+        expect((navigator as Navigator & { clipboard?: unknown }).clipboard).toBeUndefined(); // jsdom default = plain-http context
+        let copiedText = "";
+        document.execCommand = vi.fn(() => {
+            copiedText = document.querySelector("textarea")?.value ?? ""; // the fallback's off-screen textarea, selected at copy time
+            return true;
+        });
+        await openSetup();
+        fireEvent.click(document.querySelector("#security-copy")!);
+        expect(document.execCommand).toHaveBeenCalledWith("copy");
+        await waitFor(() => expect(document.querySelector("#toasts")?.textContent).toContain("secret copied"));
+        expect(copiedText).toBe(SECURITY_SECRET); // the manual-entry secret really reached the clipboard
+        expect(document.querySelector(".toast.err")).toBeNull(); // and success is not reported as a failure
+    });
+
+    it("with the clipboard API present and resolving the copy succeeds the same way (unchanged)", async () => {
+        const writeText = vi.fn(async () => undefined);
+        vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+        await openSetup();
+        fireEvent.click(document.querySelector("#security-copy")!);
+        await waitFor(() => expect(document.querySelector("#toasts")?.textContent).toContain("secret copied"));
+        expect(writeText).toHaveBeenCalledWith(SECURITY_SECRET);
+        expect(document.querySelector(".toast.err")).toBeNull();
+    });
+
+    it("when execCommand fails the error toast names the selected secret and the selection covers #security-secret", async () => {
+        document.execCommand = vi.fn(() => false); // every copy path fails: no clipboard API, fallback refused
+        await openSetup();
+        fireEvent.click(document.querySelector("#security-copy")!);
+        await waitFor(() => expect(document.querySelector(".toast.err")?.textContent).toContain("cannot copy to clipboard — the secret is selected, copy it manually"));
+        const selection = document.getSelection();
+        expect(selection?.toString()).toBe(SECURITY_SECRET); // the fallback selects the secret itself, not some other text
+        expect(selection?.anchorNode && document.querySelector("#security-secret")?.contains(selection.anchorNode)).toBe(true);
+    });
+
+    it("a rejected clipboard API with a refused fallback reports the same honest failure, with no unhandled rejection", async () => {
+        const writeText = vi.fn(async () => {
+            throw new Error("denied"); // permission refused / unfocused document
+        });
+        vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+        document.execCommand = vi.fn(() => false);
+        await openSetup();
+        fireEvent.click(document.querySelector("#security-copy")!);
+        await waitFor(() => expect(document.querySelector(".toast.err")?.textContent).toContain("cannot copy to clipboard — the secret is selected, copy it manually"));
+        expect(document.querySelector("#toasts")?.textContent).not.toContain("secret copied");
+        expect(document.getSelection()?.toString()).toBe(SECURITY_SECRET);
+    });
+});

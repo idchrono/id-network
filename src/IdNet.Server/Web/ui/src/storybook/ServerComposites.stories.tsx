@@ -41,6 +41,12 @@ function PublicSurface({ children, ...opts }: { children: ReactNode } & DemoApiO
 export const Overview: Story = { render: () => <AdminSurface><OverviewPage /></AdminSurface> };
 export const Logs: Story = { render: () => <AdminSurface><LogsPage /></AdminSurface> };
 export const Access: Story = { render: () => <AdminSurface><AccessPage /></AdminSurface> };
+// #460 — the Access tab with a pending 2FA setup: one click (Generate new QR) from here opens the setup panel whose
+// copy button rides the kit copyText (execCommand fallback on plain http), so the review sees the fixed button in situ.
+export const AccessSecurityPending: Story = {
+    name: "Access · two-factor setup pending",
+    render: () => <AdminSurface demo={{ security: "pending" }}><AccessPage /></AdminSurface>,
+};
 export const Maintenance: Story = { render: () => <AdminSurface><MaintenancePage /></AdminSurface> };
 
 // Spec #236 task 04 — the server-access card's special states, each from
