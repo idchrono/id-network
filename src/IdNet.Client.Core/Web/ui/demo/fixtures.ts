@@ -8,6 +8,8 @@
 // whitelist shape with its allow rows). The row ORDER follows the store's law: direct rows lead.
 import type {
   AppEntry,
+  DiagCheckResult,
+  DiagRunReport,
   DropEntry,
   PeerInfo,
   PlatformInfo,
@@ -522,6 +524,60 @@ export const demoResetState = (): DemoResetState => {
 
 export const RESET_SUCCESS_DETAIL = "network settings reset — routes, firewall rules, the exit-node NAT and the DNS override were removed.";
 export const RESET_LEFTOVERS_DETAIL = "idnet network state is still present — the reset was not permitted (run the client with administrator rights).";
+
+// ---- Doctor run (issue #459) ------------------------------------------------------------------------------------------
+// The fixture POST /api/diag/run answers (and caches for GET /api/diag/last): a healthy run of the real suite — same check
+// ids/titles/layers as Diagnostics/Checks, grouped exactly like a real report — with one warn row (its hint must NOT render:
+// hints belong to failures only) and the 812 ms total the GET /api/diag/report markdown already quotes. Like the real host
+// (DiagRunner mints a fresh Guid per run), each call mints a fresh run id — a monotonic suffix, so repeat runs in one demo
+// session stay distinct and the SPA's late-frame drop (#459), which keys off the run id, still fires per run. Shapes follow
+// the C# records (Diagnostics/DiagModels.cs): camelCase layer/status strings on the wire, `hint` present (null on non-failures).
+let demoDiagRunSeq = 0;
+
+export function demoDiagReport(): DiagRunReport {
+  const check = (id: string, layer: string, title: string, status: DiagCheckResult["status"], detail: string, durationMs: number, hint: string | null = null): DiagCheckResult =>
+    ({ id, layer, title, status, detail, hint, durationMs });
+  return {
+    runId: `demo-diag-run-${++demoDiagRunSeq}`,
+    startedUtc: new Date().toISOString(),
+    durationMs: 812,
+    layers: [
+      {
+        layer: "leakGuard",
+        checks: [
+          check("leak-guard", "leakGuard", "Leak guard matches the connect intent", "pass", "5 rules installed, deny in force — the guard blocks exactly what the connect desire wants", 45),
+          check("internet-filter", "leakGuard", "Routing block rows enforce as configured", "pass", "4 block rows (3 domain, 1 ip) — no session applies rows while idle", 12),
+        ],
+      },
+      { layer: "server", checks: [check("server-tcp", "server", "Server control port reachable", "pass", "demo.mesh.local:443 answered in 38 ms", 38)] },
+      {
+        layer: "controlPlane",
+        checks: [
+          check("control-session", "controlPlane", "Control session registered and alive", "pass", "registered and acknowledged — last pong 210 ms ago", 210),
+          check("gateway-approval", "controlPlane", "Gateway role approved by the server", "pass", "gateway role effective — the server approved this device", 95),
+        ],
+      },
+      {
+        layer: "dns",
+        checks: [
+          check("mesh-dns", "dns", "Mesh names resolve via the local resolver", "warn", "peer name stale", 8, "peer camera-back resolves to an old overlay address — re-import the profile"),
+          check("system-dns-path", "dns", "System DNS reaches the internet through the session resolver", "pass", "resolver answered NXDOMAIN at 127.0.0.1:15353; REDIRECT → :15353, OUTPUT jump ok, guard-allow ok", 64),
+          check("doh-reachability", "dns", "DNS forwarder reachable", "pass", "https://cloudflare-dns.com/doh answered in 121 ms", 121),
+        ],
+      },
+      {
+        layer: "tunRouting",
+        checks: [
+          check("tun-routing", "tunRouting", "TUN device and policy routing intact", "pass", "tun0 up with 100.64.0.9/24 — fwmark 0x64 policy routes the overlay", 55),
+          check("exit-nat", "tunRouting", "Exit-node NAT: ip_forward + IDNET/IDFWD chains stand", "pass", "ip_forward = 1; IDNET/IDFWD chains stand — this device is not an exit", 18),
+        ],
+      },
+      { layer: "dataPlane", checks: [check("peer-path", "dataPlane", "Peer paths and drop counters", "pass", "2/2 peers direct — no drops in the last window", 120)] },
+      { layer: "gatewayEgress", checks: [check("gateway-egress", "gatewayEgress", "Internet egress through active gateway", "pass", "egress via this device — public answer in 92 ms", 92)] },
+      { layer: "health", checks: [check("data-plane-health", "health", "Receive path alive (FM1 heuristic)", "pass", "rx growing — no frozen-receive signature", 53)] },
+    ],
+  };
+}
 
 // ---- Route trace (spec #300) ------------------------------------------------------------------------------------------
 // `IDNET_UI_DEMO_TRACE=ok|mismatch|unreachable npm run dev:demo` (default ok) picks what POST /api/diag/trace answers for

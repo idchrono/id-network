@@ -31,8 +31,8 @@
 // (domain regex / ip CIDR / app id, in table order), or the Default answer when none does.
 // Not emulated: the Android native bridge (/__idnet/*), self-update.
 import type { Connect, Plugin } from "vite";
-import { createDemoState, demoResetState, demoTrace, demoTraceReport, demoTraceState, logText, parseTraceTarget, RESET_LEFTOVERS_DETAIL, RESET_SUCCESS_DETAIL, statsFrame, type DemoLogEntry, type DemoState } from "./fixtures";
-import type { PlatformInfo, Profile, RouteTrace, WireRule } from "../src/types";
+import { createDemoState, demoDiagReport, demoResetState, demoTrace, demoTraceReport, demoTraceState, logText, parseTraceTarget, RESET_LEFTOVERS_DETAIL, RESET_SUCCESS_DETAIL, statsFrame, type DemoLogEntry, type DemoState } from "./fixtures";
+import type { DiagRunReport, PlatformInfo, Profile, RouteTrace, WireRule } from "../src/types";
 
 type Req = Connect.IncomingMessage;
 type Res = Parameters<Connect.NextHandleFunction>[1];
@@ -385,6 +385,7 @@ export default function demoPlugin(): Plugin {
   const broadcastState = () => streams.forEach((r) => frame(r, "state", s.st));
   let lastTrace: RouteTrace | null = null; // spec #300: only the last trace is kept — the report route renders it
   let traceRunning = false; // single flight, like the real tracer
+  let lastDiag: DiagRunReport | null = null; // issue #459: the doctor's last report — GET /api/diag/last answers it ({"never":true} before any run)
 
   const handler: Connect.NextHandleFunction = (req, res, next) => {
     const url = new URL(req.url ?? "/", "http://demo");
@@ -509,6 +510,29 @@ export default function demoPlugin(): Plugin {
           send(res, [200, lastTrace]);
         }, end + 350);
       });
+      return;
+    }
+
+    // Issue #459 — the doctor run. POST /api/diag/run streams a "diag-progress" frame ({runId, checkId, status}) per check of
+    // the fixture report while the run is in flight, then answers the report itself. The LAST frame goes out 300 ms AFTER the
+    // answer ON PURPOSE — a scripted reproduction of the race #459 fixed (the real host writes frames fire-and-forget behind a
+    // per-connection lock, so a late frame can reach the browser after the POST answer; the SPA drops it because the frame
+    // carries the run id). GET /api/diag/last answers the last report, or {"never": true} before any run.
+    if (url.pathname === "/api/diag/run" && req.method === "POST") {
+      const report = demoDiagReport();
+      const progress = (checkId: string, status: string) => streams.forEach((r) => frame(r, "diag-progress", { runId: report.runId, checkId, status }));
+      const checks = report.layers.flatMap((l) => l.checks);
+      const last = checks[checks.length - 1]!;
+      checks.slice(0, -1).forEach((c, i) => setTimeout(() => progress(c.id, c.status), 120 * (i + 1)));
+      setTimeout(() => {
+        lastDiag = report;
+        send(res, [200, report]);
+        setTimeout(() => progress(last.id, last.status), 300); // the deliberately late frame — the drop under test (#459)
+      }, 120 * checks.length + 150);
+      return;
+    }
+    if (url.pathname === "/api/diag/last" && (req.method ?? "GET") === "GET") {
+      send(res, lastDiag ? [200, lastDiag] : [200, { never: true }]);
       return;
     }
 

@@ -76,7 +76,8 @@ export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
     runIdRef.current = r.runId;
     setReport(r);
     setLoaded(true);
-  }, []);
+    d({ type: "diag-done", runId: r.runId }); // #459: remember the rendered run's id — a late progress frame of THIS run is dropped, not taken for a foreign one
+  }, [d]);
 
   useEffect(() => {
     // mirror the cached report once on mount (every page stays mounted, so this runs at sign-in like the other cards' pulls)

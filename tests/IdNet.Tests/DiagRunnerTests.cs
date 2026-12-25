@@ -371,20 +371,21 @@ public class DiagRunnerTests
     [Fact]
     public async Task Progress_Callback_Fires_Once_Per_Check_Including_Blocked_Skips()
     {
-        var progress = new List<(string Id, DiagStatus Status)>();
+        var progress = new List<DiagProgress>();
         var gate = new object();
         var srv = new FakeCheck("srv", DiagLayer.Server, gate: true, onStart: (c, _) => c.Complete(DiagStatus.Fail, "down"));
         var sib = new FakeCheck("sib", DiagLayer.Server);                    // same-layer sibling of a failing gate still runs
         var health = new FakeCheck("health", DiagLayer.Health);               // higher layer → blocked by the gate
         var runner = new DiagRunner([srv, sib, health]);
 
-        await AwaitRun(runner.TryStart(DiagContext.Empty, (id, status) => { lock (gate) { progress.Add((id, status)); } }));
+        var report = await AwaitRun(runner.TryStart(DiagContext.Empty, (p) => { lock (gate) { progress.Add(p); } }));
 
         Assert.Equal(3, progress.Count); // exactly one terminal event per check of the run…
-        Assert.Contains(("srv", DiagStatus.Fail), progress);
-        Assert.Contains(("sib", DiagStatus.Pass), progress);
-        Assert.Contains(("health", DiagStatus.Skip), progress); // blocked layers grey out live, not only in the final report
-        Assert.Single(progress, p => p.Id == "sib"); // …no duplicates for executed checks
+        Assert.All(progress, (p) => Assert.Equal(report.RunId, p.RunId)); // …and every one carries the completed report's run id (#459)
+        Assert.Contains(progress, (p) => p.CheckId == "srv" && p.Status == DiagStatus.Fail);
+        Assert.Contains(progress, (p) => p.CheckId == "sib" && p.Status == DiagStatus.Pass);
+        Assert.Contains(progress, (p) => p.CheckId == "health" && p.Status == DiagStatus.Skip); // blocked layers grey out live, not only in the final report
+        Assert.Single(progress, (p) => p.CheckId == "sib"); // …no duplicates for executed checks
     }
 
     [Fact]
