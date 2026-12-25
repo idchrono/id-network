@@ -7,6 +7,7 @@
 //   IDNET_UI_DEMO_TABLE=empty|blacklist|whitelist npm run dev:demo (the routing table seed — fixtures.ts, plan one-routing-table #283; default blacklist)
 //   IDNET_UI_DEMO_UPDATES=available|staged|up-to-date|error|not-newer|unreachable|no-artifact npm run dev:demo (the Updates snapshot state — fixtures.ts demoUpdate, plan #183; spec #301 adds the three no-offer outcomes; default available)
 //   IDNET_UI_DEMO_CONNECTING=1 npm run dev:demo (boot mid-CONNECT-ATTEMPT — plan #196: the hero toggle is a live "Disconnect"; Disconnect answers like the host and lands on idle through the engine's "disconnecting…")
+//   IDNET_UI_DEMO_BOOT=unavailable npm run dev:demo (the host is restarting — issue #455: every GET /api/state answers 503 "demo: the client is restarting", so a stored token survives and the gate shows its retry line)
 //   IDNET_UI_DEMO_LOST=guard|plain npm run dev:demo (the hero's lost-connection boots — issue #456: "guard" the standing OS block, the host's projected "leak guard active — internet blocked, retrying" status with leakGuard true; "plain" a guard-less host whose reconnect budget is exhausted, the engine's raw "error: … press Connect" with leakGuard false. Both answer an explicit Disconnect by lifting leakGuard, like the host; the button press in "guard" lands on a guard-lifted idle hero)
 //   IDNET_UI_DEMO_AUTOUPDATE=on|off|pinned npm run dev:demo (the auto-update switch — fixtures.ts demoUpdate, issue #183; default off)
 //   IDNET_UI_DEMO_LEAKGUARD=on npm run dev:demo (the leak-guard opt-in toggle — fixtures.ts demoLeakGuard, issue #490; default off)
@@ -222,11 +223,14 @@ function routingView(r: DemoState["routing"]): DemoState["routing"] {
 let seq = 100;
 const mint = (prefix: string) => prefix + ++seq;
 
-function route(s: DemoState, method: string, path: string, url: URL, b: Body, broadcastState: () => void): Reply {
+// `bootUnavailable` (IDNET_UI_DEMO_BOOT=unavailable, issue #455) is read per plugin at creation and rides in as a
+// parameter — `route` is module-level, and the flag must not outlive the plugin instance that read it.
+function route(s: DemoState, method: string, path: string, url: URL, b: Body, broadcastState: () => void, bootUnavailable: boolean): Reply {
   const [, , res, id] = path.split("/"); // "", "api", resource, optional id
   const key = `${method} /api/${res}${id ? "/:id" : ""}`;
   switch (key) {
     case "GET /api/state":
+      if (bootUnavailable) return [503, { error: "demo: the client is restarting" }]; // issue #455: the restarting host — the sign-in's first call, so the gate keeps its token and retries
       return [200, s.st];
     case "GET /api/stats":
       return [200, statsFrame(s)];
@@ -365,6 +369,11 @@ export default function demoPlugin(): Plugin {
     const host = s.profiles[0]?.host ?? "mesh-control.example";
     s.st = { ...s.st, state: "connecting", status: `connecting to ${host} (control :443, data udp :51820)…`, overlayIp: null, activeGateway: null, leakGuard: true, appSlotOverflow: null }; // spec #370: no session yet — the slot field answers null
   }
+  // IDNET_UI_DEMO_BOOT=unavailable (issue #455): the self-update restart window — the host is not ready, so every
+  // GET /api/state answers 503 (the route case above), the state the sign-in's retry ladder was written for. Per-plugin
+  // state like the switches above, so a plugin re-created without the switch answers normally again. Sign-in is the only
+  // pre-auth caller, so the gate holds the token and retries.
+  const bootUnavailable = process.env.IDNET_UI_DEMO_BOOT === "unavailable";
   const lostBoot = process.env.IDNET_UI_DEMO_LOST;
   if (lostBoot === "guard" || lostBoot === "plain") {
     // issue #456: boot in the hero's lost-connection state — "guard": the OS block stands and the host projects its
@@ -536,7 +545,7 @@ export default function demoPlugin(): Plugin {
       return;
     }
 
-    void readBody(req).then((b) => send(res, route(s, req.method ?? "GET", url.pathname, url, b, broadcastState)));
+    void readBody(req).then((b) => send(res, route(s, req.method ?? "GET", url.pathname, url, b, broadcastState, bootUnavailable)));
   };
 
   return {
