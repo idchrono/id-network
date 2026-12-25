@@ -109,6 +109,37 @@ public sealed class DiagChecksLeakGuardTests
         Assert.Contains("pfctl", r.Hint); // the arm error itself reaches the operator
     }
 
+    [Fact] // #449: the partial install KEEPS the arm — the verdict table gains its armed-with-error row: the intent is
+    // armed WITH the remembered error while only part of the block stands, so the check FAILS naming the error instead
+    // of reading the standing block as a clean pass (the debris and failed-arm rows belong to not-armed intents).
+    public async Task Armed_With_A_Partial_Install_Fails_Naming_The_Arm_Error()
+    {
+        const string armError = "the IPv4 guard stands; the IPv6 half failed: `ip6tables -t filter -A IDNETGUARD6 -d fe80::/10 -j ACCEPT` failed: scripted failure";
+
+        // The AC's exact shape, at the pure verdict level:
+        var judged = LeakGuardCheck.Judge(true, new LeakGuardObserved(true, true, "chain + jump + deny in force"), armError);
+        Assert.Equal(DiagStatus.Fail, judged.Status);
+        Assert.Equal("leak guard armed, but part of its install failed — some traffic may be leaving direct", judged.Detail);
+        Assert.EndsWith("Arm error: " + armError, judged.Hint, StringComparison.Ordinal);
+
+        // …and through the production wiring (intent + probe):
+        var ctx = new DiagContext
+        {
+            LeakGuardProvider = () => new DiagLeakGuardWanted(true, Policy("idnet0"), armError),
+            Platform = new FakeGuardPlatform { Observed = new(true, true, "chain + jump + deny in force") },
+        };
+        var r = await new LeakGuardCheck().RunAsync(ctx, CancellationToken.None);
+        Assert.Equal(DiagStatus.Fail, r.Status);
+        Assert.Contains("part of its install failed", r.Detail);
+        Assert.Contains("fe80::/10", r.Hint); // the arm error itself reaches the operator
+
+        // …with armError null every armed verdict is unchanged (the AC's second clause):
+        var clean = await Run(armed: true, new(true, true, "chain + jump + deny in force"));
+        Assert.Equal(DiagStatus.Pass, clean.Status);
+        var stale = await Run(armed: true, new(true, false, "missing: -d 192.168.0.0/24"));
+        Assert.Equal(DiagStatus.Warn, stale.Status);
+    }
+
     [Fact]
     public async Task Guard_Less_Hosts_Skip()
     {

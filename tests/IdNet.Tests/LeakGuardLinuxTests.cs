@@ -36,7 +36,7 @@ public class LeakGuardLinuxTests
             "-t filter -A IDNETGUARD -d 192.168.1.0/24 -j ACCEPT",  // LAN: directly-connected ∪ LocalSubnets
             "-t filter -A IDNETGUARD -d 255.255.255.255/32 -j ACCEPT",
             "-t filter -A IDNETGUARD -d 224.0.0.0/4 -j ACCEPT",
-            "-t filter -A IDNETGUARD -p udp --sport 67 --dport 68 -j ACCEPT",
+            "-t filter -A IDNETGUARD -p udp --sport 68 --dport 67 -j ACCEPT",
             "-t filter -A IDNETGUARD -m mark --mark 0x4944/0xffffffff -j ACCEPT", // idnet's own sockets
             "-t filter -A IDNETGUARD -m mark --mark 0x4946/0xffffffff -j ACCEPT", // the "this device" app groups (issue #418): IDNETAPP marks their packets 0x4946, the rule at 98 sends them out physically
             "-t filter -A IDNETGUARD -d 203.0.113.9 -p tcp --dport 7777 -j ACCEPT",
@@ -47,6 +47,27 @@ public class LeakGuardLinuxTests
         ], commands);
         // v6 addresses never leak into the v4 chain:
         Assert.DoesNotContain(commands, c => c.Contains("2001:db8::9") || c.Contains("fd00:beef::/64"));
+    }
+
+    [Fact] // issue #450: the guard is an OUTPUT chain, so the DHCP allow can only match what the CLIENT sends — the
+    // RENEWING-state unicast DHCPREQUEST from port 68 to the server's 67 (RFC 2131 §4.4.5). Its destination lies in no
+    // LAN CIDR when the DHCP server is relayed (campus/enterprise, some ISPs), so without the line every T1 renewal
+    // reaches the catch-all DROP and the lease survives only through the T2 broadcast rebind. The old 67→68 line
+    // matched the server's REPLY — egress traffic the chain never sees. Pinned in both rotation slots, where the old
+    // line stood (after the multicast allow, before the mark exemptions).
+    public void Fills_Allow_The_Clients_Dhcp_Renewal_Not_The_Servers_Reply()
+    {
+        foreach (var chain in new[] { LeakGuard.Chain, LeakGuard.ChainAlt })
+        {
+            var list = LeakGuard.InstallCommands(Policy(), chain).ToList();
+            var dhcp = list.IndexOf($"-t filter -A {chain} -p udp --sport 68 --dport 67 -j ACCEPT");
+            Assert.True(dhcp >= 0, $"the {chain} fill must allow the client's unicast DHCP renewal (udp 68→67)");
+            var multicast = list.IndexOf($"-t filter -A {chain} -d 224.0.0.0/4 -j ACCEPT");
+            var mark = list.IndexOf($"-t filter -A {chain} -m mark --mark 0x{MeshNode.SocketMark:x}/0xffffffff -j ACCEPT");
+            Assert.True(multicast >= 0 && dhcp > multicast, "the renewal allow stands after the multicast allow, where the old line stood");
+            Assert.True(mark >= 0 && mark > dhcp, "…and before the mark exemptions");
+            Assert.DoesNotContain(list, c => c.Contains("--sport 67 --dport 68", StringComparison.Ordinal)); // the server's direction never returns
+        }
     }
 
     [Fact] // plan dns-forwarding #135: a plain forwarder gets udp AND tcp allows, beside the DoH line and before the DROP
@@ -344,6 +365,27 @@ public class LeakGuardLinuxTests
         LeakGuard.Install(Policy(), fake.Exec); // must not throw
 
         Assert.DoesNotContain(fake.Calls, c => c.Program == "ip6tables" && !c.Args.Contains("-S OUTPUT"));
+    }
+
+    [Fact] // #449: the v6 half failing AFTER the v4 half was published is a PARTIAL install — the new exception type
+    // names the failing ip6tables command, and the v4 OUTPUT jump really was issued first (the block stands, so the
+    // caller keeps the arm and the doctor reports the gap). On the pre-fix code the same failure threw a plain
+    // exception that read as "nothing was installed".
+    public void V6_Half_Failure_After_The_V4_Publish_Throws_A_Partial_Install()
+    {
+        var fake = new FakeExec { Ip6Tables = true, FailOnContains = "-A IDNETGUARD6 -d fe80::/10" };
+
+        var ex = Assert.Throws<PartialGuardInstallException>(() => LeakGuard.Install(Policy(), fake.Exec));
+
+        Assert.Contains("-A IDNETGUARD6 -d fe80::/10", ex.Message, StringComparison.Ordinal); // the failing command named
+        Assert.NotNull(ex.InnerException);                                                     // the raw failure rides along
+        Assert.Contains("scripted failure", ex.InnerException!.Message, StringComparison.Ordinal);
+
+        // …and the v4 half really was published before the failure: the first install's OUTPUT jump was issued
+        var jump = fake.Calls.FindIndex(c => c.Program == "iptables" && c.Args == $"-A OUTPUT -j {LeakGuard.Chain}");
+        var failed = fake.Calls.FindIndex(c => c.Program == "ip6tables" && c.Args.Contains("-A IDNETGUARD6 -d fe80::/10", StringComparison.Ordinal));
+        Assert.True(jump >= 0, "the IPv4 OUTPUT jump must have been issued before the v6 failure");
+        Assert.True(failed > jump, "the v6 failure lands after the v4 publish");
     }
 
     [Fact] // The pure jump-target parser the doctor (task 02) and the rotation both read

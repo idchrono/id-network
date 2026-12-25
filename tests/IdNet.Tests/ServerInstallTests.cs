@@ -25,9 +25,27 @@ public class ServerInstallTests : IDisposable
 
         public Func<string, IReadOnlyList<string>, ProcessResult?>? Respond { get; set; }
 
+        /// <summary>#444: the <c>systemctl show</c> samples the health check reads, in order. Empty = the stable healthy
+        /// default below (every sample identical → the unit never looks restarted). A test scripts a sequence (a changed
+        /// <c>MainPID</c> or a climbed <c>NRestarts</c>) to drive a crash-loop failure; the last sample repeats once the
+        /// list is exhausted.</summary>
+        public List<string> ShowSamples { get; set; } = [];
+
+        private int _showIndex;
+
+        private const string HealthyShow = "ActiveState=active\nSubState=running\nMainPID=4242\nNRestarts=0\n";
+
         public ProcessResult Run(string fileName, IReadOnlyList<string> args, string? standardInput = null)
         {
             Calls.Add((fileName, [.. args]));
+            if (fileName == "systemctl" && args.Count > 0 && args[0] == "show")
+            {
+                var output = ShowSamples.Count == 0
+                    ? HealthyShow
+                    : ShowSamples[Math.Min(_showIndex++, ShowSamples.Count - 1)];
+                return new ProcessResult(0, output, "");
+            }
+
             return Respond?.Invoke(fileName, args) ?? new ProcessResult(0, "", "");
         }
     }
@@ -73,6 +91,7 @@ public class ServerInstallTests : IDisposable
             Runner = runner,
             ExecutablePathProvider = () => Source(),
             WaitPause = () => Task.CompletedTask,
+            SettleWait = () => Task.CompletedTask,
         };
     }
 
@@ -391,7 +410,7 @@ public class ServerInstallTests : IDisposable
         }
 
         Assert.True(Directory.Exists(Path.Combine(_dir, "data", "bundle-extract")));
-        Assert.Equal(["daemon-reload", "enable", "is-active"], runner.Calls.Where(c => c.File == "systemctl").Select(c => c.Args[0]));
+        Assert.Equal(["daemon-reload", "enable", "is-active", "show", "show"], runner.Calls.Where(c => c.File == "systemctl").Select(c => c.Args[0]));
     }
 
     [Fact]
@@ -574,6 +593,37 @@ public class ServerInstallTests : IDisposable
     }
 
     [Fact]
+    public async Task Force_creates_a_new_run_as_user_and_data_dir()
+    {
+        // #444: --force may switch the service user and the data dir on an existing install, so it must create the new
+        // user and the new data dir (with bundle-extract) BEFORE the unit is rewritten and restarted — a forced re-run
+        // must not restart the unit as a user that does not exist or in a directory that was never made.
+        var service = Service(new RecordingRunner());
+        await service.InstallAsync(Options() with { WebToken = "first" }, new StringWriter(), new StringWriter());
+
+        var newData = Path.Combine(_dir, "data-svc2");
+        var runner = new RecordingRunner
+        {
+            Respond = (file, args) => file == "id" && args.Count > 1 && args[0] == "-u" && args[1] == "svc2"
+                ? new ProcessResult(1, "", "id: 'svc2': no such user") // the user does not exist yet → useradd must run
+                : null,
+        };
+        var updating = Service(runner);
+
+        var code = await updating.InstallAsync(
+            Options() with { WebToken = null, Force = true, RunAs = "svc2", DataDir = newData },
+            new StringWriter(), new StringWriter());
+
+        Assert.Equal(0, code);
+        Assert.Contains("User=svc2\n", File.ReadAllText(UnitPath()), StringComparison.Ordinal); // the unit switched user
+        Assert.True(Directory.Exists(Path.Combine(newData, "bundle-extract"))); // the new data dir was created
+        var useradd = runner.Calls.FindIndex(c => c.File == "useradd" && c.Args.Contains("svc2"));
+        var restart = runner.Calls.FindIndex(c => c.File == "systemctl" && c.Args.Length > 0 && c.Args[0] == "restart");
+        Assert.True(useradd >= 0, "useradd svc2 must run for the new run-as user");
+        Assert.True(restart > useradd, "the user must exist before the restart");
+    }
+
+    [Fact]
     public async Task Unit_renders_web_port_and_the_trust_proxy_env_without_the_removed_execstart_flags()
     {
         // Spec #236 ExecStart shape: boot values only (--tcp/--udp/--data/--web-port); the trust list rides the
@@ -638,28 +688,58 @@ public class ServerInstallTests : IDisposable
     }
 
     [Fact]
-    public async Task Wait_active_really_polls_until_the_unit_reports_active()
+    public async Task A_unit_that_never_becomes_active_fails_the_install()
     {
-        var isActiveCalls = 0;
+        // #444: a fresh install whose unit never reports active fails the install (exit 1 + a journalctl hint on stderr)
+        // instead of printing the success line — the old bounded wait returned silently and the installer claimed
+        // "installed … and started" while systemd kept the unit down.
         var runner = new RecordingRunner
         {
-            Respond = (file, args) =>
-            {
-                if (file == "systemctl" && args.Count > 0 && args[0] == "is-active")
-                {
-                    isActiveCalls++;
-                    return new ProcessResult(1, "inactive", "");
-                }
-
-                return new ProcessResult(0, "", "");
-            },
+            Respond = (file, args) => file == "systemctl" && args.Count > 0 && args[0] == "is-active"
+                ? new ProcessResult(1, "inactive", "")
+                : new ProcessResult(0, "", ""),
         };
         var service = Service(runner);
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
 
-        var code = await service.InstallAsync(Options(), new StringWriter(), new StringWriter());
+        var code = await service.InstallAsync(Options(), stdout, stderr);
 
-        Assert.Equal(0, code); // a slow start is not an install failure
-        Assert.Equal(10, isActiveCalls); // bounded polling, not a single best-effort probe
+        Assert.Equal(1, code);
+        Assert.DoesNotContain("and started", stdout.ToString(), StringComparison.Ordinal); // no success line
+        Assert.Contains("journalctl -u idnet-server.service", stderr.ToString(), StringComparison.Ordinal);
+        Assert.Equal(10, runner.Calls.Count(c => c.File == "systemctl" && c.Args.Length > 0 && c.Args[0] == "is-active")); // bounded polling, not a single probe
+    }
+
+    [Fact]
+    public async Task A_unit_that_restarts_during_the_settle_window_fails_the_install()
+    {
+        // #444: the unit reports active, but a crash-loop restarts it within the settle window — the second
+        // systemctl show sample shows a new MainPID and a climbed NRestarts, so the update fails (exit 1 + journalctl
+        // hint) instead of printing "updated … and restarted". Type=simple reports active the moment the process is
+        // forked, so the first sample alone cannot see the crash-loop.
+        var service = Service(new RecordingRunner());
+        var options = Options() with { WebToken = "first-token" };
+        await service.InstallAsync(options, new StringWriter(), new StringWriter()); // the first install lands healthy
+        File.WriteAllText(Target(), "old-server");
+
+        var runner = new RecordingRunner
+        {
+            ShowSamples =
+            [
+                "ActiveState=active\nSubState=running\nMainPID=4242\nNRestarts=0\n",            // first sample: up, no restarts
+                "ActiveState=activating\nSubState=auto-restart\nMainPID=4343\nNRestarts=1\n",  // after the settle window: crash-loop
+            ],
+        };
+        var updating = Service(runner);
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+
+        var code = await updating.InstallAsync(options with { WebToken = null }, stdout, stderr);
+
+        Assert.Equal(1, code);
+        Assert.DoesNotContain("updated", stdout.ToString(), StringComparison.Ordinal); // no success line
+        Assert.Contains("journalctl -u idnet-server.service", stderr.ToString(), StringComparison.Ordinal);
     }
 
     [Fact]

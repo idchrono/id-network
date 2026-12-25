@@ -95,7 +95,7 @@ public class CliHelpTests : IDisposable
         var (output, error, code) = await RunCliAsync(() => PeersCommand.RunAsync(["peers", flag, "--web-port", closed.ToString()], Binary));
 
         Assert.Equal(0, code);
-        Assert.Contains($"usage: {Binary} peers [--web-port N] [--web-token T | $IDNET_WEB_TOKEN]", output);
+        Assert.Contains($"usage: {Binary} peers [--web-port N] [--web-host IP] [--web-token T | $IDNET_WEB_TOKEN]", output);
         Assert.Contains("mesh peers", output); // says what the command does, not just the flags
         Assert.Equal("", error);
     }
@@ -110,7 +110,7 @@ public class CliHelpTests : IDisposable
         var (output, error, code) = await RunCliAsync(() => DiagCommand.RunAsync(["doctor", flag, "--web-port", closed.ToString()], Binary));
 
         Assert.Equal(0, code);
-        Assert.Contains($"usage: {Binary} doctor [--web-port N] [--web-token T | $IDNET_WEB_TOKEN] [--json | report [file]]", output); // plan #171: the verb grew its download sibling
+        Assert.Contains($"usage: {Binary} doctor [--web-port N] [--web-host IP] [--web-token T | $IDNET_WEB_TOKEN] [--json | report [file]]", output); // plan #171: the verb grew its download sibling
         Assert.Contains("checklist", output); // says what the command does
         Assert.Equal("", error);
     }

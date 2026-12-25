@@ -11,7 +11,7 @@ internal static class DiagCommand
 {
     public static async Task<int> RunAsync(string[] args, string binary)
     {
-        var usage = $"usage: {binary} doctor [--web-port N] [--web-token T | $IDNET_WEB_TOKEN] [--json | report [file]] — run the layered active connectivity checklist suite against the running instance's web ui (status only echoes state); exit 0 = no failing check, --json prints the raw report; report downloads the one-file AI-ready diagnostic report (stdout or FILE, plan #171)";
+        var usage = $"usage: {binary} doctor [--web-port N] [--web-host IP] [--web-token T | $IDNET_WEB_TOKEN] [--json | report [file]] — run the layered active connectivity checklist suite against the running instance's web ui (status only echoes state); exit 0 = no failing check, --json prints the raw report; report downloads the one-file AI-ready diagnostic report (stdout or FILE, plan #171)";
         if (args.Length >= 2 && args[1] is "-h" or "--help") { Console.WriteLine(usage); return 0; }
 
         // Plan manage-running-client task 10: the shared OneShotClient chain — --web-token > $IDNET_WEB_TOKEN > the

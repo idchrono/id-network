@@ -456,7 +456,13 @@ public sealed class ServerInstallService
                     return 1;
                 }
 
-                await WaitActive(unitFile);
+                var healthFailure = await CheckUnitRunning(unitFile);
+                if (healthFailure is not null)
+                {
+                    stderr.WriteLine(healthFailure); // #444: a unit that did not stay running fails the update, no success line
+                    return 1;
+                }
+
                 stdout.WriteLine($"updated {target} and restarted {unitFile}.");
                 return 0;
             }
@@ -493,7 +499,13 @@ public sealed class ServerInstallService
                 return 1;
             }
 
-            await WaitActive(unitFile);
+            var unitHealthFailure = await CheckUnitRunning(unitFile);
+            if (unitHealthFailure is not null)
+            {
+                stderr.WriteLine(unitHealthFailure); // #444: a unit that did not stay running fails the install, no success line
+                return 1;
+            }
+
             stdout.WriteLine($"installed {target} and started {unitFile} as {o.RunAs}.");
             stdout.WriteLine($"status : sudo systemctl status {unitFile}");
             stdout.WriteLine($"logs   : sudo journalctl -u {unitFile} -f");
@@ -1116,20 +1128,19 @@ public sealed class ServerInstallService
     /// <summary>The pause between active polls — a completed task in tests (the production default is 200 ms).</summary>
     internal Func<Task>? WaitPause { get; set; }
 
-    /// <summary>Waits (bounded) until systemd reports the unit active. A REAL probe: <c>is-active --quiet</c> exits 0
-    /// only when the unit is up, so a best-effort <c>Run</c> (which answers null on failure too) would return at once.</summary>
-    private async Task WaitActive(string unitFile)
-    {
-        for (var attempt = 0; attempt < 10; attempt++)
-        {
-            if (Succeeds("systemctl", ["is-active", "--quiet", unitFile]))
-            {
-                return;
-            }
+    /// <summary>The settle window between the health check's two <c>systemctl show</c> samples — a completed task in
+    /// tests (the production default is 5 s, longer than the unit's <c>RestartSec=2</c>, so a crash-loop's restart is
+    /// observed before the unit is called healthy; #444).</summary>
+    internal Func<Task>? SettleWait { get; set; }
 
-            await (WaitPause ?? (() => Task.Delay(200)))();
-        }
-    }
+    /// <summary>#444: the post-start health check (active, then still running across the settle window) — null when the
+    /// unit is healthy, else the stderr text the callers print and exit 1 on instead of their success lines.</summary>
+    private Task<string?> CheckUnitRunning(string unitFile) =>
+        ServiceHealth.CheckRunningAsync(
+            Process,
+            unitFile,
+            WaitPause ?? (() => Task.Delay(200)),
+            SettleWait ?? (() => Task.Delay(TimeSpan.FromSeconds(5))));
 
     /// <summary>Whether one helper exits 0 (used for id/user existence probes).</summary>
     private bool Succeeds(string fileName, IReadOnlyList<string> args)

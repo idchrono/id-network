@@ -8,7 +8,7 @@ internal static class PeersCommand
 {
     public static async Task<int> RunAsync(string[] args, string binary)
     {
-        var usage = $"usage: {binary} peers [--web-port N] [--web-token T | $IDNET_WEB_TOKEN] — list connected mesh peers with overlay IP + DNS name, read from the running instance's web ui";
+        var usage = $"usage: {binary} peers [--web-port N] [--web-host IP] [--web-token T | $IDNET_WEB_TOKEN] — list connected mesh peers with overlay IP + DNS name, read from the running instance's web ui";
         if (args.Length >= 2 && args[1] is "-h" or "--help") { Console.WriteLine(usage); return 0; }
 
         // Plan manage-running-client task 10: the shared OneShotClient chain — --web-token > $IDNET_WEB_TOKEN > the

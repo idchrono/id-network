@@ -4,8 +4,11 @@ title: Exit-node domain routing (per-domain gateway choice)
 description: 'Domain rows in the one ordered routing table steer full-tunnel egress to different exit nodes by destination domain, decided after app rows and before the unmatched-traffic default; hot-reloaded, fed by DNS observation.'
 tags: [client, tunnel, dns, gateway]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-16T15:58:15Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T03:55:03Z }
 sources:
+  - id: spec-446
+    resource: https://github.com/idchrono/id-network/issues/446
+    title: 'Client: a DNS answer recorded while the sweeper drops the same IP is lost — Record re-checks the live list, removal is value-conditional'
   - id: issue-368-traffic-rules-bands
     resource: https://github.com/idchrono/id-network/issues/368
     title: 'Traffic rules: group exit-node and block rows into labeled bands, like Direct'
@@ -41,7 +44,7 @@ sources:
     title: The ONE pick walk fed by Options.RouteFor (row decisions, then the Default)
   - id: map
     resource: src/IdNet.Client.Core/Tunnel/IpDomainMap.cs
-    title: Per-session IP→domain observation map (TTL-bounded)
+    title: Per-session IP→domain observation map (TTL-bounded; #446 — Record writes only into the list still mapped for the IP, empty-list removal is value-conditional on the inspected list)
   - id: ui-editor
     resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/TrafficRulesPanel.tsx
     title: The one ordered table editor — rows in labeled bands (the pinned Direct band, one band per contiguous exit-node run, a Block band — #368), the Default picker, the check box, the table|text toggle with its text-mode editor (#366)
@@ -94,6 +97,8 @@ The mesh carries only IPs; domains enter through **client-side DNS observation**
     - On Windows an interface's DNS server list has NO per-server port — apps always ask `<server>:53` — so while the adapter-DNS override is live this resolver binds loopback **port 53**, at the address its bind-fallback chain could actually hold (plain `127.0.0.1:53` → `SO_REUSEADDR` coexistence → a `127.0.0.54..58` marker alias; never `127.0.0.53`, Win11's dnscache stub), and the override points EVERY up DNS-carrying adapter at exactly that address — the Windows DNS Client queries all adapters' lists in parallel, so anything less lets answers race past the map ([win-dns-override](../system-dns/win-dns-override.md)).
     - **Inert rows say so**: when the table is active but an apply ends without observation — a resolver that could not bind, redirection not installed after its retries, a redirection the install-time proof never confirmed (the reason then reads `the system DNS redirection is not proven: <layer>`), or an engine-internal `system` session (reason `DNS mode 'system' — this machine's lookups are not forwarded or observed` — since [#352](https://github.com/idchrono/id-network/issues/352) no user-reachable path lands there: every non-exit session connects forwarding, a degrade names its failing layer instead, an exit-node session records no reason; the wording stays pinned because the engine's matrix still carries the state and the tests drive it directly) — the Engine logs `routing rules inert: DNS observation not running (<reason>) — per-domain rows cannot match` once per apply and `DnsObservationStatus` carries `ObservationActive` + `ObservationInertReason` through the stats frame / `/api/state` to the doctor's `system-dns-path` verdict and the Route trace's observation facts. A table with no enabled domain row never warns — zone-only is its intended state.
 4. **Hot reload.** The store's file watcher swaps the rows into the shared `RoutePolicy` (`Set`, fingerprint no-op inside); the TUN path reads it per packet, and crossing the "observation wished" boundary re-applies the live session's DNS plumbing (fingerprint comparison makes equivalent re-saves silent). `RoutePolicy.Changed` drives the re-apply; a session without `RulesApply` (an exit-node one) never subscribes.
+
+**The observation map never loses an answer to a race (#446).** The map's two removers — the 60 s `Sweep()` and `LiveIps()`, which the [local exit](local-exit-node.md) router runs after every DNS answer — drop an IP whose list went empty, under that list's lock; short-TTL CDN names re-resolve right at expiry, when their list is about to empty. `Record` therefore re-checks under the list's lock that its list is still the one mapped for the IP (fetching the mapped list again when a remover dropped it in between), and a removal drops only the exact empty list the caller inspected — value-conditional, never whatever happens to be mapped at that moment. The guarantee the verification indicators above already assume: every observed answer steers for its (clamped) TTL, even when the name re-resolves at the very moment its list is dropped. Pinned by `IpDomainMapTests.Record_Racing_A_Sweep_Of_The_Same_Ip_Keeps_The_New_Name`, `.Record_Racing_LiveIps_Of_The_Same_Ip_Keeps_The_New_Name` and `.A_Remover_Of_The_Older_List_Never_Removes_The_Newer_List_Mapped_For_The_Same_Ip` (the first two fail on the pre-#446 code, where the answer lands in the list the remover just dropped).
 
 # Interface
 
