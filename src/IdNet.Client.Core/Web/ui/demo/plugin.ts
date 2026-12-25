@@ -7,6 +7,7 @@
 //   IDNET_UI_DEMO_TABLE=empty|blacklist|whitelist npm run dev:demo (the routing table seed — fixtures.ts, plan one-routing-table #283; default blacklist)
 //   IDNET_UI_DEMO_UPDATES=available|staged|up-to-date|error|not-newer|unreachable|no-artifact npm run dev:demo (the Updates snapshot state — fixtures.ts demoUpdate, plan #183; spec #301 adds the three no-offer outcomes; default available)
 //   IDNET_UI_DEMO_CONNECTING=1 npm run dev:demo (boot mid-CONNECT-ATTEMPT — plan #196: the hero toggle is a live "Disconnect"; Disconnect answers like the host and lands on idle through the engine's "disconnecting…")
+//   IDNET_UI_DEMO_LOST=guard|plain npm run dev:demo (the hero's lost-connection boots — issue #456: "guard" the standing OS block, the host's projected "leak guard active — internet blocked, retrying" status with leakGuard true; "plain" a guard-less host whose reconnect budget is exhausted, the engine's raw "error: … press Connect" with leakGuard false. Both answer an explicit Disconnect by lifting leakGuard, like the host; the button press in "guard" lands on a guard-lifted idle hero)
 //   IDNET_UI_DEMO_AUTOUPDATE=on|off|pinned npm run dev:demo (the auto-update switch — fixtures.ts demoUpdate, issue #183; default off)
 //   IDNET_UI_DEMO_LEAKGUARD=on npm run dev:demo (the leak-guard opt-in toggle — fixtures.ts demoLeakGuard, issue #490; default off)
 //   IDNET_UI_DEMO_TEMP=none npm run dev:demo (the Diagnostics → Storage inventory starts empty — fixtures.ts demoTemp, spec #237 S3; default: debris in all three classes)
@@ -261,7 +262,7 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
         }, 400);
         return [202, { ok: true }];
       }
-      s.st = { ...s.st, state: res === "connect" ? "connected" : "idle", status: res === "connect" ? "connected" : "idle" };
+      s.st = { ...s.st, state: res === "connect" ? "connected" : "idle", status: res === "connect" ? "connected" : "idle", ...(res === "disconnect" && { leakGuard: false }) }; // issue #456: an explicit Disconnect lifts the guard, as the host does — the idle frames below never claim a block the press just removed
       broadcastState();
       return [200, {}];
     }
@@ -363,6 +364,21 @@ export default function demoPlugin(): Plugin {
     // no overlay IP yet, and the hero toggle is the live abort ("Disconnect"), never a dead "Connecting…".
     const host = s.profiles[0]?.host ?? "mesh-control.example";
     s.st = { ...s.st, state: "connecting", status: `connecting to ${host} (control :443, data udp :51820)…`, overlayIp: null, activeGateway: null, leakGuard: true, appSlotOverflow: null }; // spec #370: no session yet — the slot field answers null
+  }
+  const lostBoot = process.env.IDNET_UI_DEMO_LOST;
+  if (lostBoot === "guard" || lostBoot === "plain") {
+    // issue #456: boot in the hero's lost-connection state — "guard": the OS block stands and the host projects its
+    // own status line over the engine's exhausted-budget "press Connect" text; "plain": a guard-less host (or a
+    // refused connect) whose raw engine error reaches the hero with no block behind it.
+    s.st = {
+      ...s.st,
+      state: "idle",
+      status: lostBoot === "guard" ? "leak guard active — internet blocked, retrying" : "error: reconnect failed after 20 attempts — press Connect",
+      leakGuard: lostBoot === "guard",
+      overlayIp: null,
+      activeGateway: null,
+      appSlotOverflow: null,
+    };
   }
   const streams = new Set<Res>();
   const frame = (res: Res, event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);

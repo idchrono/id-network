@@ -94,10 +94,14 @@ function HeroSpark() {
   );
 }
 
-function HeroRoute({ error }: { error?: boolean }) {
+// The route chain (#456): `blocked` is the leak-guard truth (st.leakGuard while idle), NOT the error state — the host
+// rewrites the engine's "error: … press Connect" line while the block stands, so the guard, not `err`, decides the
+// LAN-only reading. TunnelState is only Idle/Connecting/Connected (Engine.cs), so the connected chain below is the
+// only shape left once those three are answered — no unreachable fallback.
+function HeroRoute({ blocked }: { blocked?: boolean }) {
   const s = useStore((x) => ({ st: x.st, gateways: x.st.gateways || [], rules: x.rules }), shallowEqual);
   const st = s.st;
-  if (error) {
+  if (blocked) {
     return <div className="hero-bottom"><RouteChain id="hero-exit" nodes={[{ label: "This device" }, { label: "LAN only", detail: "internet blocked by the leak guard", tone: "warn" }]} /><DiagButton /></div>;
   }
   if (st.state === "idle") {
@@ -105,9 +109,6 @@ function HeroRoute({ error }: { error?: boolean }) {
   }
   if (st.state === "connecting") {
     return <div className="hero-bottom"><RouteChain id="hero-exit" nodes={[{ label: "This device" }, { label: "Negotiating", detail: "control link + TUN", tone: "warn" }]} /><DiagButton /></div>;
-  }
-  if (st.state !== "connected") {
-    return <div className="hero-bottom"><RouteChain id="hero-exit" nodes={[{ label: "This device" }, { label: "LAN only", detail: "internet blocked by the leak guard", tone: "warn" }]} /><DiagButton /></div>;
   }
   const target = st.activeGateway === "local"
     ? { label: "this device", detail: "direct" }
@@ -145,17 +146,24 @@ export default function ConnectionHero() {
   const up = s.st.state === "connected";
   const connecting = s.st.state === "connecting";
   const err = s.st.state !== "connected" && (!!s.connectError || connStateKind(s.st) === "error");
+  // #456: the leak-guard truth keys on st.leakGuard, NOT on the error state — the host rewrites the engine's
+  // "error: … press Connect" line to "leak guard active — internet blocked, retrying" while the block stands, so
+  // `err` is false exactly in the blocked idle state. `blocked` is the guard's idle truth; `lost` is the hero's
+  // lost-connection reading (a refused connect's error skin included) that the title, pulse, error class, toggle
+  // flag and idle note follow. The badge, the restore button and the LAN-only route follow the GUARD (guardBlocked).
+  const blocked = !!s.st.leakGuard && s.st.state === "idle";
+  const lost = err || blocked;
   const none = s.profiles.length === 0;
   const sel = s.profiles[0]; // #351: the device's ONE profile — the hero names it (or the live session's label while connected)
   const liveName = up ? s.st.profile : null;
   const switchName = up && !!liveName && !!sel && sel.name !== liveName ? sel.name : null;
   // plan #196: the ONE toggle contract (utils.primaryToggle) — while Connecting this is a live
   // "Disconnect" aborting the attempt, "Disconnecting…" (disabled) while that abort executes, never a dead "Connecting…".
-  const t = primaryToggle(s.st, { busy, none, switchName, error: err });
+  const t = primaryToggle(s.st, { busy, none, switchName, error: lost });
   const fix = s.connectError ? decodeConnectError(s.connectError) : null;
   const transport = (s.st.transport || "udp").toUpperCase();
-  const title = up ? "Connected" : connecting ? "Connecting…" : err ? "Connection lost" : "Not connected";
-  const pulse = up ? "ok" : err ? "err" : connecting ? "" : "idle";
+  const title = up ? "Connected" : connecting ? "Connecting…" : lost ? "Connection lost" : "Not connected";
+  const pulse = up ? "ok" : lost ? "err" : connecting ? "" : "idle";
   const profileName = up ? liveName || sel?.name : sel?.name;
   const server = sel ? `${sel.host}:${sel.tcpPort}` : "import a config to get started";
   const guardBlocked = !!s.st.leakGuard && !up;
@@ -183,13 +191,13 @@ export default function ConnectionHero() {
   };
 
   return (
-    <section id="status-hero" className={"hero2" + (err ? " is-error" : "") + (!up && !err && !connecting ? " idle" : "")}>
+    <section id="status-hero" className={"hero2" + (lost ? " is-error" : "") + (!up && !lost && !connecting ? " idle" : "")}>
       <div className="hero2-top">
         <div className="hero2-ident">
           <div className="hero2-state">
             <span className={"pulse " + pulse}></span>
-            <h2 id="status" className={up ? "ok" : err ? "err" : ""}>{title}</h2>
-            {err && <Badge tone="err">Leak guard active</Badge>}
+            <h2 id="status" className={up ? "ok" : lost ? "err" : ""}>{title}</h2>
+            {guardBlocked && <Badge tone="err">Leak guard active</Badge>}
             {/* Plan exit-node-role honesty (#181): the chip keys on the PROCESS role — st.exitNode is true in every state,
                 idle included. A plain session shows no mode chip — routing mode was retired (#159), so there is no mode
                 left to name; the transport chip beside it carries the only hero fact here. */}
@@ -205,26 +213,29 @@ export default function ConnectionHero() {
           <div className="hero2-action-row">
             <Button
               id="toggle"
-              className={"btn-power " + (up || connecting ? "disconnect" : err ? "retry" : "connect")}
+              className={"btn-power " + (up || connecting ? "disconnect" : lost ? "retry" : "connect")}
               disabled={t.disabled}
               onClick={() => void act()}
             >
               {t.label}
             </Button>
-            {err && <Button className="btn-ghost" onClick={() => void api("/api/disconnect", { method: "POST" }).catch((e) => toast((e as Error).message, true))}>Disconnect &amp; restore internet</Button>}
+            {/* #456: the ghost button follows the lost reading, labelled by what it does — "Disconnect & restore
+                internet" while the guard stands (it lifts the block), a plain "Disconnect" on a guard-less host's
+                error (it only stops the retries; nothing is blocked to restore). */}
+            {lost && <Button className="btn-ghost" onClick={() => void api("/api/disconnect", { method: "POST" }).catch((e) => toast((e as Error).message, true))}>{guardBlocked ? "Disconnect & restore internet" : "Disconnect"}</Button>}
           </div>
         </div>
       </div>
       {up && <HeroMetrics />}
       {up && <HeroSpark />}
       {up && <HeroRoute />}
-      {!up && <HeroRoute error={err} />}
+      {!up && <HeroRoute blocked={blocked} />}
       {fix && (
         <div className="apply-note" id="hero-connect-error">
           <b>Server did not accept the connection.</b> {fix.decoded}
         </div>
       )}
-      {!up && !err && !connecting && <div className="apply-note">Live throughput, latency and your overlay IP appear here after you connect.</div>}
+      {!up && !lost && !connecting && <div className="apply-note">Live throughput, latency and your overlay IP appear here after you connect.</div>}
     </section>
   );
 }
