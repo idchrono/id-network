@@ -340,8 +340,8 @@ textarea:focus { outline: none; border-color: var(--accent); } /* the kit contro
    so this is where task 16's Toasts pick the layout up). The kit adopts the client names as-is — grep-verified
    collision-free on the server — while the `#toasts`/`.toast(.err)` shell + entry animation above
    (P0 zone) and the `.modal-backdrop`/`#modal-card` modal rules already served BOTH hosts. The
-   client-only extras (the #toasts bottom-lift over the sticky Connect bar, `.net-head h3`) stay
-   app-side per the move rule — they never leave the client. ---- */
+   client-only extras (`.net-head h3`) stay app-side per the move rule — they never leave the client
+   (#465: the other one, the #toasts bottom-lift over the sticky Connect bar, retired with the bar). ---- */
 .toast { display: flex; align-items: flex-start; gap: var(--s2); }
 .toast-msg { flex: 1; }
 .toast-count { font-family: var(--mono); font-size: 12px; color: var(--dim); }

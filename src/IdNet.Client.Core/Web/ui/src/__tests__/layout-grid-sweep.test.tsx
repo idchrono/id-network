@@ -110,7 +110,7 @@ function alignmentViolations(root: Element): string[] {
   for (const label of root.querySelectorAll<HTMLLabelElement>("label[for]")) {
     const ctl = root.querySelector(`[id="${label.htmlFor}"]`);
     if (!ctl) continue;
-    // .conn-setting is the connect-bar labelled-line idiom (plan #125 task 06): a flex row on the same
+    // .conn-setting is the Exit-node setting's labelled-line idiom (plan #125 task 06): a flex row on the same
     // token gaps — an aligned line, not the stacked C2 defect; the wrapping label carries the class.
     if (!ctl.closest(".rows-grid, .field, .check, .grid-toolbar, .conn-setting")) bad.push(`#${label.htmlFor}: control outside any alignment wrapper`);
   }
