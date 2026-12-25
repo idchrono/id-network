@@ -42,6 +42,6 @@ All project documentation lives in **`knowledge-base/`** — one file per concep
 
 # Work tracking
 
-Features, tasks and bugs are GitHub issues in **`idchrono/id-network`** (private), tracked on the board [Project #1 `id-network`](https://github.com/users/idchrono/projects/1) (user-owned, `owner_type: user`, `project_number: 1`). There is no `plans/` directory — never create one.
+Features, tasks and bugs are GitHub issues in **`idchrono/id-network`** (public), tracked on the board [Project #1 `id-network`](https://github.com/users/idchrono/projects/1) (user-owned, `owner_type: user`, `project_number: 1`). There is no `plans/` directory — never create one.
 
 - Managed only by the `to-plan` / `implement` / `commit` / `to-pull-request` skills through the **`gh` CLI** (no GitHub MCP server), logged in as `idchrono` with a classic token holding scopes `repo, project, read:org` (`gh auth status`; user env `GH_TOKEN` or `gh auth login`).

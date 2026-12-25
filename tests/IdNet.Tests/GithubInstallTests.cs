@@ -84,6 +84,42 @@ public class GithubInstallTests
     }
 
     [Fact]
+    public void Install_docs_say_the_scripts_check_sha256_not_the_manifest_signature()
+    {
+        // Spec #463: the docs state what the scripts actually check — the artifact's SHA-256 against the manifest —
+        // and that the manifest's Ed25519 signature is not verified by them (clients verify it on updates).
+        var install = Read("INSTALL.md");
+        Assert.Contains("## What the scripts check", install, StringComparison.Ordinal);
+        Assert.Contains("do not verify the manifest's Ed25519 signature", install, StringComparison.Ordinal);
+
+        var readme = Read("README.md");
+        Assert.DoesNotContain("verifies the release", readme, StringComparison.Ordinal);
+        Assert.DoesNotContain("verifies the current release", readme, StringComparison.Ordinal);
+
+        var deployRun = Read("knowledge-base", "guides", "deploy-run.md");
+        Assert.DoesNotContain("verifies the release", deployRun, StringComparison.Ordinal);
+        Assert.DoesNotContain("verifies the current release", deployRun, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Docs_do_not_call_the_repository_private()
+    {
+        // Spec #463: the repository is public (the official feed's hard requirement) — no doc may still call it private
+        // or frame going public as a pending operator action.
+        foreach (var parts in new[]
+        {
+            new[] { "AGENTS.md" },
+            new[] { "knowledge-base", "guides", "deploy-run.md" },
+            new[] { "knowledge-base", "features", "client-updates", "official-update-feed.md" },
+        })
+        {
+            var text = Read(parts);
+            Assert.DoesNotContain("(private)", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("must be **public**", text, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public void Every_Install_Script_Reads_The_Official_Manifest_Url_And_Has_No_Placeholders()
     {
         var scripts = new[] { "install.sh", "install.ps1", "install-server.sh", "install-openwrt.sh" };

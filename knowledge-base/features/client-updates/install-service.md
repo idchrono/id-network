@@ -4,8 +4,11 @@ title: Client and server install (install-service / uninstall-service, GitHub in
 description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client, on the OpenWrt router client (procd + UCI lifecycle, #380) and on idnet-server; the script install surface is INSTALL.md + the static GitHub Release bootstraps under install/ (install.sh|install.ps1|install-server.sh|install-openwrt.sh — read releases/latest/download/manifest.json, SHA-256 verify, hand over to install-service; spec #386), the only one since spec #461 removed the server-rendered /downloads/ bootstraps with the downloads feature; the server installer runs the service as root by default (confined unit, ReadWritePaths= for the binary dir, the chown migration on --force) and accepts the retired --dl flags with a warning; plus the retired shell installers/deploy scripts.'
 tags: [client, server, install, deploy, systemd, launchd, windows-service, procd, openwrt]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T09:05:00Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T16:46:23Z }
 sources:
+  - id: spec-463
+    resource: https://github.com/idchrono/id-network/issues/463
+    title: 'Docs: INSTALL.md, README.md and deploy-run.md imply the install scripts verify the release — state that they check SHA-256 only'
   - id: spec-497
     resource: https://github.com/idchrono/id-network/issues/497
     title: 'Release: drop the develop→prerelease channel — only master tags publish, and the two existing prereleases are deleted'
@@ -433,7 +436,7 @@ pinned by a test.
 The primary script install surface is on GitHub, not the server: [`INSTALL.md`](../../../INSTALL.md) at the repository
 root carries five copyable one-line commands pinned to
 `https://raw.githubusercontent.com/idchrono/id-network/master/install/…` (the `master` branch is the stable channel
-matching `releases/latest`; the URLs resolve once the scripts land on `master` with the next stable release):
+matching `releases/latest`):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install.sh | sudo sh
