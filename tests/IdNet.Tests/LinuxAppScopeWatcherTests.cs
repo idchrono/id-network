@@ -209,6 +209,34 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
         Assert.Equal("gw-eu", _slots.GatewayForPort(Rt.AppPortRange(1).First)); // the slot the engine reads back exists before any connection is marked with it
     }
 
+    [Fact] // issue #451: a watcher on a host without a usable ip6tables rewrites the IPv4 chain only — every refresh
+    // and the stop flush (f4a65376: the second command was the ip6tables-restore, which failed every tick and kept the watcher dirty)
+    public void Without_Ipv6_The_Watcher_Restores_Only_Ipv4()
+    {
+        Mk(Firefox);
+        Mk(Terminal);
+        Tunnel("firefox");
+        var w = Watcher(ipv6: false);
+
+        w.Refresh();
+        Tunnel("org.gnome.Terminal"); // a live edit applies through the same single restore
+        w.Refresh();
+        w.Stop();
+
+        Assert.Equal(3, Runs().Count); // the first scan, the live edit, the stop flush
+        foreach (var run in Runs())
+        {
+            var command = Assert.Single(run); // no ip6tables-restore anywhere
+            Assert.Equal("iptables-restore", command.Tool);
+        }
+
+        Assert.Contains($"--path \"{Firefox}\"", Runs()[0][0].Stdin);
+        Assert.Contains($"--path \"{Terminal}\"", Runs()[1][0].Stdin);
+        Assert.Equal("*mangle\n-F IDNETAPPS\nCOMMIT\n", Runs()[^1][0].Stdin); // the flush is the empty IPv4 restore
+        Assert.Empty(w.Installed);
+        w.Dispose();
+    }
+
     [Fact]
     public void Live_Gateway_Change_Re_Marks_The_Scope_While_The_Old_Slot_Keeps_Answering_Its_Node()
     {
@@ -423,8 +451,8 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
     private static Dictionary<string, int> Marks(params (string Path, int Mark)[] scopes) =>
         new(scopes.OrderBy(s => s.Path, StringComparer.Ordinal).Select(s => KeyValuePair.Create(s.Path, s.Mark)), StringComparer.Ordinal);
 
-    private LinuxAppScopeWatcher Watcher(TimeSpan? poll = null) =>
-        new(Routes, _slots, _root, Run, pollInterval: poll, useInotify: false);
+    private LinuxAppScopeWatcher Watcher(TimeSpan? poll = null, bool ipv6 = true) =>
+        new(Routes, _slots, _root, Run, pollInterval: poll, useInotify: false, ipv6: ipv6);
 
     private void Run(IReadOnlyList<NetCommand> commands)
     {
