@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using IdNet.Server;
 using Xunit;
 
 namespace IdNet.Tests;
@@ -78,31 +79,18 @@ public sealed class ServerWebHostCliTests
     [Fact]
     public async Task A_Bare_Web_Port_Flag_Defaults_To_8787()
     {
-        var data = Directory.CreateTempSubdirectory("idnet-web-bind-").FullName;
-        try
-        {
-            // 8787 is the host-GLOBAL default and several worktrees share this machine: probe bindability first, and
-            // when another process holds the port fall back to the usage text, which pins the same default (Program.cs
-            // "--web-port [PORT] … (default port 8787)"). Both branches assert something real — the test never passes
-            // vacuously; it only swaps WHAT it asserts when the boot would fail on someone else's socket.
-            if (!PortBindable("127.0.0.1", 8787))
-            {
-                await using var help = await ServerRun.Start(["--help"], ("IDNET_WEB_TOKEN", Token));
-                Assert.True(
-                    await help.WaitOut(l => l.Contains("--web-port") && l.Contains("default port 8787"), 20_000),
-                    help.Dump());
-                return;
-            }
+        // Pure parser assertions — no socket, so the host-GLOBAL 8787 default is proven without binding it or racing
+        // another worktree for it. The usage text pins the same default for operators.
+        Assert.Equal(8787, ServerCli.DefaultWebPort);
+        Assert.Equal(8787, ServerCli.WebPort(["--web-port"]));
+        Assert.Equal(0, ServerCli.WebPort(["--web-port", "0"]));
+        Assert.Null(ServerCli.WebPort([]));
+        Assert.Equal(8787, ServerCli.WebPort(["--web-port", "not-a-number"]));
 
-            await using var run = await ServerRun.Start(["--data", data, "--tcp", "0", "--udp", "0", "--web-port"],
-                ("IDNET_WEB_TOKEN", Token));
-
-            Assert.True(await run.WaitOut(l => l.Contains("web ui    : http://127.0.0.1:8787"), 45_000), run.Dump());
-        }
-        finally
-        {
-            try { Directory.Delete(data, true); } catch { /* temp cleanup */ }
-        }
+        await using var help = await ServerRun.Start(["--help"], ("IDNET_WEB_TOKEN", Token));
+        Assert.True(
+            await help.WaitOut(l => l.Contains("--web-port") && l.Contains("default port 8787"), 20_000),
+            help.Dump());
     }
 
     [Fact]
@@ -477,24 +465,6 @@ public sealed class ServerWebHostCliTests
     }
 
     // ---- helpers ------------------------------------------------------------------------------------------
-
-    /// <summary>True when the exact endpoint can be bound right now — a TcpListener bind+release probe. A third process
-    /// can still win the port between the probe and the child's bind; that residual race then fails the boot assertion
-    /// loudly (the honest posture — degrading is only taken when the port is observably taken).</summary>
-    private static bool PortBindable(string host, int port)
-    {
-        try
-        {
-            var probe = new TcpListener(IPAddress.Parse(host), port);
-            probe.Start();
-            probe.Stop();
-            return true;
-        }
-        catch (SocketException)
-        {
-            return false; // AddressAlreadyInUse (or a refused bind) — someone else holds 8787
-        }
-    }
 
     /// <summary>The TCP port of the banner's resolved URL (wildcard/IPv6 forms tolerated).</summary>
     private static int BannerPort(string bannerLine) =>

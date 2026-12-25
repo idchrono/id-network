@@ -218,7 +218,7 @@ public sealed class LinuxDesktopAppInventoryTests : IDisposable
 
     private DesktopApp NewApp(LinuxPlatform platform)
     {
-        var app = new DesktopApp(TempFile(), statsPath: TempFile(), routingPath: TempFile(), platform: platform, updateSettingsPath: TempFile(), connectionStatePath: TempFile());
+        var app = TestClientApp.Create(TempFile(), statsPath: TempFile(), routingPath: TempFile(), platform: platform, updateSettingsPath: TempFile(), connectionStatePath: TempFile());
         _apps.Add(app);
         return app;
     }

@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Sockets;
 using System.Text.Json;
 using IdNet.Client.App;
 using IdNet.Client.Platform;
@@ -155,19 +154,12 @@ public sealed class ExitRoleStateTests
         }
 
         platform = new ExitRolePlatform { NatThrows = natThrows };
-        var app = new DesktopApp(profilesPath, Path.Combine(dir, "stats.json"),
+        var app = TestClientApp.Create(profilesPath, Path.Combine(dir, "stats.json"),
             Path.Combine(dir, "routing.json"), platform, Path.Combine(dir, "update-settings.json"));
         app.Engine.DohProviderRoutesStatePath = Path.Combine(dir, "doh-routes.json");
         app.Engine.LocalExitStatePath = Path.Combine(dir, "local-exit.json");
         app.Engine.ProviderHostResolver = _ => [];
-        app.Engine.DnsBindPort = FreeLoopbackPort();
         return (app, dir);
-    }
-
-    private static int FreeLoopbackPort()
-    {
-        using var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-        return ((IPEndPoint)probe.Client.LocalEndPoint!).Port;
     }
 
     /// <summary>Recording platform (the supervisor-fixture shape) with the two seams #181 needs: a call counter for the NAT

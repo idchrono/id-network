@@ -281,14 +281,11 @@ public sealed class ClientDnsModesTests
         await using var fx = MeshServerFixture.Create();
         var platform = new RecordingPlatform();
         var lookups = new List<string>();
-        var engine = new Engine(platform)
-        {
-            DnsBindPort = TakeFreeUdpPort(),
-            DohProviderRoutesStatePath = TempFile(),
-            LocalExitStatePath = TempFile(),
-            ProviderHostResolver = host => { lock (lookups) { lookups.Add(host); } return host == "cloudflare-dns.com" ? [Ip("203.0.113.53")] : throw new Exception($"unexpected host lookup: {host}"); },
-            DohClientFactory = (url, pins, diag) => new DohClient(url, TimeSpan.FromSeconds(2), 0, false, diag, new FakeProvider(), pinnedAddresses: pins),
-        };
+        var engine = TestClientApp.CreateEngine(platform);
+        engine.DohProviderRoutesStatePath = TempFile();
+        engine.LocalExitStatePath = TempFile();
+        engine.ProviderHostResolver = host => { lock (lookups) { lookups.Add(host); } return host == "cloudflare-dns.com" ? [Ip("203.0.113.53")] : throw new Exception($"unexpected host lookup: {host}"); };
+        engine.DohClientFactory = (url, pins, diag) => new DohClient(url, TimeSpan.FromSeconds(2), 0, false, diag, new FakeProvider(), pinnedAddresses: pins);
         engine.SocketMarkEscapes = false; // the macOS/Windows shape: host routes — a plain entry gets one for its own address
         engine.DohRepinInterval = TimeSpan.FromMilliseconds(200);
         try
@@ -454,7 +451,7 @@ public sealed class ClientDnsModesTests
         var engine = NewEngine(platform, TempFile(), out _);
         try
         {
-            Assert.Null(Connect(engine, fx, ClientDnsMode.System, deviceName)); // system mode → zone-only resolver on loopback at DnsBindPort
+            Assert.Null(Connect(engine, fx, ClientDnsMode.System, deviceName)); // system mode → zone-only resolver on loopback at the requested resolver port
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is not null, cts.Token, 15_000);
 
             Assert.True(fx.Server.TryResolve(deviceName, out var ownIp), "the registered member must resolve on the server authority");
@@ -560,7 +557,7 @@ public sealed class ClientDnsModesTests
         {
             using var udp = new UdpClient();
             await udp.SendAsync(DnsWire.BuildQuery((ushort)Random.Shared.Next(1, ushort.MaxValue), name, DnsWire.TypeA),
-                new IPEndPoint(IPAddress.Loopback, engine.DnsBindPort), ct);
+                new IPEndPoint(IPAddress.Loopback, LiveDnsPort(engine)), ct);
         };
         try
         {
@@ -626,7 +623,7 @@ public sealed class ClientDnsModesTests
         engine.SystemDnsProbeSender = (name, ct) =>
         {
             lock (names) { names.Add(name); }
-            return SendProbeAsync(chosen, engine.DnsBindPort, name, ct);
+            return SendProbeAsync(chosen, LiveDnsPort(engine), name, ct);
         };
         try
         {
@@ -637,7 +634,11 @@ public sealed class ClientDnsModesTests
             Assert.Equal("doh", st.Mode);
             Assert.Equal(chosen.ToString(), st.BindAddress);                          // the resolver bound the ladder's pick…
             Assert.Contains(platform.RedirectServerAddresses(), a => chosen.Equals(a)); // …and the system DNS points at exactly it
-            Assert.Equal(engine.DnsBindPort, Assert.Single(selectedPorts));           // the ladder ran at the resolver's own port
+            Assert.Equal(0, Assert.Single(selectedPorts));                            // the ladder ran at the requested port (0 = OS-assigned)
+            var actualPort = LiveDnsPort(engine);
+            Assert.NotEqual(0, actualPort);
+            Assert.Equal(st.Port, actualPort);                                         // the actual resolver port is the same on every surface
+            Assert.Equal(actualPort, Assert.Single(platform.RedirectPorts()));        // …including the platform's recorded redirect port
             Assert.Equal(1, platform.Count("dns-redirect"));                          // proven on the first try — no retry
             Assert.Equal(0, platform.Count("teardown-dns-redirect"));
             Assert.Contains("system DNS redirected through the local DoH resolver", AppLog.Snapshot());
@@ -668,7 +669,7 @@ public sealed class ClientDnsModesTests
         {
             bool first;
             lock (names) { names.Add(name); first = names.Count == 1; }
-            return first ? Task.CompletedTask : SendProbeAsync(chosen, engine.DnsBindPort, name, ct); // drop the first query
+            return first ? Task.CompletedTask : SendProbeAsync(chosen, LiveDnsPort(engine), name, ct); // drop the first query
         };
         try
         {
@@ -716,7 +717,7 @@ public sealed class ClientDnsModesTests
                 return hung.Task;
             }
 
-            return SendProbeAsync(chosen, engine.DnsBindPort, name, ct);
+            return SendProbeAsync(chosen, LiveDnsPort(engine), name, ct);
         };
         try
         {
@@ -786,7 +787,7 @@ public sealed class ClientDnsModesTests
         var engine = NewMultiEngine(platform, providers, _ => [Ip("203.0.113.53")]);
         var chosen = Ip("127.0.0.2"); // the loopback alias this host really binds (MacResolverBindTests' own surface is the ladder)
         engine.ResolverBindSelector = _ => new Core.Net.WinResolverBind.Selection(chosen, IsMarkerAlias: false, ReuseAddress: false);
-        engine.SystemDnsProbeSender = (name, ct) => SendProbeAsync(chosen, engine.DnsBindPort, name, ct);
+        engine.SystemDnsProbeSender = (name, ct) => SendProbeAsync(chosen, LiveDnsPort(engine), name, ct);
         try
         {
             Assert.Null(ConnectMulti(engine, fx, ["https://one.test/dns-query", "system"]));
@@ -809,8 +810,7 @@ public sealed class ClientDnsModesTests
         using var blocker = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)); // a local DNS service squatting plain loopback
         var port = ((IPEndPoint)blocker.Client.LocalEndPoint!).Port;
         var platform = new RecordingPlatform { SystemResolverOverride = true };
-        var engine = NewEngine(platform, TempFile(), out _);
-        engine.DnsBindPort = port;
+        var engine = NewEngine(platform, TempFile(), out _, resolverBindPort: port);
         engine.ExitRouting = new RoutePolicy([new RouteRule("r1", true, RouteMatchKind.Domain, "^mail\\.", RouteActionKind.Gateway, "gw-mail")], null);
         var moved = Ip("127.0.0.2");
         engine.SystemDnsProbeSender = (name, ct) => SendProbeAsync(moved, port, name, ct);
@@ -836,10 +836,10 @@ public sealed class ClientDnsModesTests
         // the ENGINE's contract on it, with the selector seam, so no test here depends on this host's loopback aliases.)
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
-        var port = TakeFreeUdpPort();
+        using var blocker = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)); // the held port the ladder reports as taken on every alias
+        var port = ((IPEndPoint)blocker.Client.LocalEndPoint!).Port;
         var platform = new RecordingPlatform { SystemResolverOverride = true };
-        var engine = NewEngine(platform, TempFile(), out _);
-        engine.DnsBindPort = port;
+        var engine = NewEngine(platform, TempFile(), out _, resolverBindPort: port);
         engine.ResolverBindSelector = _ => throw new Exception($"loopback :{port} is taken on every alias — tried: 127.0.0.1:{port} (in use); 127.0.0.2:{port} (in use)");
         try
         {
@@ -861,11 +861,10 @@ public sealed class ClientDnsModesTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         var platform = new RecordingPlatform();
-        var busyPort = TakeFreeUdpPort();
-        using var blocker = new UdpClient(new IPEndPoint(IPAddress.Loopback, busyPort)); // the Windows shape: a local DNS service squats the resolver's port (:53 there)
-        var engine = NewEngine(platform, TempFile(), out _);
+        using var blocker = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)); // the Windows shape: a local DNS service squats the resolver's port (:53 there)
+        var busyPort = ((IPEndPoint)blocker.Client.LocalEndPoint!).Port;
+        var engine = NewEngine(platform, TempFile(), out _, resolverBindPort: busyPort);
         engine.SocketMarkEscapes = false;
-        engine.DnsBindPort = busyPort;
         try
         {
             Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding)); // the connect itself never fails on DNS
@@ -950,7 +949,7 @@ public sealed class ClientDnsModesTests
         var platform = new RecordingPlatform();
         var engine = NewEngine(platform, TempFile(), out _);
         // Script the bind-fallback chain to throw — simulates :53 being completely unavailable (every candidate exhausted).
-        // The doh-mode session must degrade to system, exactly like a busy DnsBindPort does.
+        // The doh-mode session must degrade to system, exactly like a busy resolver bind port does.
         engine.ResolverBindSelector = _ => throw new Exception("loopback port 53 is unavailable to the local resolver — tried: 127.0.0.1:53 plain bind (address in use); 127.0.0.1:53 SO_REUSEADDR (refused); 127.0.0.54:53 alias add failed (access denied)");
         try
         {
@@ -1380,32 +1379,27 @@ public sealed class ClientDnsModesTests
 
     // ---- helpers ----------------------------------------------------------------------------------------------------------
 
-    private static Engine NewEngine(IClientPlatform platform, string routesState, out FakeProvider handler)
+    private static Engine NewEngine(IClientPlatform platform, string routesState, out FakeProvider handler, int resolverBindPort = 0)
     {
         var provider = new FakeProvider();
         handler = provider;
-        return new Engine(platform)
-        {
-            DnsBindPort = TakeFreeUdpPort(),
-            DohProviderRoutesStatePath = routesState,
-            LocalExitStatePath = TempFile(), // never the real client state dir
-            ProviderHostResolver = _ => [Ip("203.0.113.53")],
-            DohClientFactory = (url, pins, diag) => new DohClient(url, TimeSpan.FromSeconds(2), 0, false, diag, provider, pinnedAddresses: pins),
-        };
+        var engine = TestClientApp.CreateEngine(platform, resolverBindPort);
+        engine.DohProviderRoutesStatePath = routesState;
+        engine.LocalExitStatePath = TempFile(); // never the real client state dir
+        engine.ProviderHostResolver = _ => [Ip("203.0.113.53")];
+        engine.DohClientFactory = (url, pins, diag) => new DohClient(url, TimeSpan.FromSeconds(2), 0, false, diag, provider, pinnedAddresses: pins);
+        return engine;
     }
 
     private static Engine NewMultiEngine(IClientPlatform platform, IReadOnlyDictionary<string, System.Net.Http.HttpMessageHandler> providers,
         Func<string, IReadOnlyList<IPAddress>> resolver, TimeSpan? repin = null)
     {
         // plan dns-doh-failover-cache: the multi-provider shape of NewEngine — one scripted endpoint per provider URL.
-        var engine = new Engine(platform)
-        {
-            DnsBindPort = TakeFreeUdpPort(),
-            DohProviderRoutesStatePath = TempFile(),
-            LocalExitStatePath = TempFile(),
-            ProviderHostResolver = resolver,
-            DohClientFactory = (url, pins, diag) => new DohClient(url, TimeSpan.FromSeconds(2), 0, false, diag, providers[url], pinnedAddresses: pins),
-        };
+        var engine = TestClientApp.CreateEngine(platform);
+        engine.DohProviderRoutesStatePath = TempFile();
+        engine.LocalExitStatePath = TempFile();
+        engine.ProviderHostResolver = resolver;
+        engine.DohClientFactory = (url, pins, diag) => new DohClient(url, TimeSpan.FromSeconds(2), 0, false, diag, providers[url], pinnedAddresses: pins);
         engine.DohRepinInterval = repin ?? TimeSpan.FromHours(1);
         return engine;
     }
@@ -1459,13 +1453,11 @@ public sealed class ClientDnsModesTests
 
     private static IPAddress Ip(string s) => IPAddress.Parse(s);
 
-    private static string TempFile() => Path.Combine(Path.GetTempPath(), $"idnet-dnsmodes-{Guid.NewGuid():N}.json");
+    /// <summary>The live resolver's actual bound port (the engine requests 0 = OS-assigned by default).</summary>
+    private static int LiveDnsPort(Engine engine) =>
+        engine.LocalResolverPort ?? throw new InvalidOperationException("the resolver is not live");
 
-    private static int TakeFreeUdpPort()
-    {
-        using var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-        return ((IPEndPoint)probe.Client.LocalEndPoint!)!.Port;
-    }
+    private static string TempFile() => Path.Combine(Path.GetTempPath(), $"idnet-dnsmodes-{Guid.NewGuid():N}.json");
 
     private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken ct, int timeoutMs = 5_000)
     {
@@ -1639,7 +1631,20 @@ public sealed class ClientDnsModesTests
         public void TeardownFullTunnel(TunnelRouting r) => Log("teardown-full-tunnel");
         public string? ExitNodeUnsupported => "not needed in this test";
         public void SetupExitNodeNat() => throw new NotSupportedException();
-        public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null) { if (FailRedirect) { throw new Exception(RedirectFailure); } Log($"dns-redirect :{localPort}{(serverAddress is null ? "" : $" @{serverAddress}")}"); }
+        private readonly List<int> _redirectPorts = [];
+        public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null)
+        {
+            if (FailRedirect)
+            {
+                throw new Exception(RedirectFailure);
+            }
+
+            lock (_gate)
+            {
+                _calls.Add($"dns-redirect :{localPort}{(serverAddress is null ? "" : $" @{serverAddress}")}");
+                _redirectPorts.Add(localPort);
+            }
+        }
         public void TeardownDnsRedirect() => Log("teardown-dns-redirect");
         public string? LocalExitUnsupported => null;
         public void SetupLocalExitBase(TunnelRouting r) => Log("setup-local-exit-base");
@@ -1664,6 +1669,15 @@ public sealed class ClientDnsModesTests
             lock (_gate)
             {
                 return _calls.Count(c => c.StartsWith(prefix, StringComparison.Ordinal));
+            }
+        }
+
+        /// <summary>The localPort values passed to SetupDnsRedirect — the actual resolver port the platform was pointed at.</summary>
+        public IReadOnlyList<int> RedirectPorts()
+        {
+            lock (_gate)
+            {
+                return [.. _redirectPorts];
             }
         }
 

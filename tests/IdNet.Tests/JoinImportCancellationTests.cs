@@ -43,7 +43,7 @@ public sealed class JoinImportCancellationTests
             await Task.Delay(TimeSpan.FromSeconds(10)); // the server stalls; the caller walks away first
             return (200, CfgJson());
         });
-        var app = new DesktopApp(profilesPath: Path.Combine(dir, "profiles.json"));
+        var app = TestClientApp.Create(profilesPath: Path.Combine(dir, "profiles.json"));
         Assert.Null(app.ActiveProfile);
         using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => app.ImportFromUrlAsync(slow.Prefix + "join/tok", cts.Token));
@@ -58,7 +58,7 @@ public sealed class JoinImportCancellationTests
     {
         var dir = TempDir();
         using var s = new LoopbackServer(_ => Task.FromResult((200, CfgJson())));
-        var app = new DesktopApp(profilesPath: Path.Combine(dir, "profiles.json"));
+        var app = TestClientApp.Create(profilesPath: Path.Combine(dir, "profiles.json"));
         var profile = await app.ImportFromUrlAsync(s.Prefix + "join/tok", CancellationToken.None);
         Assert.Equal("phone", profile.Name);
         Assert.Equal("c-abc123", profile.ClientId);
