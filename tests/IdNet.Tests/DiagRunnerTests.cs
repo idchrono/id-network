@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using IdNet.Client.Diagnostics;
 using IdNet.Client.Web.Api;
@@ -7,8 +8,8 @@ namespace IdNet.Tests;
 
 /// <summary>The doctor runner skeleton (plan diagnostics-doctor-page task 01): layer ordering, intra-layer concurrency, gate-fail
 /// skip propagation naming the blocker, hard timeouts vs the global cap, single-flight and progress reporting. Fakes drive every
-/// completion through TaskCompletionSources so the suite stays deterministic; only the two deadline tests actually wait on a
-/// timer (~100/150 ms each).</summary>
+/// completion through TaskCompletionSources so the suite stays deterministic; only the deadline tests actually wait on a timer
+/// (~100/150 ms each).</summary>
 public class DiagRunnerTests
 {
     /// <summary>A check whose behaviour the test dictates: an optional start hook (record / hang) plus explicit release methods,
@@ -94,6 +95,52 @@ public class DiagRunnerTests
 
             return done.Task;
         }
+    }
+
+    /// <summary>A check that does its work synchronously INSIDE RunAsync before handing back an already-completed task — the
+    /// shape of leak-guard/exit-nat (#448): it blocks on <c>release</c> (capped at 5 s, so a runner that blocks on it fails the
+    /// test on elapsed time instead of hanging) and then returns its own verdict, never consulting the token.</summary>
+    private sealed class BlockingCheck : IDiagCheck
+    {
+        private readonly ManualResetEventSlim _release;
+
+        public BlockingCheck(string id, DiagLayer layer, ManualResetEventSlim release)
+        {
+            Id = id;
+            Layer = layer;
+            _release = release;
+        }
+
+        public string Id { get; }
+        public DiagLayer Layer { get; }
+        public string Title => $"title:{Id}";
+        public bool Gate => false;
+
+        public Task<DiagCheckResult> RunAsync(DiagContext ctx, CancellationToken ct)
+        {
+            _release.Wait(TimeSpan.FromSeconds(5));
+            return Task.FromResult(new DiagCheckResult(Id, Layer, Title, DiagStatus.Pass, "answered on its own", null, 0));
+        }
+    }
+
+    /// <summary>A check whose whole RunAsync body the test scripts — for the synchronous-throw and null-task facts (#448).</summary>
+    private sealed class BodyCheck : IDiagCheck
+    {
+        private readonly Func<DiagContext, CancellationToken, Task<DiagCheckResult>?> _body;
+
+        public BodyCheck(string id, DiagLayer layer, Func<DiagContext, CancellationToken, Task<DiagCheckResult>?> body)
+        {
+            Id = id;
+            Layer = layer;
+            _body = body;
+        }
+
+        public string Id { get; }
+        public DiagLayer Layer { get; }
+        public string Title => $"title:{Id}";
+        public bool Gate => false;
+
+        public Task<DiagCheckResult> RunAsync(DiagContext ctx, CancellationToken ct) => _body(ctx, ct)!;
     }
 
     private static async Task<DiagRunReport> AwaitRun(Task<DiagRunReport>? started)
@@ -214,6 +261,89 @@ public class DiagRunnerTests
             Assert.Equal(DiagStatus.Skip, r.Status);
             Assert.Contains("budget", r.Detail);
         }
+    }
+
+    [Fact]
+    public async Task A_Synchronously_Blocking_Check_Is_Abandoned_At_Its_Per_Check_Timeout()
+    {
+        // #448: leak-guard/exit-nat work inside RunAsync before returning Task.FromResult — pre-fix the runner called them
+        // synchronously, so TryStart itself blocked until the check returned and the row carried the check's own verdict.
+        using var release = new ManualResetEventSlim();
+        var blocking = new BlockingCheck("slow-sync", DiagLayer.Server, release);
+        var sibling = new FakeCheck("sib", DiagLayer.Server); // same-layer async sibling — pre-fix it waited behind the blocker
+        var runner = new DiagRunner([blocking, sibling], perCheckTimeout: TimeSpan.FromMilliseconds(100));
+
+        var sw = Stopwatch.StartNew();
+        DiagRunReport report;
+        try
+        {
+            report = await AwaitRun(runner.TryStart(DiagContext.Empty));
+        }
+        finally
+        {
+            release.Set(); // release the abandoned probe so its pool thread never outlives the test
+        }
+
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"the report took {sw.Elapsed.TotalMilliseconds:F0} ms — a blocking check held the runner");
+        var slow = report.Layers.SelectMany(l => l.Checks).Single(c => c.Id == "slow-sync");
+        Assert.Equal(DiagStatus.Fail, slow.Status);
+        Assert.Contains("timed out after 0.1 s", slow.Detail);
+        Assert.Equal(DiagStatus.Pass, report.Layers.SelectMany(l => l.Checks).Single(c => c.Id == "sib").Status);
+    }
+
+    [Fact]
+    public async Task Global_Cap_Bounds_Synchronously_Blocking_Checks()
+    {
+        // #448: pre-fix the first blocker ran synchronously inside TryStart — the 150 ms cap could not interrupt it, the run
+        // took its full 5 s wait and the row carried the check's own verdict instead of the budget skip.
+        using var release = new ManualResetEventSlim();
+        var first = new BlockingCheck("slow-sync-1", DiagLayer.Server, release);
+        var second = new BlockingCheck("slow-sync-2", DiagLayer.ControlPlane, release);
+        var runner = new DiagRunner([first, second], globalCap: TimeSpan.FromMilliseconds(150));
+
+        var sw = Stopwatch.StartNew();
+        DiagRunReport report;
+        try
+        {
+            report = await AwaitRun(runner.TryStart(DiagContext.Empty));
+        }
+        finally
+        {
+            release.Set(); // release any abandoned probe so its pool thread never outlives the test
+        }
+
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"the report took {sw.Elapsed.TotalMilliseconds:F0} ms — a blocking check held the runner");
+        var rows = report.Layers.SelectMany(l => l.Checks).ToList();
+        var abandoned = rows.Single(r => r.Id == "slow-sync-1");
+        Assert.Equal(DiagStatus.Skip, abandoned.Status);
+        Assert.Contains("the global time budget", abandoned.Detail);
+        Assert.Contains("ran out while it was still running", abandoned.Detail);
+        // The later check never reaches a verdict either way: pre-skipped by the budget guard, or — when the cap's timer fires a
+        // fraction of a ms before the runner's stopwatch reaches the cap — entered and abandoned by the same cap (measured on
+        // this platform: CancelAfter(150 ms) fires as early as 149.2 ms). Both wordings are the budget Skip; the sibling
+        // Global_Cap_Skips_Stragglers_Below_Their_Own_Timeout pins the same tolerance.
+        var neverRan = rows.Single(r => r.Id == "slow-sync-2");
+        Assert.Equal(DiagStatus.Skip, neverRan.Status);
+        Assert.Contains("the global time budget", neverRan.Detail);
+    }
+
+    [Fact]
+    public async Task Synchronous_Throw_And_Null_Task_Keep_The_Established_Fail_Text()
+    {
+        // #448: moving the call into Task.Run must not change how a broken check reports — a synchronous throw and the
+        // null-task guard still land as Fail "threw <Type>: <message>" through the faulted task.
+        var thrower = new BodyCheck("throws", DiagLayer.Server, (_, _) => throw new NotSupportedException("sync boom"));
+        var nuller = new BodyCheck("nulls", DiagLayer.Dns, (_, _) => null);
+        var runner = new DiagRunner([thrower, nuller]);
+
+        var report = await AwaitRun(runner.TryStart(DiagContext.Empty));
+
+        var threw = report.Layers.SelectMany(l => l.Checks).Single(c => c.Id == "throws");
+        Assert.Equal(DiagStatus.Fail, threw.Status);
+        Assert.Equal("threw NotSupportedException: sync boom", threw.Detail);
+        var nullTask = report.Layers.SelectMany(l => l.Checks).Single(c => c.Id == "nulls");
+        Assert.Equal(DiagStatus.Fail, nullTask.Status);
+        Assert.Equal("threw InvalidOperationException: check 'nulls' returned no task", nullTask.Detail);
     }
 
     [Fact]

@@ -4,8 +4,11 @@ title: Diagnostics ("doctor")
 description: Layered connectivity check runner in Client.Core — engine, /api/diag API, SPA "Diagnostics" page and `doctor` CLI passthrough; automates the troubleshooting workflow order inside the running client, and `system-dns-path` judges macOS by the session's own system-path proof (a fresh name through the OS resolver counted by the session resolver) instead of an honest unknown, skipping an exit-node session instead of calling it inert.
 tags: [diagnostics, cli, web-api, ui]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T05:18:24Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T06:52:22Z }
 sources:
+  - id: spec-448
+    resource: https://github.com/idchrono/id-network/issues/448
+    title: 'Client: synchronous doctor checks escape the 5 s per-check timeout and the 20 s run cap — start every check off the runner''s thread'
   - id: spec-447
     resource: https://github.com/idchrono/id-network/issues/447
     title: 'Client: one-shot CLI commands always call 127.0.0.1 — follow the web UI''s bind address from the token file and add --web-host'
@@ -74,7 +77,7 @@ sources:
     title: Remove all backward-compatibility and migration code
   - id: diag-engine
     resource: src/IdNet.Client.Core/Diagnostics/DiagRunner.cs
-    title: DiagRunner — layer-ordered execution, gate-skip propagation, per-check timeout + global cap, single-flight, progress callback, last-report cache
+    title: DiagRunner — layer-ordered execution, gate-skip propagation, per-check timeout + global cap (every check's work starts through `Task.Run` off the runner's thread, #448), single-flight, progress callback, last-report cache
   - id: diag-suite
     resource: src/IdNet.Client.Core/Diagnostics/DiagSuite.cs
     title: DiagSuite — the check registry (v1's eight checks in display order)
@@ -111,7 +114,7 @@ The plan `diagnostics-doctor-page` automates the manual operator workflow: inste
 
 * `DiagLayer` — `LeakGuard · Server · ControlPlane · Dns · TunRouting · DataPlane · GatewayEgress · Health` (`LeakGuard` LEADS the walk — plan [#123](https://github.com/idchrono/id-network/issues/123) — the one exception to append-at-end, wire-safe because enums serialize by camelCase name; see [leak guard](../exit-routing/leak-guard.md)); `DiagStatus` — `pass | warn | fail | skip`.
 * `IDiagCheck` (`Id`, `Layer`, `Title`, `Gate`, `RunAsync(DiagContext, ct)`) + `DiagSuite.Create(ctx)` registry; adding a check = one class + one registration line.
-* `DiagRunner`: layers run in order, checks within a layer concurrently; per-check timeout (default 5 s → `fail "timed out"`) inside a ~20 s global cap (stragglers `skip`). The first failed **gate** check marks every remaining check in HIGHER layers `skip` with detail naming the blocker id — but since [#177](https://github.com/idchrono/id-network/issues/177) an `IDiagCheck.Unskippable` (DIM, default false) check defeats that skip and still runs inside both budgets, rows re-merged into registration order: evidence-bearing checks keep their voice behind a failed gate (`tun-routing` took it, so the escape-route / FM2 signature survives a dead `server-tcp` — a down server is exactly when "is the control path mine-swallowed" must still be answered). Single-flight: a second concurrent run is rejected (the API maps it to 409). Progress callback `(checkId, status)` fires once per executed check; the last completed report is cached.
+* `DiagRunner`: layers run in order, checks within a layer concurrently; per-check timeout (default 5 s → `fail "timed out"`) inside a ~20 s global cap (stragglers `skip`) — and since [#448](https://github.com/idchrono/id-network/issues/448) every check's work starts through `Task.Run` off the runner's thread: the runner, not each check, owns the hop, so the budgets hold for synchronous checks exactly as for asynchronous ones — `leak-guard`/`exit-nat` shell out and hand back `Task.FromResult`, and pre-#448 that work blocked the race, and the same-layer checks queued behind it, until it returned, escaping both budgets (a synchronous throw — the null-task guard included — still reports through the established `fail "threw …"` text). The first failed **gate** check marks every remaining check in HIGHER layers `skip` with detail naming the blocker id — but since [#177](https://github.com/idchrono/id-network/issues/177) an `IDiagCheck.Unskippable` (DIM, default false) check defeats that skip and still runs inside both budgets, rows re-merged into registration order: evidence-bearing checks keep their voice behind a failed gate (`tun-routing` took it, so the escape-route / FM2 signature survives a dead `server-tcp` — a down server is exactly when "is the control path mine-swallowed" must still be answered). Single-flight: a second concurrent run is rejected (the API maps it to 409). Progress callback `(checkId, status)` fires once per executed check; the last completed report is cached.
 * `DiagContext` carries everything hermetically through injectable providers (state/stats/settings snapshots, platform object, TCP probe delegate, resolver endpoint, DNS-egress projection, peer paths, gateway selection, `HttpMessageHandler` hook, sample spacing) — unit tests never touch the network.
 
 ## Check suite v1

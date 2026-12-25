@@ -185,10 +185,13 @@ public sealed class DiagRunner
         return new DiagRunReport(Guid.NewGuid().ToString("N"), startedUtc, runSw.Elapsed.TotalMilliseconds, layers);
     }
 
-    /// <summary>Runs one check under its per-check timeout inside the run's global budget. The linked token carries both deadlines
-    /// (the per-check timer is deliberately not clamped to the remainder — when the cap expires first that cancellation arrives via
-    /// <paramref name="budgetCts"/> and gets attributed to the cap), and the WhenAny race abandons even a check that ignores its
-    /// token: it keeps running orphaned but can never hold up the report.</summary>
+    /// <summary>Runs one check under its per-check timeout inside the run's global budget. Every check starts through
+    /// <c>Task.Run</c> off the runner's thread (#448), so a check that does its work before handing back its task — the
+    /// synchronous probes shell out and return <see cref="Task.FromResult"/> — can no longer block the race, its same-layer
+    /// siblings, or the report: the budgets hold for synchronous checks exactly as for asynchronous ones. The linked token
+    /// carries both deadlines (the per-check timer is deliberately not clamped to the remainder — when the cap expires first
+    /// that cancellation arrives via <paramref name="budgetCts"/> and gets attributed to the cap), and the WhenAny race
+    /// abandons even a check that ignores its token: it keeps running orphaned but can never hold up the report.</summary>
     private async Task<DiagCheckResult> RunOneAsync(IDiagCheck check, DiagContext ctx, CancellationToken ct, CancellationTokenSource budgetCts, Stopwatch runSw)
     {
         if (_globalCap - runSw.Elapsed <= TimeSpan.Zero)
@@ -203,15 +206,11 @@ public sealed class DiagRunner
         using var deadlineSignal = timeoutCts.Token.Register(static s => ((TaskCompletionSource)s!).TrySetResult(), deadlineHit);
         var sw = Stopwatch.StartNew();
 
-        Task<DiagCheckResult> runTask;
-        try
-        {
-            runTask = check.RunAsync(ctx, timeoutCts.Token) ?? throw new InvalidOperationException($"check '{check.Id}' returned no task");
-        }
-        catch (Exception e)
-        {
-            return Fail(check, sw, $"threw {e.GetType().Name}: {e.Message}");
-        }
+        var token = timeoutCts.Token; // captured before the hop — the CTS is disposed when this method returns, while an abandoned check may still run
+        // #448: the call moves onto the pool, so the race below is reached BEFORE a synchronous check does its work (the shell-outs
+        // of leak-guard/exit-nat used to block the caller here, escaping both budgets). A synchronous throw — the null-task guard
+        // included — faults the task, and the catch at the result await reports it with the established "threw …" text.
+        var runTask = Task.Run(() => check.RunAsync(ctx, token) ?? throw new InvalidOperationException($"check '{check.Id}' returned no task"));
 
         if (await Task.WhenAny(runTask, deadlineHit.Task).ConfigureAwait(false) != runTask && !runTask.IsCompleted)
         {
