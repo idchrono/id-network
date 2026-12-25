@@ -435,6 +435,12 @@ public static class LeakGuard
         }
     }
 
+    /// <summary>Is ip6tables usable on this host? The public face of <see cref="HasIp6Tables"/> — the same #245-bounded
+    /// probe pair, for the once-per-session decision app mode takes (#451): false when the tool is missing or fails
+    /// against the kernel (e.g. the legacy backend on a kernel booted with <c>ipv6.disable=1</c>) — the posture the
+    /// guard's own IPv6 half already takes on such a host.</summary>
+    public static bool Ip6TablesAvailable() => OperatingSystem.IsLinux() && HasIp6Tables(RunProcess);
+
     /// <summary>ip6tables present? A probe of each family's availability pair (#245-bounded, never bare <c>-w</c>).</summary>
     private static bool HasIp6Tables(Func<string, string, ExecOutcome> exec) =>
         AvailabilityProbes().Any(probe => Quiet(exec, "ip6tables", probe) == 0);
