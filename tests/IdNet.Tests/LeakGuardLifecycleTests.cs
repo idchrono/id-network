@@ -106,6 +106,11 @@ public sealed class LeakGuardLifecycleTests
         public Exception? InstallThrows; // #177: the scripted arm failure (the pfctl-bug shape)
         public bool RemoveVerified = true; // spec #349: the scripted removal verdict — false makes Remove report "NOT verified" (the OS may still hold the block)
         public readonly List<IReadOnlyList<IPAddress>> ResyncedSets = []; // spec #373: every carve-out re-sync the arm/refresh drove, in call order
+        public int ParkInstallNumber; // #445: the n-th Install parks on ParkRelease until the test lets it go (0 = never) — the scripted Connected-refresh park the race test drives
+        public readonly TaskCompletionSource<bool> Parked = new(TaskCreationOptions.RunContinuationsAsynchronously); // #445: set once the n-th Install HAS parked — the test launches the racing Disconnect from here
+        public readonly ManualResetEventSlim ParkRelease = new(false); // #445: the test releases the parked Install with this
+        public readonly TaskCompletionSource<bool> RemovedSignal = new(TaskCreationOptions.RunContinuationsAsynchronously); // #445: set by the first Remove() — the racing Disconnect's signal, landed or waiting
+        public readonly List<string> Ops = []; // #445: every seam call in order ("install" / "remove") — the race's verdict is the log's LAST entry
 
         public string Name => "guarded-fake";
         public ITun CreateTun() { TunCreations++; return LoopbackTun.CreatePair().A; }
@@ -131,15 +136,28 @@ public sealed class LeakGuardLifecycleTests
 
         public void Install(GuardPolicy policy)
         {
+            Ops.Add("install");
             Installs++;
             Policies.Add(policy);
             TunsAtLastInstall = TunCreations;
+            if (ParkInstallNumber > 0 && Installs == ParkInstallNumber)
+            {
+                Parked.TrySetResult(true); // #445: parked inside the seam — the lifecycle transition holds its lock from here on
+                ParkRelease.Wait();        // #445: until the test releases — a Disconnect must WAIT for the lock, never interleave
+            }
+
             if (InstallThrows is { } boom)
             {
                 throw boom; // #177: scripted arm failure — the lifecycle must keep the desire and mark it failed
             }
         }
-        public bool Remove() { Removes++; return RemoveVerified; }
+        public bool Remove()
+        {
+            Ops.Add("remove");
+            Removes++;
+            RemovedSignal.TrySetResult(true); // #445: the removal landed — the race test's signal
+            return RemoveVerified;
+        }
         public bool GuardInstalled => Installs > Removes;
     }
 
@@ -336,6 +354,53 @@ public sealed class LeakGuardLifecycleTests
             // re-synced again — the carve surface is re-derived from the router's applied set at every stable point.
             Assert.Equal(2, fx.Platform.ResyncedSets.Count);
             Assert.Empty(fx.Platform.ResyncedSets[0]); // the press's re-sync: nothing applied yet
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
+    [Fact]
+    public async Task Disconnect_Racing_The_Connected_Refresh_Leaves_No_Block()
+    {
+        // #445 (AC1): the Connected-edge refresh parks INSIDE the guard seam (a slow pfctl, in production) and the
+        // user's Disconnect races it. Pre-fix the two interleave: the removal lands DURING the parked Install, the
+        // refresh's post-Install field writes then overwrite it, and the block stands on the record with the session
+        // gone and the desire cleared — the internet blocked until some later event happens to lift it. Post-fix the
+        // lifecycle is serialized under one lock: the Disconnect waits for the refresh, its removal is the LAST seam
+        // op, /api/state reads the block gone and Engine.State Idle.
+        using var fx = new Fixture();
+        var networks = new NetworkStore(null);
+        var serverKey = KeyPair.Generate();
+        var clients = new ClientStore(null, serverKey.Public);
+        var cfg = clients.CreateClient("guard-live", serverHost: "127.0.0.1");
+        int tcp = FreeLoopbackPort(), udp = FreeLoopbackPort();
+        var p = fx.App.AddProfile(new Profile
+        {
+            Name = "live",
+            Host = "127.0.0.1",
+            TcpPort = tcp,
+            UdpPort = udp,
+            ServerPubHex = cfg.ServerPubHex,
+            NodeKeyHex = cfg.NodeKeyHex,
+            Network = cfg.Network,
+        });
+
+        var server = MeshServerFixture.Create(networks, clients, serverKey, tcp, udp);
+        try
+        {
+            fx.Platform.ParkInstallNumber = 2; // the CONNECTED-edge refresh (install #2) parks — the press's arm (#1) rides straight through
+            Assert.Null(fx.App.RequestConnect(p)); // arm #1, then the dial…
+            await fx.Platform.Parked.Task.WaitAsync(TimeSpan.FromSeconds(30)); // …the Connected edge's refresh parks inside Install
+
+            var disconnect = Task.Run(() => fx.App.RequestDisconnect()); // the user says STOP while the refresh is parked
+            var removalLandedDuringThePark = await Task.WhenAny(fx.Platform.RemovedSignal.Task, Task.Delay(1_000)) == fx.Platform.RemovedSignal.Task;
+            fx.Platform.ParkRelease.Set(); // release the parked refresh — post-fix the Disconnect has been WAITING for the lock the whole window
+            await disconnect;
+            await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 30_000); // the async teardown settles
+
+            Assert.False(removalLandedDuringThePark);    // #445: the removal never interleaved with the parked Install — it waited for the lifecycle lock
+            Assert.Equal("remove", fx.Platform.Ops[^1]); // the LAST seam op is the removal — nothing re-armed over it
+            Assert.False(fx.LeakGuardFlag());            // AC1: internet is back and /api/state tells the truth
+            Assert.Equal(TunnelState.Idle, fx.App.Engine.State);
         }
         finally { await server.DisposeAsync(); }
     }
