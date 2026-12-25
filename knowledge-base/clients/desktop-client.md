@@ -4,8 +4,11 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: ONE profile per device (#351 — import-only, a re-import replaces it), embedded React web UI, service mode, full-tunnel connections over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T05:18:24Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T12:40:00Z }
 sources:
+  - id: spec-456
+    resource: https://github.com/idchrono/id-network/issues/456
+    title: 'Client UI: the hero''s leak-guard badge, restore button and LAN-only route follow the error state, not the guard — key them on leakGuard (the hero keys the trio on `st.leakGuard`; the demo gains `IDNET_UI_DEMO_LOST=guard|plain`)'
   - id: spec-447
     resource: https://github.com/idchrono/id-network/issues/447
     title: 'Client: one-shot CLI commands always call 127.0.0.1 — follow the web UI''s bind address from the token file and add --web-host'
@@ -990,6 +993,7 @@ first-valid-enabled-row verdict, the `-1` bad-ip index). The demo still serves `
 (`local` refused where `appLocal === false`, path ids refused without `appPaths`).
 `IDNET_UI_DEMO_TRACE=ok|mismatch|unreachable` (default `ok`, #300) picks what Diagnostics → Route trace answers for any URL, with scripted `trace-progress` frames and a downloadable last-trace report ([route trace](../features/observability/route-trace.md)). The sub-tab is absent on the android platforms.
 `IDNET_UI_DEMO_RESET=ok|leftovers` (default `ok`, #337) picks what `POST /api/diag/reset-network` answers on an idle, reset-capable host: `ok` the verified clean verdict (the state frame drops the leak guard), `leftovers` the still-present verdict naming the administrator-rights remedy; the two `detail` sentences are the host's own. The android demo hosts answer `platform.networkReset` false, so no card renders there; the demo boots connected, so the card is blocked until `IDNET_UI_DEMO_PROFILES=none` leaves an idle host.
+`IDNET_UI_DEMO_LOST=guard|plain` (#456) boots the hero's lost-connection state instead of the connected baseline: `guard` the standing OS block — the idle frame carries the host's projected "leak guard active — internet blocked, retrying" status with `leakGuard: true`, so the hero shows the badge, the "Disconnect & restore internet" button and the LAN-only route — and `plain` a guard-less host whose reconnect budget is exhausted — the engine's raw "error: reconnect failed after 20 attempts — press Connect" with `leakGuard: false`, so the hero reads as lost with a plain "Disconnect" and the direct route. An explicit `POST /api/disconnect` lifts `leakGuard` in both, like the host, so the button press in `guard` lands on a guard-lifted idle hero.
 Not emulated: the Android native bridge (`/__idnet/*`), self-update, the tunnel itself. `npm run build` and `npm test`
 never load `demo/` (outside `tsc`'s include too), so the bundle carries no demo code.
 
