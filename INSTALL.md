@@ -24,7 +24,7 @@ curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/
 ## Windows client (x64, elevated PowerShell)
 
 ```powershell
-irm https://raw.githubusercontent.com/idchrono/id-network/master/install/install.ps1 | iex
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; irm https://raw.githubusercontent.com/idchrono/id-network/master/install/install.ps1 | iex
 ```
 
 Android: download and install the APK from the [latest stable release](https://github.com/idchrono/id-network/releases/latest).
@@ -75,7 +75,7 @@ curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/
 
 ```powershell
 # enrol a Windows client straight away
-$env:IDNET_JOIN = 'https://<server>/join/<token>'; irm https://raw.githubusercontent.com/idchrono/id-network/master/install/install.ps1 | iex
+$env:IDNET_JOIN = 'https://<server>/join/<token>'; [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; irm https://raw.githubusercontent.com/idchrono/id-network/master/install/install.ps1 | iex
 ```
 
 ## Stable releases only
