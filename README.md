@@ -144,8 +144,8 @@ with a QR code (single-use, valid 10 minutes — the link is the credential). Th
 
 Each desktop client runs a local web UI at `http://127.0.0.1:8788/` (token printed at startup) for profiles,
 connection, devices, traffic rules, logs and diagnostics. To install or update a desktop client (or the server) as a
-service, use the one command per platform in [INSTALL.md](INSTALL.md) — it verifies the release and runs the binary's
-own installer. The underlying verbs are
+service, use the one command per platform in [INSTALL.md](INSTALL.md) — it checks the download against the release
+manifest's SHA-256 and runs the binary's own installer. The underlying verbs are
 `idnet-client-linux install-service`, `idnet-client-mac install-service` and `idnet-client-win.exe install-service`
 (add `--join '<link>'` on a first install); `uninstall-service [--purge-data]` removes it.
 
