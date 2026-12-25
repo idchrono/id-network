@@ -77,7 +77,7 @@ public static class CliUsage
             "--keep-leak-guard drains the routing only and keeps the block (the",
             "service stop hook: a wanted connection still owns it)",
         ]),
-        (false, "peers [--web-port N] [--web-token T]",
+        (false, "peers [--web-port N] [--web-host IP] [--web-token T]",
         [
             "list connected mesh peers with overlay IP + DNS name, from the running",
             "instance's web ui (default port 8788). Token: --web-token, $IDNET_WEB_TOKEN",

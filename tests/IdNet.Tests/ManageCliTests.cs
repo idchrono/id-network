@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using IdNet.Client;
 using IdNet.Client.App;
+using IdNet.Client.Cli;
 using IdNet.Client.Platform;
 using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
@@ -76,16 +77,20 @@ public class ManageCliTests : IAsyncLifetime, IDisposable
 
     // ---- the CLI under test: ClientHost's real dispatch, Console captured ------------------------------------
 
-    private static async Task<(string Out, string Error, int Code)> RunCliAsync(params string[] args)
+    private async Task<(string Out, string Error, int Code)> RunCliAsync(params string[] args)
     {
         var @out = new StringWriter();
         var err = new StringWriter();
         var prevOut = Console.Out;
         var prevErr = Console.Error;
+        var prevDir = ConfigPaths.OverrideDirectory;
         try
         {
             Console.SetOut(@out);
             Console.SetError(err);
+            // #447: the one-shot target resolves off the token file's URL line — the fixture temp dir holds no
+            // web-token, so a real config dir can never steer the target (the OneShotTokenFallbackTests discipline).
+            ConfigPaths.OverrideDirectory = _dir;
             var code = await ClientHost.RunAsync(args, new ClientHostOptions(Binary, Usage, new NeverTouchedPlatform()));
             return (@out.ToString(), err.ToString(), code);
         }
@@ -93,6 +98,7 @@ public class ManageCliTests : IAsyncLifetime, IDisposable
         {
             Console.SetOut(prevOut);
             Console.SetError(prevErr);
+            ConfigPaths.OverrideDirectory = prevDir;
         }
     }
 
@@ -188,8 +194,9 @@ public class ManageCliTests : IAsyncLifetime, IDisposable
         var (_, error, code) = await RunCliAsync("status", "--web-port", closed.ToString());
 
         Assert.Equal(1, code);
-        Assert.Contains("start the client first", error);
-        Assert.Contains(closed.ToString(), error);
+        // #447: the error names the host and port actually tried and both correcting flags.
+        Assert.Contains($"error: cannot reach the running {Binary} web ui at 127.0.0.1:{closed}:", error);
+        Assert.Contains("start the client first (or pass --web-host IP / --web-port PORT)", error);
     }
 
     // ---- AC 3/4: connect drives the running instance's POST /api/connect ----------------------------------------
@@ -263,15 +270,52 @@ public class ManageCliTests : IAsyncLifetime, IDisposable
     }
 
     [Theory]
-    [InlineData("status", "idnet-client-test status")]
-    [InlineData("connect", "idnet-client-test connect")]
-    [InlineData("disconnect", "idnet-client-test disconnect")]
+    [InlineData("status", "idnet-client-test status [--web-port N] [--web-host IP]")]
+    [InlineData("connect", "idnet-client-test connect [profile-name] [--web-port N] [--web-host IP]")]
+    [InlineData("disconnect", "idnet-client-test disconnect [--web-port N] [--web-host IP]")]
     public async Task Each_Command_Prints_Its_Usage_On_Help_And_Exits_Zero(string command, string expected)
     {
         var (output, _, code) = await RunCliAsync(command, "--help");
 
         Assert.Equal(0, code);
         Assert.Contains($"usage: {expected}", output);
+    }
+
+    // ---- #447: the one-shot target — flags > the token file's URL line > loopback ---------------------------------
+
+    [Theory]
+    [InlineData(null, null, null, "http://127.0.0.1:8788")] // nothing given: the loopback default
+    [InlineData("10.1.2.3", null, null, "http://10.1.2.3:8788")] // the host flag alone
+    [InlineData(null, 7000, null, "http://127.0.0.1:7000")] // the port flag alone
+    [InlineData("10.1.2.3", 7000, "http://127.0.0.2:9000\nT", "http://10.1.2.3:7000")] // the flags beat the file
+    [InlineData(null, null, "http://127.0.0.2:9000\nT", "http://127.0.0.2:9000")] // the file's bind, no flags
+    [InlineData(null, null, "http://0.0.0.0:9000\nT", "http://127.0.0.1:9000")] // an unspecified v4 bind is loopback
+    [InlineData(null, null, "http://[::]:9000\nT", "http://[::1]:9000")] // an unspecified v6 bind is loopback
+    [InlineData(null, null, "http://router.lan:9000\nT", "http://127.0.0.1:8788")] // a host name is not an IP literal
+    [InlineData(null, null, "https://127.0.0.2:9000\nT", "http://127.0.0.1:8788")] // the web ui is plain http
+    [InlineData(null, null, "T", "http://127.0.0.1:8788")] // a one-line file is a bare token, not {url}\n{token}
+    [InlineData(null, 7000, "http://127.0.0.2:9000\nT", "http://127.0.0.2:7000")] // the port flag beats the file's port
+    public void One_Shot_Target_Resolution(string? hostFlag, int? portFlag, string? tokenFileText, string expected)
+    {
+        Assert.Equal(new Uri(expected), OneShotClient.ResolveBaseUrl(hostFlag, portFlag, tokenFileText));
+    }
+
+    [Fact]
+    public async Task One_Shot_Web_Host_Must_Be_An_Ip_Literal()
+    {
+        var (_, error, code) = await RunCliAsync("status", "--web-host", "example");
+
+        Assert.Equal(2, code);
+        Assert.Contains("error: --web-host 'example' is not an IP address", error);
+    }
+
+    [Fact]
+    public async Task One_Shot_Web_Host_Needs_An_Value()
+    {
+        var (_, error, code) = await RunCliAsync("status", "--web-host");
+
+        Assert.Equal(2, code);
+        Assert.Contains("error: --web-host needs a HOST argument", error);
     }
 
     // ---- helpers over the stub's api ------------------------------------------------------------------------------

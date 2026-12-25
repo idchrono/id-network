@@ -84,6 +84,14 @@ public class CliUsageTests
     }
 
     [Fact]
+    public void Usage_Names_The_One_Shot_Web_Host_Flag()
+    {
+        // #447: the one-shot target resolves --web-host > the token file's URL line > 127.0.0.1 — the table's
+        // one-shot row names the host flag beside the port and token flags it joins.
+        Assert.Contains("peers [--web-port N] [--web-host IP] [--web-token T]", Usage);
+    }
+
+    [Fact]
     public void Run_Row_Is_Toggled_Per_Platform_And_Rows_Carry_The_Binary_Name()
     {
         Assert.Contains("run <desktop-id> [-- cmd args]", Usage); // Linux dispatches `run` (Program.cs)

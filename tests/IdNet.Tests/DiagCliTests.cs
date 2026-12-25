@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using IdNet.Client;
 using IdNet.Client.Cli;
 using Xunit;
 
@@ -168,10 +169,15 @@ public class DiagCliTests
         var err = new StringWriter();
         var prevOut = Console.Out;
         var prevErr = Console.Error;
+        var prevDir = ConfigPaths.OverrideDirectory;
+        // #447: the one-shot target resolves off the token file's URL line — an empty fixture dir keeps a real
+        // config dir (and any {url}\n{token} file in it) from steering the target (the ManageCliTests discipline).
+        var dir = Directory.CreateTempSubdirectory("idnet-diag-cli-").FullName;
         try
         {
             Console.SetOut(@out);
             Console.SetError(err);
+            ConfigPaths.OverrideDirectory = dir;
             var code = await DiagCommand.RunAsync(args, "idnet-client-test");
             return (@out.ToString(), err.ToString(), code);
         }
@@ -179,6 +185,8 @@ public class DiagCliTests
         {
             Console.SetOut(prevOut);
             Console.SetError(prevErr);
+            ConfigPaths.OverrideDirectory = prevDir;
+            try { Directory.Delete(dir, true); } catch { /* temp cleanup */ }
         }
     }
 

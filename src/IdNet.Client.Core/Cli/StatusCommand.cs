@@ -10,7 +10,7 @@ internal static class StatusCommand
 {
     public static async Task<int> RunAsync(string[] args, string binary)
     {
-        var usage = $"usage: {binary} status [--web-port N] [--web-token T] — print the running instance's session state (run {binary} doctor for the active checklist)";
+        var usage = $"usage: {binary} status [--web-port N] [--web-host IP] [--web-token T] — print the running instance's session state (run {binary} doctor for the active checklist)";
         if (args.Length >= 2 && args[1] is "-h" or "--help") { Console.WriteLine(usage); return 0; }
 
         var (client, openExit, _) = OneShotClient.Open(args, binary);
@@ -48,7 +48,7 @@ internal static class StatusCommand
                     Console.WriteLine($"profile    : {Str(root, "profile")}");
                     Console.WriteLine($"overlay IP : {Str(root, "overlayIp")}");
                     Console.WriteLine($"gateway    : {Gateway(root)}");
-                    Console.WriteLine($"web ui     : http://127.0.0.1:{client.Port}");
+                    Console.WriteLine($"web ui     : {client.DisplayUrl}");
                 }
             }
         }
