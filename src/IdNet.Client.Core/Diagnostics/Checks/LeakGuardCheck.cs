@@ -6,7 +6,7 @@ namespace IdNet.Client.Diagnostics.Checks;
 /// <summary>Leak-guard layer, first in the walk and deliberately NOT a gate (plan leak-guard-desktop): does the OS egress
 /// block the desktop guard installs match the connect intent? The intent is the DesktopApp lifecycle truth (armed from the
 /// Connect press until an explicit Disconnect or a target switch off the tunnel); the reality is the platform probe reading
-/// the kernel (chain + jump + deny on Linux, the marker block + pf state on macOS, the profile policy + rule group + state
+/// the kernel (chain + jump + deny on Linux, the guard anchor's rules + pf status + the com.apple/* attachment on macOS, the profile policy + rule group + state
 /// file on Windows). The verdict table is the spec's: armed+matching passes; armed-without-the-block FAILS — this is the
 /// detector for the exact leak this feature removes — and armed-with-a-stale-allow-list warns (it only ever narrows, and
 /// refreshes at the next session). Not armed while a block stands is debris (fail, cleanup-routing drains it); not armed and

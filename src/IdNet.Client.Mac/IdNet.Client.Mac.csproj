@@ -2,7 +2,8 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <!-- macOS client (idnet-client-mac): the Darwin platform layer of IdNet.Client.Core — a utun TUN device
-         (com.apple.net.utun_control), ifconfig/route routing and /etc/resolver for the mesh DNS zone.
+         (com.apple.net.utun_control), ifconfig/route routing, the active network service's DNS override and runtime
+         pf anchors (leak guard, exit-node NAT).
          Profiles, the tunnel engine, the CLI and the web UI are shared with the Linux client, so the two
          binaries only differ where the operating system does. The same binary doubles as a headless launchd
          service: `idnet-client-mac` with a web-UI join link joins straight from it — nothing else to set up.

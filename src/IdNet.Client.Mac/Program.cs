@@ -7,8 +7,9 @@ using IdNet.Storage;
 
 // idnet-client-mac — the idnet mesh client for macOS (the idnet-client-linux / IdNet.Client.Droid analogue): profiles, one-time
 // join-link/config import, connect/disconnect and a local web UI (same pattern as the server's admin UI). The TUN
-// is a utun unit (com.apple.net.utun_control), routing is ifconfig/route, and DNS redirection is a marker block
-// in /etc/pf.conf. The same binary doubles as a headless launchd service: `idnet-client-mac --config FILE|URL` joins
+// is a utun unit (com.apple.net.utun_control), routing is ifconfig/route, and system DNS is the active network service's
+// DNS pointed at the session resolver on loopback (MacDnsOverride); pf carries only the leak-guard and exit-NAT runtime
+// anchors. The same binary doubles as a headless launchd service: `idnet-client-mac --config FILE|URL` joins
 // straight from a web-UI join link — nothing else to set up (`install-service` registers it).
 //
 // Everything above the operating system lives in IdNet.Client.Core (ClientHost + DesktopApp + Engine + web UI),
@@ -24,7 +25,7 @@ const string Usage = """
       idnet-client-mac                            start: profiles + web UI; connect from the browser
       idnet-client-mac --config FILE|URL          import the web-UI one-time join link (URL) or config (FILE) and
                                            connect immediately — service mode (nothing else to configure)
-      idnet-client-mac cleanup-routing            remove the full-tunnel /1 routes, the /etc/pf.conf idnet blocks, per-destination exit routes and any standing leak-guard block left behind by a killed process (crash recovery); [--keep-leak-guard] drains the routing only and keeps the block
+      idnet-client-mac cleanup-routing            remove the full-tunnel /1 routes, per-destination exit routes and the exit-node NAT anchor, restore the system DNS a killed session repointed, and lift any standing leak-guard block (its pf anchor) left behind by a killed process (crash recovery); [--keep-leak-guard] drains the routing only and keeps the block
       idnet-client-mac peers [--web-port N] [--web-host IP]       list connected mesh peers with overlay IP + DNS name, from the
     [--web-token T | $IDNET_WEB_TOKEN]     running instance's web ui (default port 8788; token: the flag, the env, or
                                          <config dir>/web-token — written 0600 when the token was generated)
@@ -56,9 +57,9 @@ const string Usage = """
       -v, --version      print the version and exit
       -h, --help         show this help
 
-    All roles are supported on macOS: every connection is full tunnel — macOS has no fwmark, so it is the 0.0.0.0/1 + 128.0.0.0/1 split plus a host route that keeps the client's own traffic to the server on the physical interface; --exit-node NATs the overlay space out the WAN via pf (needs an active uplink); the routing table's domain rows work too — while they are active, apps' loopback-bound DNS is redirected through this machine's local resolver by a marker block in /etc/pf.conf.
+    All roles are supported on macOS: every connection is full tunnel — macOS has no fwmark, so it is the 0.0.0.0/1 + 128.0.0.0/1 split plus a host route that keeps the client's own traffic to the server on the physical interface; --exit-node NATs the overlay space out the WAN via pf (needs an active uplink); the routing table's domain rows work too — every non-exit session points the active network service's DNS at this machine's local resolver (loopback :53) and restores it on disconnect, so domain rows see real lookups.
 
-    Needs root (creates a utun, edits routes, writes /etc/pf.conf): run with sudo, or install it as a launchd
+    Needs root (creates a utun, edits routes, loads pf anchors, repoints the network service's DNS): run with sudo, or install it as a launchd
     LaunchDaemon (`install-service`).
     """;
 
