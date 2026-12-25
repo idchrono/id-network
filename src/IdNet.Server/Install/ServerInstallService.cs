@@ -53,7 +53,15 @@ public sealed record ServerUninstallOptions
 {
     public string Prefix { get; init; } = "/usr/local/bin";
     public string Unit { get; init; } = "idnet-server";
+
+    /// <summary>The state directory — the option default, or the <c>--data</c> value.</summary>
     public string DataDir { get; init; } = "/var/lib/idnet";
+
+    /// <summary>True when <c>--data</c> was given explicitly. Spec #443: when it is NOT explicit, <c>--purge-data</c>
+    /// resolves the data dir from the installed unit's <c>ExecStart</c> (read before the unit file goes away) — the
+    /// unit may run a data dir the option default never names.</summary>
+    public bool DataDirExplicit { get; init; }
+
     public bool PurgeData { get; init; }
     public bool DryRun { get; init; }
 }
@@ -226,7 +234,7 @@ public sealed class ServerInstallService
             {
                 case "--prefix": if (!Next(args, ref i, out var prefix)) { return (null, "--prefix needs a DIRECTORY"); } o = o with { Prefix = prefix! }; break;
                 case "--unit": if (!Next(args, ref i, out var unit)) { return (null, "--unit needs a NAME"); } o = o with { Unit = unit! }; break;
-                case "--data": if (!Next(args, ref i, out var data)) { return (null, "--data needs a DIRECTORY"); } o = o with { DataDir = data! }; break;
+                case "--data": if (!Next(args, ref i, out var data)) { return (null, "--data needs a DIRECTORY"); } o = o with { DataDir = data!, DataDirExplicit = true }; break;
                 case "--purge-data": o = o with { PurgeData = true }; break;
                 case "--dry-run": o = o with { DryRun = true }; break;
                 case "-h":
@@ -325,8 +333,11 @@ public sealed class ServerInstallService
 
     private static string UninstallHelp() => """
         usage: idnet-server uninstall-service [--prefix DIR] [--unit NAME] [--data DIR] [--purge-data] [--dry-run]
-        remove the service and binary, the built-in exit's forwarding drop-in and its NAT state;
-        --purge-data also deletes /etc/idnet and the state directory (the server key).
+        remove the service and binary, the built-in exit's forwarding drop-in and its NAT state.
+        --purge-data also deletes /etc/idnet, the state directory (the installed unit's --data unless --data is
+        given), every <data>.pre-restore-* restore safety copy — including one kept as a manual rollback point —
+        and every .<name>.restore-* staging leftover; backup archives in an external backup dir are kept and
+        named. Any path that cannot be deleted is reported and the command exits 1; --dry-run lists the plan.
         """;
 
     /// <summary>Installs or updates the service. Returns 0 on success, 1 on a refusal/failure (the reason on <paramref name="stderr"/>).</summary>
@@ -515,12 +526,26 @@ public sealed class ServerInstallService
         }
     }
 
-    /// <summary>Removes the service/binary; <c>--purge-data</c> also removes <c>/etc/idnet</c> and the state dir.</summary>
+    /// <summary>Removes the service/binary; <c>--purge-data</c> also removes <c>/etc/idnet</c>, the state dir, every
+    /// <c>&lt;data&gt;.pre-restore-*</c> restore safety copy and every <c>&lt;parent&gt;/.&lt;name&gt;.restore-*</c> staging
+    /// leftover (#443). The purge target is the installed unit's data dir unless <c>--data</c> is explicit; the plan is
+    /// built before anything is deleted, every deletion is reported, external backup archives are kept and named, and a
+    /// path that could not be deleted fails the command with exit 1 — the "server key is gone" claim is printed only
+    /// when it is true.</summary>
     public async Task<int> UninstallAsync(ServerUninstallOptions o, TextWriter stdout, TextWriter stderr)
     {
         var unitFile = UnitFileFor(o.Unit);
         var unitPath = Path.Combine(UnitDirectory, unitFile);
         var target = Path.Combine(o.Prefix, BinaryName);
+
+        // #443: the purge target — an explicit --data wins; otherwise the installed unit's own --data, read from the
+        // unit text while the unit file still exists (systemctl disable and the unit deletion come after); otherwise
+        // the option default. Resolved before the dry-run branch so the preview lists the very same plan.
+        var dataDir = o.DataDir;
+        if (o.PurgeData && !o.DataDirExplicit)
+        {
+            dataDir = InstalledUnitDataDir(unitFile) ?? o.DataDir;
+        }
 
         if (o.DryRun)
         {
@@ -533,7 +558,29 @@ public sealed class ServerInstallService
             }
             stdout.WriteLine($"+ rm -f {unitPath} && systemctl daemon-reload");
             stdout.WriteLine($"+ rm -f {target}");
-            stdout.WriteLine(o.PurgeData ? $"+ rm -rf {EtcIdnetDirectory} {o.DataDir}" : $"+ keep {EtcIdnetDirectory} and {o.DataDir} (pass --purge-data to delete them)");
+            if (o.PurgeData)
+            {
+                var plan = BuildPurgePlan(dataDir);
+                foreach (var path in plan.Delete)
+                {
+                    stdout.WriteLine($"+ rm -rf {path}");
+                }
+
+                if (plan.ManifestNote is not null)
+                {
+                    stdout.WriteLine($"+ note: {plan.ManifestNote}");
+                }
+
+                if (plan.KeptDir is not null && plan.KeptArchives > 0)
+                {
+                    stdout.WriteLine($"+ {KeptArchivesLine(plan.KeptArchives, plan.KeptDir)}");
+                }
+            }
+            else
+            {
+                stdout.WriteLine($"+ keep {EtcIdnetDirectory} and {o.DataDir} (pass --purge-data to delete them)");
+            }
+
             return 0;
         }
 
@@ -580,15 +627,10 @@ public sealed class ServerInstallService
             stdout.WriteLine($"removed {unitFile} and {target}.");
             if (o.PurgeData)
             {
-                TryDeleteDirectory(EtcIdnetDirectory);
-                TryDeleteDirectory(o.DataDir);
-                stdout.WriteLine($"purged {EtcIdnetDirectory} and {o.DataDir} (the server key is gone).");
-            }
-            else
-            {
-                stdout.WriteLine($"kept {EtcIdnetDirectory} and {o.DataDir} — pass --purge-data to delete them.");
+                return PurgeDataDirectories(dataDir, stdout, stderr);
             }
 
+            stdout.WriteLine($"kept {EtcIdnetDirectory} and {o.DataDir} — pass --purge-data to delete them.");
             return 0;
         }
         catch (Exception ex)
@@ -596,6 +638,231 @@ public sealed class ServerInstallService
             stderr.WriteLine($"uninstall failed: {ex.Message}");
             return 1;
         }
+    }
+
+    /// <summary>#443: the purge itself — the plan was built before anything was deleted (the unit text and
+    /// <c>backups.json</c> are read while they still exist); each planned path is removed and named, the external
+    /// backup archives are kept and named, and every path that could not be deleted goes to stderr with exit 1. The
+    /// "the server key is gone from this host" line is printed only when nothing remained and no credential copy was
+    /// kept or hidden behind an unreadable backup manifest.</summary>
+    private int PurgeDataDirectories(string dataDir, TextWriter stdout, TextWriter stderr)
+    {
+        var plan = BuildPurgePlan(dataDir);
+        var removed = new List<string>();
+        var failures = new List<(string Path, string Reason)>();
+        foreach (var path in plan.Delete.Distinct(StringComparer.Ordinal))
+        {
+            if (!Directory.Exists(path))
+            {
+                continue; // already gone — nothing remains, nothing to report
+            }
+
+            var reason = RemoveDirectory(path);
+            if (reason is null)
+            {
+                removed.Add(path);
+                stdout.WriteLine($"removed {path}");
+            }
+            else
+            {
+                failures.Add((path, reason));
+            }
+        }
+
+        if (plan.ManifestNote is not null)
+        {
+            stdout.WriteLine($"note: {plan.ManifestNote}");
+        }
+
+        var keptArchives = plan.KeptDir is not null && plan.KeptArchives > 0;
+        if (keptArchives)
+        {
+            stdout.WriteLine(KeptArchivesLine(plan.KeptArchives, plan.KeptDir!));
+        }
+
+        if (failures.Count > 0)
+        {
+            stderr.WriteLine($"purge incomplete — {failures.Count} path(s) could not be deleted:");
+            foreach (var (path, reason) in failures)
+            {
+                stderr.WriteLine($"  {path} ({reason})");
+            }
+
+            return 1;
+        }
+
+        if (keptArchives)
+        {
+            return 0; // the kept archives ARE credential copies of the server key — no "key is gone" claim over them
+        }
+
+        if (plan.ManifestNote is not null)
+        {
+            // an unreadable manifest can hide an external backup dir full of archives — the claim waits for the check
+            stdout.WriteLine(removed.Count > 0
+                ? $"purged {string.Join(", ", removed)} — the backup manifest was unreadable; check the backup disk by hand before concluding the server key is gone."
+                : "nothing to purge — the backup manifest was unreadable; check the backup disk by hand before concluding the server key is gone.");
+            return 0;
+        }
+
+        stdout.WriteLine(removed.Count > 0
+            ? $"purged {string.Join(", ", removed)} — the server key is gone from this host."
+            : "nothing to purge — the server key is gone from this host.");
+        return 0;
+    }
+
+    /// <summary>#443: the kept-archives line — an external backup dir's archives are full credential dumps the purge
+    /// deliberately keeps (they are the operator's recovery path), so the count and the dir are named.</summary>
+    private static string KeptArchivesLine(int count, string dir) =>
+        $"kept {count} backup archive(s) in {dir} — full credential dumps (server key included); delete them yourself if this server is retired.";
+
+    /// <summary>#443: the --purge-data plan, built BEFORE anything is deleted: every directory the purge removes
+    /// (<c>/etc/idnet</c>, the data dir, every <c>&lt;data&gt;.pre-restore-*</c> restore safety copy — a full credential
+    /// dump each — and every <c>&lt;parent&gt;/.&lt;name&gt;.restore-*</c> staging leftover), plus what it keeps and names
+    /// instead: the archives of the external backup dir <c>&lt;data&gt;/backups.json</c> configures (when it names one
+    /// outside the data dir), and a note when that manifest exists but cannot be read — the purge cannot see past an
+    /// unreadable manifest, so the operator checks the backup disk by hand.</summary>
+    private PurgePlan BuildPurgePlan(string dataDir)
+    {
+        // Inherited looseness (#443 review F2): a unit's RELATIVE --data resolves against the uninstall-time CWD
+        // here, while the unit itself ran with CWD=/ — ParseInstall never validated --data as absolute, and the base
+        // purged the option default just as wrongly. Install-side validation is the real fix and stays outside #443.
+        var full = Path.GetFullPath(dataDir);
+        var delete = new List<string> { EtcIdnetDirectory, full };
+        var name = Path.GetFileName(full);
+        var parent = Path.GetDirectoryName(full);
+        if (name.Length > 0 && !string.IsNullOrEmpty(parent))
+        {
+            try
+            {
+                // every restore's safety copy and every staged-restore leftover a past restore left beside the data dir
+                delete.AddRange(Directory.GetDirectories(parent, name + ".pre-restore-*").OrderBy(p => p, StringComparer.Ordinal));
+                delete.AddRange(Directory.GetDirectories(parent, "." + name + ".restore-*").OrderBy(p => p, StringComparer.Ordinal));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // an unlistable parent hides the siblings — the data dir itself is still purged as asked
+            }
+        }
+
+        string? keptDir = null;
+        var keptArchives = 0;
+        string? manifestNote = null;
+        var manifest = Path.Combine(full, "backups.json");
+        try
+        {
+            if (File.Exists(manifest))
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(manifest));
+                if (doc.RootElement.ValueKind == JsonValueKind.Object
+                    && doc.RootElement.TryGetProperty("directory", out var value)
+                    && value.ValueKind == JsonValueKind.String)
+                {
+                    var configured = value.GetString()?.Trim();
+                    if (!string.IsNullOrEmpty(configured) && Path.IsPathRooted(configured))
+                    {
+                        var external = Path.GetFullPath(configured);
+                        // the installer's resolution (#315/#461): a dir inside the data dir rides the data-dir purge,
+                        // and one that contains the data dir or is a filesystem root is not a backup dir at all —
+                        // only a dir OUTSIDE the data dir holds archives the purge keeps and names.
+                        if (!DirectoryOverlap.IsSameOrAncestor(full, external)
+                            && !DirectoryOverlap.IsSameOrAncestor(external, full)
+                            && !(Path.GetPathRoot(external) is { } root && Path.TrimEndingDirectorySeparator(external) == Path.TrimEndingDirectorySeparator(root)))
+                        {
+                            keptDir = external;
+                            keptArchives = BackupArchivesIn(external).Count;
+                        }
+                    }
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException)
+        {
+            manifestNote = $"could not read {manifest} ({ex.Message}) — check the backup dir by hand: a purge cannot see past an unreadable manifest";
+        }
+
+        return new PurgePlan(delete, keptDir, keptArchives, manifestNote);
+    }
+
+    /// <summary>#443: one built purge plan — the directories the purge deletes and the external backup dir whose
+    /// archives it keeps and names instead (with the note when <c>backups.json</c> could not be read).</summary>
+    private sealed record PurgePlan(IReadOnlyList<string> Delete, string? KeptDir, int KeptArchives, string? ManifestNote);
+
+    /// <summary>#443: the data dir the installed unit actually runs — read from the unit text BEFORE the unit file is
+    /// deleted: <c>systemctl cat &lt;unit&gt;</c>, else the unit file in <see cref="UnitDirectory"/>; the first
+    /// <c>--data</c> value found on any <c>ExecStart=</c> line. Null when no unit text is readable or none carries
+    /// <c>--data</c> — the caller then keeps the option/default data dir.</summary>
+    private string? InstalledUnitDataDir(string unitFile)
+    {
+        string? text = null;
+        try
+        {
+            var cat = Process.Run("systemctl", ["cat", unitFile]);
+            if (cat.ExitCode == 0)
+            {
+                text = cat.StandardOutput;
+            }
+        }
+        catch
+        {
+            // no systemctl on this host (or it failed) — fall back to the unit file itself
+        }
+
+        if (DataDirFromUnitText(text) is { } fromUnit)
+        {
+            return fromUnit;
+        }
+
+        try
+        {
+            var path = Path.Combine(UnitDirectory, unitFile);
+            if (File.Exists(path))
+            {
+                return DataDirFromUnitText(File.ReadAllText(path));
+            }
+        }
+        catch
+        {
+            // an unreadable unit file — the caller keeps the option/default
+        }
+
+        return null;
+    }
+
+    /// <summary>#443: the first <c>--data</c> value found on any <c>ExecStart=</c> line — <c>--data DIR</c> or
+    /// <c>--data=DIR</c>, the token unquoted with <see cref="SystemdUnit.UnquoteExecToken"/> after
+    /// <see cref="SystemdUnit.SplitExecTokens"/>, so a data dir with a space survives the unit's quoting. Null when no
+    /// ExecStart line carries the flag.</summary>
+    internal static string? DataDirFromUnitText(string? unitText)
+    {
+        if (string.IsNullOrEmpty(unitText))
+        {
+            return null;
+        }
+
+        foreach (var line in unitText.Split('\n'))
+        {
+            if (!line.StartsWith("ExecStart=", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var tokens = SystemdUnit.SplitExecTokens(line["ExecStart=".Length..]);
+            for (var i = 0; i < tokens.Count; i++)
+            {
+                if (tokens[i] == "--data" && i + 1 < tokens.Count)
+                {
+                    return SystemdUnit.UnquoteExecToken(tokens[i + 1]);
+                }
+
+                if (tokens[i].StartsWith("--data=", StringComparison.Ordinal))
+                {
+                    return SystemdUnit.UnquoteExecToken(tokens[i]["--data=".Length..]);
+                }
+            }
+        }
+
+        return null;
     }
 
     private ServiceDescriptor Descriptor(ServerInstallOptions o, string unitName, string target)
@@ -913,7 +1180,11 @@ public sealed class ServerInstallService
         }
     }
 
-    private static void TryDeleteDirectory(string path)
+    /// <summary>#443: removes one planned purge directory recursively. Null when the path is gone afterwards
+    /// (deleted, or already absent — nothing remains either way); the failure reason otherwise. The old best-effort
+    /// swallow is what let a purge print "the server key is gone" over credential copies that were still on the
+    /// host — the purge now names every reason and exits 1.</summary>
+    private static string? RemoveDirectory(string path)
     {
         try
         {
@@ -921,10 +1192,12 @@ public sealed class ServerInstallService
             {
                 Directory.Delete(path, recursive: true);
             }
+
+            return null;
         }
-        catch
+        catch (Exception ex)
         {
-            // best effort — the printed line names what remains
+            return ex.Message;
         }
     }
 }

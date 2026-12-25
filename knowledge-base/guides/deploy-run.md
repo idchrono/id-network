@@ -4,7 +4,7 @@ title: Deploy and run
 description: 'End-to-end deployment: server install (INSTALL.md one-liner or install-service by hand), the GitHub Actions release (the official update feed — the only update source since spec #461; the one-time manifest-key and APK release keystore mint, spec #405), VPS hardening, client join, verification, revocation, transport and log-level choice, backups, update/rollback (the server updates itself from the web UI), and the one-time move to GitHub-only updates (#461).'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T00:25:28Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T09:05:00Z }
 sources:
   - id: spec-497
     resource: https://github.com/idchrono/id-network/issues/497
@@ -12,6 +12,9 @@ sources:
   - id: spec-444
     resource: https://github.com/idchrono/id-network/issues/444
     title: 'Install: install-service and restore report success while the unit crash-loops — check the unit stays running, exit 1 with a journalctl hint'
+  - id: spec-443
+    resource: https://github.com/idchrono/id-network/issues/443
+    title: 'Install: uninstall-service --purge-data leaves pre-restore copies behind and claims the key is gone — purge them, name kept archives'
   - id: spec-441
     resource: https://github.com/idchrono/id-network/issues/441
     title: 'Install: systemd Environment= values and the web.env token are written unescaped — quote and %-escape them, refuse control characters'
@@ -445,7 +448,10 @@ to publish to it.
   `--web-port [PORT]` / `--web-port off`, `--trust-proxy` (repeatable), `--tcp`, `--udp`, `--data`, `--run-as`,
   `--prefix`, `--unit`, `--force`, `--dry-run`; the retired `--dl` / `--no-dl` / `--dl-dir DIR` are accepted and
   ignored with a warning. Re-running it **updates the binary and restarts the service while keeping state, unit and
-  env file**; `uninstall-service [--purge-data]` removes it
+  env file**; `uninstall-service` removes it, and `--purge-data` (#443) also deletes `/etc/idnet`, the state dir the
+  installed unit runs (its `--data` unless `--data` is given), every `<data>.pre-restore-*` restore safety copy and
+  every `.<name>.restore-*` staging leftover — keeping and naming the archives of an external backup dir as credential
+  copies — and exits 1 naming every path it could not delete
   ([install and update](../features/client-updates/install-service.md#server-install--update)).
 - **One `--release` pass covers the server and one Linux RID's clients**; a second pass
   (`--release -r linux-arm64 --out release`) adds that client and merges `.release-stamp`. macOS/Windows cross-builds
