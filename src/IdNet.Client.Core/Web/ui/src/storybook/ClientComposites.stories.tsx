@@ -3,7 +3,7 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useEffect } from "react";
 import type { ReactNode } from "react";
-import { AppHeader, ConfirmProvider } from "@idnet/ui";
+import { AppHeader, ConfirmProvider, TokenGate } from "@idnet/ui";
 import { createStore, initStore, reducer, StoreContext, type ClientStore, type DiagSub } from "../store";
 import { ClientContext, type ClientCtx } from "../client";
 import type { Profile, RouteTrace, StateFrame, TempReport, UpdateResponse } from "../types";
@@ -294,3 +294,18 @@ export const DiagnosticsStorage: Story = { name: "Diagnostics — Storage (temp 
 // story left with the page — the exit role's DNS forcing is an engine fact the hero banner already names.)
 export const ExitRoleConnection: Story = { name: "Exit role — Connection", render: () => <Providers page="connection" role="exit"><ConnectionPage hidden={false} /></Providers> };
 export const ExitRoleTraffic: Story = { name: "Exit role — Traffic (NAT degraded)", render: () => <Providers page="routing" role="exit-degraded"><RoutingPage hidden={false} /></Providers> };
+
+// Issue #455: the sign-in gate while the host is unreachable — the shell keeps the stored token and renders the retry
+// line on the gate's error slot while its backoff ladder climbs (the live stream's own 1 s → 30 s steps). The reason is
+// the host's failure text; here the restarting-host case the demo switch (IDNET_UI_DEMO_BOOT=unavailable) models.
+export const SignInHostUnreachable: Story = {
+  name: "Sign-in — host unreachable (retrying)",
+  render: () => (
+    <TokenGate
+      product="client"
+      subtitle="Enter the token printed at startup."
+      error="cannot reach the client — retrying (the client is restarting)"
+      onSubmit={() => undefined}
+    />
+  ),
+};
