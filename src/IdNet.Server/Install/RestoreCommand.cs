@@ -245,10 +245,17 @@ public sealed class RestoreCommand
                 stdout.WriteLine(chownNote);
             }
 
-            RestartIfInstalled(unitFile, unitInstalled);
             if (unitInstalled)
             {
-                await WaitActive(unitFile);
+                // #444: the success-path start is no longer best effort — a unit that fails to start, or that does not
+                // stay running across the settle window, fails the restore (the data landed, but the service is not up).
+                var startError = Run("systemctl", ["start", unitFile], timeout: ProcessRunner.ServiceLifecycleTimeout);
+                var healthFailure = startError ?? await CheckUnitRunning(unitFile);
+                if (healthFailure is not null)
+                {
+                    stderr.WriteLine($"restored '{o.Archive}' into {o.DataDir}, but {healthFailure} — the previous state is in '{safetyCopy}'");
+                    return 1;
+                }
             }
 
             stdout.WriteLine($"restored '{o.Archive}' into {o.DataDir}.");
@@ -336,20 +343,18 @@ public sealed class RestoreCommand
     /// <summary>The pause between active polls — a completed task in tests (the production default is 200 ms).</summary>
     internal Func<Task>? WaitPause { get; set; }
 
-    /// <summary>Waits (bounded) until systemd reports the unit active — a REAL probe; a best-effort <c>Run</c> answers
-    /// null on failure too and would return immediately.</summary>
-    private async Task WaitActive(string unitFile)
-    {
-        for (var attempt = 0; attempt < 10; attempt++)
-        {
-            if (Succeeds("systemctl", ["is-active", "--quiet", unitFile]))
-            {
-                return;
-            }
+    /// <summary>The settle window between the health check's two <c>systemctl show</c> samples — a completed task in
+    /// tests (the production default is 5 s, longer than the unit's <c>RestartSec=2</c>; #444).</summary>
+    internal Func<Task>? SettleWait { get; set; }
 
-            await (WaitPause ?? (() => Task.Delay(200)))();
-        }
-    }
+    /// <summary>#444: the post-start health check (active, then still running across the settle window) — null when the
+    /// unit is healthy, else the stderr text the restore prints (with the safety copy) and exits 1 on.</summary>
+    private Task<string?> CheckUnitRunning(string unitFile) =>
+        ServiceHealth.CheckRunningAsync(
+            Process,
+            unitFile,
+            WaitPause ?? (() => Task.Delay(200)),
+            SettleWait ?? (() => Task.Delay(TimeSpan.FromSeconds(5))));
 
     /// <summary>An archive member is safe when it is relative and has no <c>..</c> component (POSIX or Windows
     /// separators) — the traversal guard the root extraction depends on.</summary>
@@ -465,19 +470,6 @@ public sealed class RestoreCommand
         catch (Exception ex)
         {
             return $"note: could not chown {dataDir} to {user}:{group} ({ex.Message}) — the service may be unable to write it.";
-        }
-    }
-
-    /// <summary>Whether one helper exits 0 (the archive probe).</summary>
-    private bool Succeeds(string fileName, IReadOnlyList<string> args)
-    {
-        try
-        {
-            return Process.Run(fileName, args).ExitCode == 0;
-        }
-        catch
-        {
-            return false;
         }
     }
 

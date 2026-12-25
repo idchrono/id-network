@@ -4,7 +4,7 @@ title: Client and server install (install-service / uninstall-service, GitHub in
 description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client, on the OpenWrt router client (procd + UCI lifecycle, #380) and on idnet-server; the script install surface is INSTALL.md + the static GitHub Release bootstraps under install/ (install.sh|install.ps1|install-server.sh|install-openwrt.sh — read releases/latest/download/manifest.json, SHA-256 verify, hand over to install-service; spec #386), the only one since spec #461 removed the server-rendered /downloads/ bootstraps with the downloads feature; the server installer runs the service as root by default (confined unit, ReadWritePaths= for the binary dir, the chown migration on --force) and accepts the retired --dl flags with a warning; plus the retired shell installers/deploy scripts.'
 tags: [client, server, install, deploy, systemd, launchd, windows-service, procd, openwrt]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T19:15:01Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T00:25:28Z }
 sources:
   - id: spec-497
     resource: https://github.com/idchrono/id-network/issues/497
@@ -12,6 +12,9 @@ sources:
   - id: spec-461
     resource: https://github.com/idchrono/id-network/issues/461
     title: 'GitHub Releases as the only update source — the server-rendered /downloads/ bootstraps and publish-release are gone; install-service runs the server as root by default (ReadWritePaths= for --prefix, chown -R root:root of the data dir, re-owned on --force), --dl/--no-dl/--dl-dir accepted and ignored with a warning'
+  - id: spec-444
+    resource: https://github.com/idchrono/id-network/issues/444
+    title: 'Install: install-service and restore report success while the unit crash-loops — check the unit stays running, exit 1 with a journalctl hint'
   - id: spec-441
     resource: https://github.com/idchrono/id-network/issues/441
     title: 'Install: systemd Environment= values and the web.env token are written unescaped — quote and %-escape them, refuse control characters'
@@ -259,7 +262,8 @@ survived every "successful" update run.
 | **cannot be brought up** | `Fail`, with the failed call's detail AND the exact command to run by hand | Linux `… start it manually: systemctl start <unit>`; macOS `… run 'sudo launchctl bootstrap system <plist>'`; Windows `… start it with 'sc.exe start idnet-client-win'` |
 
 Each probe is native to its platform and rides the injectable `IProcessRunner`, so CI never touches a live service
-manager (#245); the bounded waits follow the server installer's `WaitActive` shape, with the house seam — an internal
+manager (#245); the bounded waits follow the same bounded-poll shape the server installer's health check uses
+(`ServiceHealth` polls `is-active` 10 × 200 ms, first poll immediate), with the house seam — an internal
 pause func, so tests pause nowhere:
 
 | platform | the probe | the ensure-start | the bounded verification |
@@ -314,8 +318,15 @@ and, since spec [#461](https://github.com/idchrono/id-network/issues/461), runs 
 the unprivileged mode — `useradd --system --no-create-home --shell /usr/sbin/nologin USER` and the data dir owned by
 it; such a server checks for updates but cannot install them. It writes `/etc/idnet/web.env` `0600 root:root` when a
 token was supplied — `--web-token-stdin` (the deploy procedure pipes it, so it never reaches argv, #211) or
-`--web-token-file` — renders the `idnet-server.service` unit, then `daemon-reload`, `enable --now` and a bounded
-`is-active` wait. The unit (`SystemdUnit`): `Restart=always`, `RestartSec=2`, `NoNewPrivileges=true`,
+`--web-token-file` — renders the `idnet-server.service` unit, then `daemon-reload`, `enable --now` and a post-start
+health check (#444, `ServiceHealth.CheckRunningAsync`): a bounded `is-active` poll (10 × 200 ms), then two
+`systemctl show` samples five seconds apart — longer than the unit's `RestartSec=2` — that must agree on
+`active/running` with the same `MainPID` and `NRestarts` (an empty `NRestarts` on systemd < 235 falls back to
+`MainPID` + state). `Type=simple` reports active the moment the process is forked, so the samples are what see a
+crash-loop: a unit that never activates, or that restarts in between, fails the run — exit 1 with
+`<unit> did not … — see: journalctl -u <unit> -n 50 --no-pager` on stderr and no success line. The same check closes
+the re-run update path (`updated … and restarted` prints only once the unit stayed up). The unit (`SystemdUnit`):
+`Restart=always`, `RestartSec=2`, `NoNewPrivileges=true`,
 `ProtectSystem=full`, `ProtectHome=true`, **`ReadWritePaths=<prefix>`** on the root unit only (after `ProtectHome=`,
 before `AmbientCapabilities=` — the one writable system path, so the [server self-update](../server-web-ui/server-self-update.md)
 can rename a new binary over the running one; the unprivileged unit could not write there anyway and carries none),
@@ -359,6 +370,11 @@ existed — its presence is the ownership proof (#247) — then best-effort drai
 chains (`ExitNode.TeardownNat`), all after `systemctl disable --now`; `--dry-run` prints every step.
 `restore` (`sudo idnet-server restore <archive>`) refuses an archive whose member paths
 would escape the data dir (the extraction runs as root) and reports a failed post-restore `chown` as a visible note.
+Since #444 its success-path start is no longer best effort: the unit goes through the same `ServiceHealth` check, and
+a start that fails or a unit that does not stay running across the settle window fails the restore — exit 1 with
+`restored '<archive>' into <data>, but <unit> did not stay running (…) — the previous state is in '<safety copy>'` on
+stderr (the journalctl hint rides inside). The failure-path restarts (after a failed copy or extraction) stay best
+effort — there the restore already failed and the restart only puts the old state back on its feet.
 
 ```bash
 sudo ./idnet-server install-service --force --web-port 8787            # rewrite the unit (root default) and re-own the data dir

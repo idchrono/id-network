@@ -26,7 +26,15 @@ public class RestoreCommandTests : IDisposable
 
         public bool FailChown { get; set; }
 
-        public bool FailIsActive { get; set; }
+        /// <summary>#444: the <c>systemctl show</c> samples the health check reads, in order. Empty = the stable healthy
+        /// default below (every sample identical → the unit never looks restarted). A test scripts a sequence (a changed
+        /// <c>MainPID</c> or a climbed <c>NRestarts</c>) to drive a crash-loop failure; the last sample repeats once the
+        /// list is exhausted.</summary>
+        public List<string> ShowSamples { get; set; } = [];
+
+        private int _showIndex;
+
+        private const string HealthyShow = "ActiveState=active\nSubState=running\nMainPID=4242\nNRestarts=0\n";
 
         public ProcessResult Run(string fileName, IReadOnlyList<string> args, string? standardInput = null)
         {
@@ -43,6 +51,14 @@ public class RestoreCommandTests : IDisposable
                 return new ProcessResult(0, "[Service]\nUser=idnet\nGroup=idnet\n", "");
             }
 
+            if (fileName == "systemctl" && args.Count > 0 && args[0] == "show")
+            {
+                var output = ShowSamples.Count == 0
+                    ? HealthyShow
+                    : ShowSamples[Math.Min(_showIndex++, ShowSamples.Count - 1)];
+                return new ProcessResult(0, output, "");
+            }
+
             if (fileName == "id" && args.Count > 0 && args[0] == "-gn")
             {
                 return new ProcessResult(0, "idnet\n", "");
@@ -51,11 +67,6 @@ public class RestoreCommandTests : IDisposable
             if (fileName == "chown" && FailChown)
             {
                 return new ProcessResult(1, "", "chown: Operation not permitted");
-            }
-
-            if (fileName == "systemctl" && args.Count > 0 && args[0] == "is-active" && FailIsActive)
-            {
-                return new ProcessResult(1, "inactive", "");
             }
 
             return new ProcessResult(0, "", "");
@@ -112,6 +123,7 @@ public class RestoreCommandTests : IDisposable
         Runner = runner,
         Clock = () => new DateTime(2026, 11, 15, 16, 30, 0),
         WaitPause = () => Task.CompletedTask,
+        SettleWait = () => Task.CompletedTask,
     };
 
     private static (int Code, string Out, string Err) Run(RestoreCommand command, RestoreOptions options)
@@ -144,7 +156,7 @@ public class RestoreCommandTests : IDisposable
         Assert.Equal("old-state", File.ReadAllText(Path.Combine(safety, "old.txt")));
 
         var verbs = runner.Systemctl().Select(c => c[0]).ToList();
-        Assert.Equal(["stop", "cat", "start", "is-active"], verbs);
+        Assert.Equal(["stop", "cat", "start", "is-active", "show", "show"], verbs);
         Assert.Contains(runner.Calls, c => c.File == "chown" && c.Args.Contains("idnet:idnet"));
         Assert.Contains(runner.Calls, c => c.File == "tar" && c.Args[0] == "-xzf"
             && c.Args.Contains("--no-same-owner") && c.Args.Contains("--no-same-permissions")); // #277: the archive never imposes owner or mode on the host
@@ -258,16 +270,29 @@ public class RestoreCommandTests : IDisposable
     }
 
     [Fact]
-    public void Wait_active_really_polls_the_service_state()
+    public void A_service_that_does_not_stay_running_fails_the_restore()
     {
-        var runner = new HybridRunner { FailIsActive = true };
+        // #444: the data landed, but the unit crash-loops within the settle window — the second systemctl show sample
+        // shows a new MainPID and a climbed NRestarts. The restore fails (exit 1) and stderr names the safety copy and
+        // the journalctl hint, instead of reporting success while the service is down.
+        var runner = new HybridRunner
+        {
+            ShowSamples =
+            [
+                "ActiveState=active\nSubState=running\nMainPID=4242\nNRestarts=0\n",            // first sample: up, no restarts
+                "ActiveState=activating\nSubState=auto-restart\nMainPID=4343\nNRestarts=1\n",  // after the settle window: crash-loop
+            ],
+        };
         var command = Command(runner);
         File.WriteAllText(Path.Combine(UnitDirectory(), "idnet-server.service"), "[Service]\nUser=idnet\n");
+        var data = DataDir();
 
-        var (code, _, _) = Run(command, new RestoreOptions { Archive = Archive(), DataDir = DataDir() });
+        var (code, stdout, stderr) = Run(command, new RestoreOptions { Archive = Archive(), DataDir = data });
 
-        Assert.Equal(0, code);
-        Assert.Equal(10, runner.Systemctl().Count(c => c[0] == "is-active"));
+        Assert.Equal(1, code);
+        Assert.DoesNotContain("restored", stdout, StringComparison.Ordinal); // no success line
+        Assert.Contains("journalctl -u idnet-server.service", stderr, StringComparison.Ordinal);
+        Assert.Contains("data.pre-restore-2026.11.15-163000", stderr, StringComparison.Ordinal); // the safety copy is named
     }
 
     [Fact]
