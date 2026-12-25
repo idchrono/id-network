@@ -72,6 +72,12 @@ public sealed class IpDomainMap : IDisposable
         _sweeper = new Timer(_ => { try { Sweep(); } catch { /* best effort */ } }, null, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(60));
     }
 
+    /// <summary>Test seam (#446): runs between <see cref="Record"/>'s list fetch and its lock, with the fetched list
+    /// already mapped — null in production, so the race window never exists outside tests. The regression tests set a
+    /// one-shot callback that runs <see cref="Sweep"/>/<see cref="LiveIps"/> inside the window to drive the remover
+    /// half of the race deterministically.</summary>
+    internal Action<IPAddress>? AfterListFetchedForTest;
+
     /// <summary>Records that <paramref name="name"/> resolved to these IPs (one resolver answer). The TTL is clamped into
     /// [min,max]; re-recording a domain for an IP refreshes its expiry. Thread-safe — called from the resolver thread.</summary>
     public void Record(string name, IReadOnlyCollection<IPAddress> ips, int ttlSeconds)
@@ -105,11 +111,26 @@ public sealed class IpDomainMap : IDisposable
         var expiry = DateTime.UtcNow.AddSeconds(Math.Clamp(ttlSeconds, _minTtl, _maxTtl)).Ticks;
         foreach (var ip in ips)
         {
-            var list = GetList(ip);
-            lock (list)
+            while (true)
             {
-                RemoveExpired(list, DateTime.UtcNow.Ticks); // drop what already died while we are here
-                RefreshOrAdd(list, domain, expiry);         // re-recording a name for an IP refreshes its expiry
+                var list = GetList(ip);
+                AfterListFetchedForTest?.Invoke(ip); // test seam (#446): the remover runs in the fetch→lock window
+                lock (list)
+                {
+                    // #446: write ONLY into the list that is still mapped for this IP. A remover (Sweep/LiveIps) can
+                    // drop it between GetOrAdd and the lock — writing into it then would lose the answer into an
+                    // unreachable list until the name is resolved again (one TTL of silently missing domain rows).
+                    // Fetch the mapped list again instead: a fresh list is non-empty the moment this adds to it under
+                    // its lock, and removers only drop empty lists, so the retry succeeds on the next fetch.
+                    if (!_map.TryGetValue(ip, out var mapped) || !ReferenceEquals(mapped, list))
+                    {
+                        continue;
+                    }
+
+                    RemoveExpired(list, DateTime.UtcNow.Ticks); // drop what already died while we are here
+                    RefreshOrAdd(list, domain, expiry);         // re-recording a name for an IP refreshes its expiry
+                    break;
+                }
             }
         }
         Changed?.Invoke(); // the live set changed (or at least one entry's expiry moved) — subscribers re-derive their state; idempotent by design
@@ -170,7 +191,7 @@ public sealed class IpDomainMap : IDisposable
                 }
                 else
                 {
-                    TryRemoveIfEmpty(kv.Key);
+                    TryRemoveIfEmpty(kv.Key, kv.Value);
                 }
             }
         }
@@ -260,7 +281,7 @@ public sealed class IpDomainMap : IDisposable
         {
             lock (kv.Value)
             {
-                if (RemoveExpired(kv.Value, now)) { TryRemoveIfEmpty(kv.Key); removedAny = true; }
+                if (RemoveExpired(kv.Value, now)) { TryRemoveIfEmpty(kv.Key, kv.Value); removedAny = true; }
             }
         }
 
@@ -281,20 +302,18 @@ public sealed class IpDomainMap : IDisposable
         return removed;
     }
 
-    /// <summary>Drops an IP whose list is empty — under its lock, so a concurrent Record cannot lose entries to the removal.</summary>
-    private void TryRemoveIfEmpty(IPAddress ip)
+    /// <summary>Drops an IP whose list went empty — but only the EXACT list the caller inspected, and only while that
+    /// list is still mapped (value-conditional removal). The caller holds this list's lock when it calls — the emptiness
+    /// check below rides that lock — and a concurrent <see cref="Record"/> may have fetched this list before the removal
+    /// and re-checks the mapping under the lock afterwards; re-reading the key here instead would remove whatever is
+    /// mapped NOW, possibly a newer list this inspection never saw (#446). Invariant (#446): a list is removed only
+    /// empty, only under its own lock and only if still mapped; <see cref="Record"/> writes only into a list it has
+    /// seen mapped while holding its lock.</summary>
+    private void TryRemoveIfEmpty(IPAddress ip, List<Entry> list)
     {
-        if (!_map.TryGetValue(ip, out var list))
+        if (list.Count == 0)
         {
-            return;
-        }
-
-        lock (list)
-        {
-            if (list.Count == 0)
-            {
-                _map.TryRemove(ip, out _);
-            }
+            _map.TryRemove(new KeyValuePair<IPAddress, List<Entry>>(ip, list)); // removes only while that exact list is still mapped
         }
     }
 

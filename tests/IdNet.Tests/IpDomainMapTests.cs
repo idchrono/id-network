@@ -232,4 +232,77 @@ public class IpDomainMapTests
         Assert.Equal(uniqueNames.Count + 1, snap.Count); // every unique name exactly once…
         Assert.Equal(hotCount, snap.Single(d => d.Domain == "hot.example").Count); // …and the shared one's count is exact — no lost updates under contention
     }
+
+    // ---- #446: Record racing the removers (Sweep/LiveIps) of the same IP ------------------------------------
+
+    [Fact]
+    public void Record_Racing_A_Sweep_Of_The_Same_Ip_Keeps_The_New_Name()
+    {
+        using var m = new IpDomainMap(minTtlSeconds: 1); // a one-second floor so the test can age the old name out fast
+        m.Record("old.example", [One], 1);
+        Thread.Sleep(1_200); // old.example's entry expires — the list is one sweep away from being dropped
+
+        // The seam runs the periodic sweep inside Record's fetch→lock window (#446): the sweep empties the very
+        // list Record just fetched and drops the IP — the fresh answer must land in the list that is still mapped.
+        var swept = false;
+        m.AfterListFetchedForTest = _ =>
+        {
+            if (swept) { return; } // one-shot: uniform across the three tests — the LiveIps remover below drops EVERY empty list it meets, so an unguarded second call would spin the re-fetch loop; a second Sweep would converge (it drops only lists whose expired entries it just removed), but the identical shape keeps the guard simple
+            swept = true;
+            m.Sweep();
+        };
+        m.Record("new.example", [One], 300);
+
+        Assert.Contains("new.example", m.DomainsFor(One)); // the DNS answer survived the race — it steers again at once
+        Assert.Contains(One, m.LiveIps());                 // …and the IP is in the per-destination router's universe
+    }
+
+    [Fact]
+    public void Record_Racing_LiveIps_Of_The_Same_Ip_Keeps_The_New_Name()
+    {
+        using var m = new IpDomainMap(minTtlSeconds: 1);
+        m.Record("old.example", [One], 1);
+        Thread.Sleep(1_200);
+
+        // The same interleaving with LiveIps() as the remover — LocalExitRouter runs it after every DNS answer, so a
+        // short-TTL CDN name re-resolves right at expiry, when its list is about to empty (#446's live hit).
+        var swept = false;
+        m.AfterListFetchedForTest = _ =>
+        {
+            if (swept) { return; }
+            swept = true;
+            m.LiveIps();
+        };
+        m.Record("new.example", [One], 300);
+
+        Assert.Contains("new.example", m.DomainsFor(One));
+        Assert.Contains(One, m.LiveIps());
+    }
+
+    [Fact]
+    public void A_Remover_Of_The_Older_List_Never_Removes_The_Newer_List_Mapped_For_The_Same_Ip()
+    {
+        using var m = new IpDomainMap(minTtlSeconds: 1);
+        m.Record("old.example", [One], 1);
+        Thread.Sleep(1_200);
+
+        // Interleaving B (#446): a remover drops the older list while Record holds the reference it fetched — the
+        // newer list mapped for the IP afterwards must keep its entry, through every remover pass that follows.
+        var dropped = false;
+        m.AfterListFetchedForTest = _ =>
+        {
+            if (dropped) { return; }
+            dropped = true;
+            m.Sweep(); // empties and drops the older list Record fetched — the key leaves the map
+        };
+        m.Record("new.example", [One], 300);   // re-fetches: the newer list is mapped and keeps the new name…
+        m.Record("newer.example", [One], 300); // …and the next answer for the IP joins the SAME newer list
+
+        m.LiveIps(); // remover passes from here on — they must never remove a list they did not inspect
+        m.Sweep();
+
+        Assert.Contains("new.example", m.DomainsFor(One));   // the newer list kept its entry through both passes…
+        Assert.Contains("newer.example", m.DomainsFor(One)); // …and both names still steer the IP
+        Assert.Contains(One, m.LiveIps());
+    }
 }
