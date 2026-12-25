@@ -4,8 +4,11 @@ title: Deploy and run
 description: 'End-to-end deployment: server install (INSTALL.md one-liner or install-service by hand), the GitHub Actions release (the official update feed — the only update source since spec #461; the one-time manifest-key and APK release keystore mint, spec #405), VPS hardening, client join, verification, revocation, transport and log-level choice, backups, update/rollback (the server updates itself from the web UI), and the one-time move to GitHub-only updates (#461).'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T09:05:00Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T16:46:23Z }
 sources:
+  - id: spec-463
+    resource: https://github.com/idchrono/id-network/issues/463
+    title: 'Docs: INSTALL.md, README.md and deploy-run.md imply the install scripts verify the release — state that they check SHA-256 only'
   - id: spec-497
     resource: https://github.com/idchrono/id-network/issues/497
     title: 'Release: drop the develop→prerelease channel — only master tags publish, and the two existing prereleases are deleted'
@@ -283,9 +286,9 @@ with `INSTALL.md`'s `install-server.sh` or the release's `idnet-server-linux-x64
 **One-time key mint (operator).** Generate a 32-byte Ed25519 seed, take its public half
 (`UpdateSigning.PublicHex(seed)`) and paste it into `UpdateFeeds.OfficialReleasePublicKeyHex`; the seed goes into the
 GitHub secret `IDNET_RELEASE_SIGN_KEY` plus an offline backup — only the public half ever enters the repository.
-Prerequisite: the repository must be **public** — private-repo release assets are not downloadable without a token,
-and since #461 there is no fallback source: a private repository leaves every client and the server with no update
-path (an operator action outside the implementation).
+The repository is public — a prerequisite of the feed: private-repo release assets are not downloadable without a
+token, and since #461 there is no fallback source: a private repository would leave every client and the server with
+no update path.
 
 **One-time APK release keystore mint (operator, spec [#405](https://github.com/idchrono/id-network/issues/405)).**
 Every published APK is signed with ONE persistent release key, so installed phones update in place (Android refuses an
@@ -1044,8 +1047,8 @@ The desktop client installs itself: `sudo idnet-client-linux install-service [--
 `/usr/local/bin/idnet-client-linux`, writes and enables `idnet-client-linux.service`, and starts it. Re-running the same
 command updates the binary in place (the unit and its arguments are never rewritten); `--dry-run` prints the plan and the
 unit text without touching the system. The primary path is still the GitHub Release one-liner from `INSTALL.md`
-(`install/install.sh`), which downloads + verifies the release and calls exactly this verb
-([install and update](../features/client-updates/install-service.md)).
+(`install/install.sh`), which downloads the release and checks the download against the manifest's SHA-256, then calls
+exactly this verb ([install and update](../features/client-updates/install-service.md)).
 
 ```bash
 sudo ./idnet-client-linux install-service --join 'https://<server>/join/<token>'   # first install + enrolment
@@ -1093,8 +1096,8 @@ sudo ./idnet-client-linux install-service --join /etc/idnet/office.json
 ```
 
 A consumer node on another machine can be provisioned over one ssh call with the public GitHub bootstrap
-(spec #386: `install/install.sh` reads the official release manifest, downloads and verifies the current release, then
-installs the service unenrolled or with a one-time join link):
+(spec #386: `install/install.sh` reads the official release manifest, downloads the current release and checks it
+against the manifest's SHA-256, then installs the service unenrolled or with a one-time join link):
 
 ```bash
 ssh <host> 'curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install.sh | sudo sh -s -- --join "<link>"'
