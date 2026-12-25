@@ -3,3 +3,7 @@
 # without it dotnet format flags every CRLF working copy and the API golden files fail to compare on Windows.
 # Git still detects binary files itself (text=auto) and leaves them untouched.
 * text=auto eol=lf
+# knowledge-base/log.md is append-only and parallel branches prepend entries under the same day heading:
+# union keeps both sides' lines instead of turning them into conflict markers. GitHub's server-side merge
+# ignores .gitattributes merge drivers — see the local-merge recovery in AGENTS.md.
+knowledge-base/log.md merge=union
