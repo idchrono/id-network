@@ -168,8 +168,21 @@ public sealed class DesktopApp
         string? updateSettingsPath = null, string? connectionStatePath = null, Func<int, TimeSpan>? desiredReconnectBackoff = null,
         TimeSpan? updateCheckInterval = null, Func<string, Task<string?>>? manifestFetcher = null,
         Func<Task>? offMeshChecker = null)
+        : this(profilesPath, statsPath, routingPath, platform, updateSettingsPath, connectionStatePath, desiredReconnectBackoff,
+            updateCheckInterval, manifestFetcher, offMeshChecker, IdNet.Client.Tunnel.Engine.LocalDnsPort)
     {
-        Engine = new Engine(platform ?? NoClientPlatform.Instance);
+    }
+
+    /// <summary>Test seam (see <see cref="CreateForTests"/>): builds the app with a constructor-owned requested resolver
+    /// bind port — the Engine is constructed with it BEFORE any event subscription or background task starts, so no
+    /// restore/reconnect can observe a different port.</summary>
+    private DesktopApp(string? profilesPath, string? statsPath,
+        string? routingPath, IClientPlatform? platform,
+        string? updateSettingsPath, string? connectionStatePath, Func<int, TimeSpan>? desiredReconnectBackoff,
+        TimeSpan? updateCheckInterval, Func<string, Task<string?>>? manifestFetcher,
+        Func<Task>? offMeshChecker, int resolverBindPort)
+    {
+        Engine = new Engine(platform ?? NoClientPlatform.Instance, resolverBindPort);
         _profilesPath = profilesPath ?? ProfileStore.DefaultPath;
         (_profiles, _activeId) = ProfileStore.Load(_profilesPath);
         Routing = new RoutingSettings(routingPath ?? RoutingSettings.DefaultPath);
@@ -229,6 +242,17 @@ public sealed class DesktopApp
         Routing.Changed += ReevaluateLeakGuard;            // plan leak-guard-yields-this-device #172: the exit target can also move with NO session to fire an engine event (the idle picker persists routing.json) — every settled routing change re-checks the guard; the removal is latched-idempotent, the install half only rides the session edge
         _ = Task.Run(() => RunDesiredSupervisorAsync(_desiredCts.Token));       // long-lived with this app; cancelled silently in Dispose, race-free against Engine.Shutdown (ClientHost tears the engine down first)
     }
+
+    /// <summary>Test factory: constructs the app with the requested resolver bind port fixed at construction
+    /// (<c>0</c> = OS-assigned ephemeral port). Production callers use the public constructor, which requests
+    /// <see cref="Engine.LocalDnsPort"/>.</summary>
+    internal static DesktopApp CreateForTests(string? profilesPath = null, string? statsPath = null,
+        string? routingPath = null, IClientPlatform? platform = null,
+        string? updateSettingsPath = null, string? connectionStatePath = null, Func<int, TimeSpan>? desiredReconnectBackoff = null,
+        TimeSpan? updateCheckInterval = null, Func<string, Task<string?>>? manifestFetcher = null,
+        Func<Task>? offMeshChecker = null, int resolverBindPort = 0) =>
+        new(profilesPath, statsPath, routingPath, platform, updateSettingsPath, connectionStatePath, desiredReconnectBackoff,
+            updateCheckInterval, manifestFetcher, offMeshChecker, resolverBindPort);
 
     /// <summary>The single update install path (plan client-auto-update), shared by the web "Update" button and the
     /// unattended auto-apply: hand the verified artifact to the platform installer (service manager or re-exec —

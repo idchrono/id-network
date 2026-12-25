@@ -404,7 +404,7 @@ public class StatsTests : IDisposable
     [Fact]
     public void Engine_ControlRtt_Is_Null_While_Idle()
     {
-        Assert.Null(new Engine(NoClientPlatform.Instance).ControlRtt); // no session: nothing to measure, nothing to show
+        Assert.Null(TestClientApp.CreateEngine(NoClientPlatform.Instance).ControlRtt); // no session: nothing to measure, nothing to show
     }
 
     [Fact]
@@ -430,7 +430,7 @@ public class StatsTests : IDisposable
     [Fact]
     public void Engine_ExitRtt_Is_Null_While_Idle()
     {
-        Assert.Null(new Engine(NoClientPlatform.Instance).ExitRtt); // no session: nothing to measure, nothing to show
+        Assert.Null(TestClientApp.CreateEngine(NoClientPlatform.Instance).ExitRtt); // no session: nothing to measure, nothing to show
     }
 
     [Fact]

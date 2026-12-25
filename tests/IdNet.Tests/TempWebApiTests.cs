@@ -192,7 +192,7 @@ public class TempWebApiTests
             Directory.CreateDirectory(StateDir);
             Directory.CreateDirectory(ExeDir);
 
-            App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
+            App = TestClientApp.Create(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
                 Path.Combine(Dir, "routing.json"),
                 null, Path.Combine(Dir, "update-settings.json"), Path.Combine(Dir, "connection-state.json"));
             App.Updates.RidProvider = () => "linux-x64"; // deterministic RID on any test host (internal seam)

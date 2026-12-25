@@ -22,7 +22,7 @@ public class ClientWebCorsTests : IAsyncLifetime
 
     public Task InitializeAsync()
     {
-        _app = new DesktopApp(Path.Combine(_dir, "profiles.json"), statsPath: Path.Combine(_dir, "stats.json"),
+        _app = TestClientApp.Create(Path.Combine(_dir, "profiles.json"), statsPath: Path.Combine(_dir, "stats.json"),
             routingPath: Path.Combine(_dir, "routing.json"), updateSettingsPath: Path.Combine(_dir, "update-settings.json"));
         _web = new ClientWebServer(new WebOptions("127.0.0.1", 0, Token, _app, CorsOrigins: [Allowed, "https://192.168.1.1"]));
         _web.Start();

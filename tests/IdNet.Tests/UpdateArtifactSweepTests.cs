@@ -172,7 +172,7 @@ public class UpdateArtifactSweepTests
                 RestartRunner = p => { Restarts.Add(p); return (restartResult ?? (_ => null))(p); }, // …and the restart is recorded, never executed
             };
 
-            App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
+            App = TestClientApp.Create(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
                 Path.Combine(Dir, "routing.json"), platform, Path.Combine(Dir, "update-settings.json"));
             App.Updates.RidProvider = () => "linux-x64"; // deterministic RID on any test host (internal seam)
             App.Updates.TempDirectory = Dir;             // staging lands in this fixture's dir — that is the temp dir the hygiene asserts move through

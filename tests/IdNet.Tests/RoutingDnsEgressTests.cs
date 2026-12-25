@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Http;
-using System.Net.Sockets;
 using IdNet.Client;
 using IdNet.Client.Platform;
 using IdNet.Client.Tunnel;
@@ -101,23 +100,18 @@ public sealed class RoutingDnsEgressTests
             DnsMode: dns, DohProviders: providers, ExitNode: false, AppMode: false);
     }
 
-    private static Engine NewEngine(FilterPlatform platform, bool socketMarkEscapes = true) => new(platform)
+    private static Engine NewEngine(FilterPlatform platform, bool socketMarkEscapes = true)
     {
-        DnsBindPort = TakeFreeUdpPort(),
-        DohProviderRoutesStatePath = TempFile(),
-        LocalExitStatePath = TempFile(),
-        SocketMarkEscapes = socketMarkEscapes, // true: no provider host routes; false: pins ride the route table
-        ProviderHostResolver = _ => [DohPin],
-        DohClientFactory = (url, pins, diag) => new DohClient(url, TimeSpan.FromSeconds(2), 0, false, diag, new FakeProvider(), pinnedAddresses: pins),
-    };
+        var engine = TestClientApp.CreateEngine(platform);
+        engine.DohProviderRoutesStatePath = TempFile();
+        engine.LocalExitStatePath = TempFile();
+        engine.SocketMarkEscapes = socketMarkEscapes; // true: no provider host routes; false: pins ride the route table
+        engine.ProviderHostResolver = _ => [DohPin];
+        engine.DohClientFactory = (url, pins, diag) => new DohClient(url, TimeSpan.FromSeconds(2), 0, false, diag, new FakeProvider(), pinnedAddresses: pins);
+        return engine;
+    }
 
     private static string TempFile() => Path.Combine(Path.GetTempPath(), $"idnet-dns-egress-{Guid.NewGuid():N}.json");
-
-    private static int TakeFreeUdpPort()
-    {
-        using var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-        return ((IPEndPoint)probe.Client.LocalEndPoint!)!.Port;
-    }
 
     private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken ct, int timeoutMs = 5_000)
     {

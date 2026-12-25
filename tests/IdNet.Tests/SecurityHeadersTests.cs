@@ -38,7 +38,7 @@ public sealed class SecurityHeadersTests : IAsyncLifetime
         _serverHttp = NewClient(_server.BaseUrl);
 
         var tmp = Path.Combine(_root, "client");
-        _clientApp = new DesktopApp(
+        _clientApp = TestClientApp.Create(
             tmp + "-profiles.json",
             routingPath: tmp + "-routing.json",
             updateSettingsPath: tmp + "-update-settings.json");

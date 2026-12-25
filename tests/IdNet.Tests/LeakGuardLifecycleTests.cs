@@ -43,7 +43,7 @@ public sealed class LeakGuardLifecycleTests
                 File.WriteAllText(Path.Combine(Dir, "routing.json"), "{\"Default\":\"" + defaultExitBeforeStart + "\"}"); // plan one-routing-table #283: the flat file — "Default" sits at the top // the target stands at start: no changed event ever fires (the #172 press-reconcile pin)
             }
 
-            App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
+            App = TestClientApp.Create(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
                 Path.Combine(Dir, "routing.json"), Platform,
                 Path.Combine(Dir, "update-settings.json"), Path.Combine(Dir, "connection-state.json"),
                 desiredReconnectBackoff: _ => TimeSpan.FromHours(1));
@@ -78,7 +78,7 @@ public sealed class LeakGuardLifecycleTests
         /// connection desire and the profile store persist, the guard lifecycle fields do not (the OS block does), so
         /// the new app's start-time reconcile sees exactly what a real service restart sees.</summary>
         public DesktopApp Restart() =>
-            new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
+            TestClientApp.Create(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
                 Path.Combine(Dir, "routing.json"), Platform,
                 Path.Combine(Dir, "update-settings.json"), Path.Combine(Dir, "connection-state.json"),
                 desiredReconnectBackoff: _ => TimeSpan.FromHours(1));

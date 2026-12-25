@@ -4,7 +4,7 @@ title: Client and server install (install-service / uninstall-service, GitHub in
 description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client, on the OpenWrt router client (procd + UCI lifecycle, #380) and on idnet-server; the script install surface is INSTALL.md + the static GitHub Release bootstraps under install/ (install.sh|install.ps1|install-server.sh|install-openwrt.sh — read releases/latest/download/manifest.json, SHA-256 verify, hand over to install-service; spec #386), the only one since spec #461 removed the server-rendered /downloads/ bootstraps with the downloads feature; the server installer runs the service as root by default (confined unit, ReadWritePaths= for the binary dir, the chown migration on --force) and accepts the retired --dl flags with a warning; plus the retired shell installers/deploy scripts.'
 tags: [client, server, install, deploy, systemd, launchd, windows-service, procd, openwrt]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T00:25:28Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T09:05:00Z }
 sources:
   - id: spec-497
     resource: https://github.com/idchrono/id-network/issues/497
@@ -15,6 +15,9 @@ sources:
   - id: spec-444
     resource: https://github.com/idchrono/id-network/issues/444
     title: 'Install: install-service and restore report success while the unit crash-loops — check the unit stays running, exit 1 with a journalctl hint'
+  - id: spec-443
+    resource: https://github.com/idchrono/id-network/issues/443
+    title: 'Install: uninstall-service --purge-data leaves pre-restore copies behind and claims the key is gone — purge them, name kept archives'
   - id: spec-441
     resource: https://github.com/idchrono/id-network/issues/441
     title: 'Install: systemd Environment= values and the web.env token are written unescaped — quote and %-escape them, refuse control characters'
@@ -104,7 +107,7 @@ sources:
     title: Windows installer — Program Files copy, service-args.json, sc.exe create/failure/failureflag, verified start (StartService + WaitServiceRunning, 1056 = already running) (#304), stop → replace → start, LocalSystem state purge
   - id: server-install
     resource: src/IdNet.Server/Install/ServerInstallService.cs
-    title: idnet-server install-service / uninstall-service — user, dirs, 0600 web.env (token via stdin/file), systemd unit, enable/start, in-place update
+    title: idnet-server install-service / uninstall-service — user, dirs, 0600 web.env (token via stdin/file), systemd unit, enable/start, in-place update; uninstall-service --purge-data deletes /etc/idnet + the installed unit's data dir + every restore safety copy and staging leftover, keeps and names external backup archives, exits 1 naming every path it could not delete (#443)
 ---
 
 # Purpose
@@ -364,7 +367,19 @@ old deploy command keeps working and earn one stderr line each before anything e
 "runs as USER — the web ui checks for releases; install them with INSTALL.md's install-server.sh" (it replaced the
 `publish:` line). `scripts/update-server.sh` and `idnet-server publish-release` were deleted by #461 (the CLI answers
 `unknown command 'publish-release'`, exit 2).
-`uninstall-service --purge-data` deletes `/etc/idnet` and the state dir. A plain uninstall also removes the server's
+`uninstall-service --purge-data` (#443) deletes `/etc/idnet`, the state dir the **installed unit** runs — its own
+`--data`, read from the unit text before the unit file goes away (`systemctl cat <unit>`, else the unit file in
+`/etc/systemd/system`; an explicit `--data` option wins, the option default comes last) — every `<data>.pre-restore-*`
+restore safety copy (a full credential dump each, `server-key.json` included, even one kept as a manual rollback
+point) and every `.<name>.restore-*` staging leftover beside the data dir. The plan is built before anything is
+deleted, every removed path is named (`removed <path>`), and the archives of an external backup dir — the `directory`
+in `<data>/backups.json` when it names one outside the data dir (the installer's overlap rules decide) — are **kept
+and named** ("kept N backup archive(s) in <dir> — full credential dumps (server key included); delete them yourself
+if this server is retired"); an unreadable manifest earns a note to check the backup disk by hand, because the purge
+cannot see past it. Every path that could not be deleted is reported on stderr and the command exits 1; "the server
+key is gone from this host" is printed only when nothing remained and no credential copy was kept or hidden.
+`--purge-data --dry-run` lists the same plan — `+ rm -rf <path>` per path, the manifest note and the kept-archives
+line — and deletes nothing. A plain uninstall also removes the server's
 forwarding drop-in (`/etc/sysctl.d/90-idnet-server.conf`) and reverts `net.ipv4.ip_forward=0` only when that file
 existed — its presence is the ownership proof (#247) — then best-effort drains the built-in exit's `IDNET`/`IDFWD`
 chains (`ExitNode.TeardownNat`), all after `systemctl disable --now`; `--dry-run` prints every step.
