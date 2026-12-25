@@ -5,8 +5,11 @@ description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links
 tags: [api, web-ui, rest, sse]
 status: stable
 
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-24T18:06:38Z }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-25T13:38:06Z }
 sources:
+  - id: spec-457
+    resource: https://github.com/idchrono/id-network/issues/457
+    title: 'Server UI: an expired replacement card offers a regenerate that always answers 409 — drop the button and point at the device row'
   - id: spec-439
     resource: https://github.com/idchrono/id-network/issues/439
     title: 'Server: an unreadable security.json silently turns 2FA off — fail closed for web sign-in with a named recovery, keep serving'
@@ -464,7 +467,9 @@ are rejected at redemption. An expired/used link is gone — the recovery path i
 re-add — the taken name 409s). Since plan #82 the expired **"device added"** card carries that recovery itself: the
 dead hint reads "expired — regenerate the join link for a fresh one" and a **regenerate join link** button beside
 *copy* POSTs the endpoint below, replacing the card with the fresh live link (a card whose device has since connected
-surfaces the endpoint's 409 explanation as the error toast).
+surfaces the endpoint's 409 explanation as the error toast). The expired **replacement** card (#457) is the exception:
+its device is always joined, so the bodyless POST would earn that `409` every time — the card carries no button and
+its expired line reads "expired — regenerate the join link from the device row", pointing at the row's confirmed path.
 
 ### GET /api/server/address — the auto-detected WAN address (admin)
 
@@ -768,9 +773,12 @@ persisted store keep the default and it throws `NotSupportedException`. In the a
 silently (bodyless), while a **joined** row opens a `danger` confirm — "This replaces the device's current config: it
 stops working immediately, its session is dropped, and the device stays offline until it imports the new link. Its
 name and overlay IP stay the same." — and only then POSTs `{"replace":true}`; the resulting "device added" card carries
-a warn line naming the dead previous config. Since plan #82 the **expired "device added" card** also offers the same
-action beside *copy*; it posts the bodyless form, so a device that joined meanwhile gets that `409` wording in the toast
-instead of being silently replaced.
+a warn line naming the dead previous config. Since plan #82 the **expired "device added" card of a never-connected
+device** also offers the same action beside *copy*; it posts the bodyless form, so a device that joined meanwhile gets
+that `409` wording in the toast instead of being silently replaced. The expired **replacement** card offers no re-issue
+at all (#457): its device is always `joined` — a replacement keeps the overlay IP — so the bodyless POST would earn
+that `409` every time; the card carries no button and its expired line reads "expired — regenerate the join link from
+the device row", pointing at the row's confirmed replace path.
 
 ### The /api/dns area — REMOVED (fully; plan dns-two-mode-unification)
 
