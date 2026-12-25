@@ -158,7 +158,8 @@
 /* ---- toasts in compact (#toasts, .toast) — plan task 06 ---- */
 @media (max-width: 599.98px) {
   /* a full-width stack above the home indicator instead of a 380 px column hugging the right edge; :root lifts both over each app's
-     base `#toasts { right; bottom }` / `.toast { max-width }`. The client lifts it further while its Connect bar is pinned (its style.css). */
+     base `#toasts { right; bottom }` / `.toast { max-width }`. No app lifts it further — the client's Connect bar lift retired
+     with the bar itself (#465). */
   :root #toasts { left: var(--s3); right: var(--s3); bottom: calc(var(--s3) + env(safe-area-inset-bottom, 0px)); }
   :root .toast { max-width: none; }
 }
