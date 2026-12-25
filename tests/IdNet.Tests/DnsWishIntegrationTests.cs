@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Sockets;
 using IdNet.Client;
 using IdNet.Client.Platform;
 using IdNet.Client.Storage;
@@ -20,8 +19,6 @@ namespace IdNet.Tests;
 [Collection("engine-session")] // AppLog is process-wide and this class COUNTS its lines (NewLines diffs) — every Engine-constructing test class shares the collection so no concurrent engine can log "routing rules inert" into a count window
 public sealed class DnsWishIntegrationTests : IAsyncDisposable
 {
-    // One class on purpose: xunit serializes methods of a single test class, and these share Engine.LocalDnsPort.
-
     private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken ct, int timeoutMs = 5_000)
     {
         var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
@@ -34,13 +31,6 @@ public sealed class DnsWishIntegrationTests : IAsyncDisposable
 
             await Task.Delay(20).WaitAsync(ct);
         }
-    }
-
-    /// <summary>A free loopback UDP port for this test's engine (a running client on this machine may hold LocalDnsPort).</summary>
-    private static int TakeFreeUdpPort()
-    {
-        using var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-        return ((IPEndPoint)probe.Client.LocalEndPoint!)!.Port; // released here — the engine binds it moments later (test-only race window)
     }
 
     /// <summary>The OS layer under test: records every kernel-facing call and hands the engine a loopback TUN pair end —
@@ -105,7 +95,7 @@ public sealed class DnsWishIntegrationTests : IAsyncDisposable
             var platform = new RecordingPlatform();
             var settings = new RoutingSettings(Path.Combine(dir, "routing.json")); // fresh file: zero rules…
 
-            var engine = new Engine(platform) { DnsBindPort = TakeFreeUdpPort() }; // same port discipline as the helper above
+            var engine = TestClientApp.CreateEngine(platform);
             try
             {
                 engine.ExitRouting = settings.Policy;

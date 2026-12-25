@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Sockets;
 using IdNet.Client.Platform;
 using IdNet.Client.Tunnel;
 using IdNet.Core.Tun;
@@ -28,13 +27,6 @@ public sealed class ShutdownTeardownCompletionTests
 
             await Task.Delay(20);
         }
-    }
-
-    /// <summary>A free loopback UDP port for this test's engine (a running client on this machine may hold LocalDnsPort).</summary>
-    private static int TakeFreeUdpPort()
-    {
-        using var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-        return ((IPEndPoint)probe.Client.LocalEndPoint!).Port; // released here — the engine binds it moments later (test-only race window)
     }
 
     private static string TempFile() => Path.Combine(Path.GetTempPath(), $"idnet-shutdown-teardown-{Guid.NewGuid():N}.json");
@@ -99,13 +91,10 @@ public sealed class ShutdownTeardownCompletionTests
     {
         var fx = MeshServerFixture.Create();
         var platform = new RecordingPlatform();
-        var engine = new Engine(platform)
-        {
-            DnsBindPort = TakeFreeUdpPort(),
-            DohProviderRoutesStatePath = TempFile(),
-            LocalExitStatePath = TempFile(), // never the real client state dir
-            ProviderHostResolver = _ => throw new InvalidOperationException("plain forwarding entries are dialed by number — no hostname resolution anywhere"),
-        };
+        var engine = TestClientApp.CreateEngine(platform);
+        engine.DohProviderRoutesStatePath = TempFile();
+        engine.LocalExitStatePath = TempFile(); // never the real client state dir
+        engine.ProviderHostResolver = _ => throw new InvalidOperationException("plain forwarding entries are dialed by number — no hostname resolution anywhere");
         engine.SocketMarkEscapes = false; // the same session shape on every OS: host-routed provider, SO_MARK never assumed
         try
         {
@@ -192,7 +181,7 @@ public sealed class ShutdownTeardownCompletionTests
     {
         // Idle shutdown (every early-return path: no profile connected, service stopped before `up`): the waiter
         // must fall straight through — no teardown, no wait, and a second claim stays a no-op.
-        var engine = new Engine(new RecordingPlatform());
+        var engine = TestClientApp.CreateEngine(new RecordingPlatform());
         engine.Shutdown();
         Assert.True(engine.ShutdownCompleted.IsCompleted);
         Assert.True(engine.WaitForShutdownCompletion(TimeSpan.Zero));

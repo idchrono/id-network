@@ -207,7 +207,7 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
 
     // Test seams (house style, cf. ExecutablePathProvider): production runs NetConfig and watches the real cgroup2 tree; tests record the steps and aim the watcher at a temp dir.
     internal ILinuxRoutingOps Routing { get; set; } = NetConfigRoutingOps.Instance;
-    internal Func<Func<AppRoutes>, AppGatewaySlots, LinuxAppScopeWatcher> AppScopeWatcherFactory { get; set; } = (routes, slots) => new LinuxAppScopeWatcher(routes, slots);
+    internal Func<Func<AppRoutes>, AppGatewaySlots, bool, LinuxAppScopeWatcher> AppScopeWatcherFactory { get; set; } = (routes, slots, ipv6) => new LinuxAppScopeWatcher(routes, slots, ipv6: ipv6);
 
     /// <summary>Whether the current session runs in app mode.</summary>
     internal bool AppModeActive => _appMode;
@@ -317,21 +317,31 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
 
     /// <summary>App mode on top of the base just installed: the marking chains and SNAT slots, the LAN bypass + tunnel-app rule and
     /// the "this device" rule — all before any scope is marked, so no marked connection ever meets a missing
-    /// rule — then the scope watcher.</summary>
+    /// rule — then the scope watcher. The IPv6 half (the <see cref="NetConfig.AppV6Chain"/> setup and the watcher's
+    /// <c>ip6tables-restore</c>) is decided once per session by the leak guard's own ip6tables probe (#451): a host
+    /// without a usable ip6tables runs app mode without it, with one warning — the posture the guard takes on such a
+    /// host, instead of the old failure that tore the full tunnel down.</summary>
     private void StartAppMode(TunnelRouting r)
     {
-        Routing.SetupAppMode(r.Interface, r.OverlayIp!); // BeginAppSession refused a null overlay IP
+        var ipv6 = Routing.Ip6TablesAvailable();
+        if (!ipv6)
+        {
+            AppLog.Warn("app groups: ip6tables is unavailable — the tunnel apps' IPv6 is not rejected this session (on a host with IPv6 connectivity it leaves outside the tunnel)");
+        }
+
+        Routing.SetupAppMode(r.Interface, r.OverlayIp!, ipv6); // BeginAppSession refused a null overlay IP
         Routing.InstallAppTunnelDefault(r.LocalSubnets);
         Routing.InstallAppLocalRule(); // whatever the routes say right now: a group may turn to "this device" mid-session
-        StartAppScopeWatcher();
+        StartAppScopeWatcher(ipv6);
     }
 
     /// <summary>Start the scope watcher on the live provider and this session's slots (app-group edits apply at its next safety
     /// rescan, at most 5 s later). Its first scan + apply runs synchronously, so already running app-group apps are tagged before the
-    /// setup returns.</summary>
-    private void StartAppScopeWatcher()
+    /// setup returns. <paramref name="ipv6"/> is the session's ip6tables answer (#451): false → the watcher rewrites the
+    /// IPv4 chain only.</summary>
+    private void StartAppScopeWatcher(bool ipv6)
     {
-        var watcher = AppScopeWatcherFactory(SafeAppRoutes, _appFlow!.Slots); // BeginAppSession set it
+        var watcher = AppScopeWatcherFactory(SafeAppRoutes, _appFlow!.Slots, ipv6); // BeginAppSession set it
         lock (_appGate) { _appWatcher = watcher; }
         watcher.Start();
     }

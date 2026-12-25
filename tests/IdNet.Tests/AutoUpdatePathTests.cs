@@ -53,7 +53,7 @@ public class AutoUpdatePathTests
             };
 
             SettingsPath = Path.Combine(Dir, "update-settings.json");
-            App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
+            App = TestClientApp.Create(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
                 Path.Combine(Dir, "routing.json"), platform, SettingsPath);
             App.Updates.RidProvider = () => "linux-x64"; // deterministic RID on any test host (internal seam)
             App.Updates.TempDirectory = Dir;             // staging + cleanup assertions land in this fixture's dir

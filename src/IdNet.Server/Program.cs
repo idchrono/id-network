@@ -130,7 +130,7 @@ int Serve(string[] a)
     int? webPort = GetPortFlag(a, "--web-port");
     if (webPort is null && IsTruthyEnv("IDNET_WEB"))
     {
-        webPort = EnvInt("IDNET_WEB_PORT", 8787);
+        webPort = EnvInt("IDNET_WEB_PORT", IdNet.Server.ServerCli.DefaultWebPort);
     }
 
     // Flags win; service installs and manual runs can set IDNET_* env vars instead.
@@ -662,18 +662,7 @@ static int GetInt(string[] a, string flag, int def) => int.TryParse(GetVal(a, fl
 static int EnvInt(string name, int def) => int.TryParse(Environment.GetEnvironmentVariable(name), out var v) ? v : def;
 static bool IsTruthyEnv(string name) => Environment.GetEnvironmentVariable(name) is string s && s is "1" or "true" or "yes" or "on";
 // Optional port flag: absent = null; bare `--web-port` (or a non-numeric value) = the 8787 default.
-static int? GetPortFlag(string[] a, string flag, int def = 8787)
-{
-    for (int i = 0; i < a.Length; i++)
-    {
-        if (a[i] == flag)
-        {
-            return i + 1 < a.Length && int.TryParse(a[i + 1], out var p) && p is >= 0 and <= 65535 ? p : def;
-        }
-    }
-
-    return null;
-}
+static int? GetPortFlag(string[] a, string flag) => IdNet.Server.ServerCli.WebPort(a, flag);
 static bool HasFlag(string[] a, string f) { foreach (var x in a) { if (x == f) { return true; } } return false; }
 
 // Spec #461: the retired downloads inputs present in this invocation, in a fixed order — each earns exactly one startup Warn.

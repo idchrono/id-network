@@ -38,7 +38,7 @@ public class ManageCliTests : IAsyncLifetime, IDisposable
 
     public ManageCliTests()
     {
-        _app = new DesktopApp(Path.Combine(_dir, "profiles.json"), Path.Combine(_dir, "stats.json"),
+        _app = TestClientApp.Create(Path.Combine(_dir, "profiles.json"), Path.Combine(_dir, "stats.json"),
             Path.Combine(_dir, "routing.json"),
             new LoopbackPlatform(), Path.Combine(_dir, "update-settings.json"), Path.Combine(_dir, "connection-state.json"));
         // Keep every engine-side state file out of the real user config dir (the ApiContractGoldenTests discipline).

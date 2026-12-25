@@ -26,8 +26,9 @@ public sealed record AppScopeScan(IReadOnlyList<AppScope> Scopes, IReadOnlyList<
 /// running app units an app group routes, each with its group's mark" (plan linux-per-app-split-tunnel step 7, marks by plan
 /// traffic-rules-app-groups). Every tick scans each <c>user.slice/user-*.slice/user@*.service/</c> subtree (descending through
 /// slices), reads the app routes fresh, updates the port slots (<see cref="AppGatewaySlots"/>), diffs path → mark against the
-/// installed set and — when it changed — rewrites both chains atomically via <see cref="NetConfig.AppScopeRestoreCommands"/>
-/// (never per-rule add/delete: stale rules poison iptables-legacy, spike finding 2b). A new mark tags NEW connections only: open
+/// installed set and — when it changed — rewrites the chains atomically via <see cref="NetConfig.AppScopeRestoreCommands"/>
+/// (never per-rule add/delete: stale rules poison iptables-legacy, spike finding 2b); a watcher built with <c>ipv6: false</c>
+/// (#451 — a host without a usable ip6tables) rewrites the IPv4 chain only. A new mark tags NEW connections only: open
 /// ones keep their connmark — their old slot, their old node. A failed restore (a path vanished between scan and apply) keeps the
 /// old content; the watcher marks itself dirty and rewrites on the next event/tick. Change detection: inotify on every scanned
 /// directory (spike finding 5) plus a slow safety rescan, which also picks up app-group edits (≤ 5 s); 500 ms polling when inotify
@@ -48,6 +49,7 @@ public sealed class LinuxAppScopeWatcher : IDisposable
     private readonly TimeSpan _safetyRescan;
     private readonly TimeSpan _pollInterval;
     private readonly bool _useInotify;
+    private readonly bool _ipv6;
     private readonly object _gate = new();
 
     private Dictionary<string, int> _installed = new(StringComparer.Ordinal); // path → mark
@@ -67,6 +69,8 @@ public sealed class LinuxAppScopeWatcher : IDisposable
     /// <param name="safetyRescan">Interval of the full rescan alongside inotify (default 5 s).</param>
     /// <param name="pollInterval">Rescan interval when inotify is unavailable (default 500 ms).</param>
     /// <param name="useInotify">False forces polling (tests; inotify is also skipped off Linux).</param>
+    /// <param name="ipv6">False on a host without a usable ip6tables (#451, the session's one
+    /// <see cref="LeakGuard.Ip6TablesAvailable"/> answer): every refresh and the stop flush run the IPv4 restore only.</param>
     public LinuxAppScopeWatcher(
         Func<AppRoutes> routes,
         AppGatewaySlots slots,
@@ -74,7 +78,8 @@ public sealed class LinuxAppScopeWatcher : IDisposable
         Action<IReadOnlyList<NetCommand>>? runner = null,
         TimeSpan? safetyRescan = null,
         TimeSpan? pollInterval = null,
-        bool useInotify = true)
+        bool useInotify = true,
+        bool ipv6 = true)
     {
         _routes = routes;
         _slots = slots;
@@ -83,6 +88,7 @@ public sealed class LinuxAppScopeWatcher : IDisposable
         _safetyRescan = safetyRescan ?? TimeSpan.FromSeconds(5);
         _pollInterval = pollInterval ?? TimeSpan.FromMilliseconds(500);
         _useInotify = useInotify && OperatingSystem.IsLinux();
+        _ipv6 = ipv6;
     }
 
     /// <summary>The cgroup paths whose rules are currently installed (snapshot).</summary>
@@ -148,7 +154,7 @@ public sealed class LinuxAppScopeWatcher : IDisposable
 
             try
             {
-                _runner(NetConfig.AppScopeRestoreCommands(NoScopes));
+                _runner(NetConfig.AppScopeRestoreCommands(NoScopes, _ipv6));
                 foreach (var path in _installed.Keys.Order(StringComparer.Ordinal))
                 {
                     AppLog.Debug($"app scope -{path} (watcher stopped)");
@@ -194,8 +200,8 @@ public sealed class LinuxAppScopeWatcher : IDisposable
                     return;
                 }
 
-                _dirty = true; // until both restores went through
-                _runner(NetConfig.AppScopeRestoreCommands(diff.Desired));
+                _dirty = true; // until the restores went through
+                _runner(NetConfig.AppScopeRestoreCommands(diff.Desired, _ipv6));
                 foreach (var scope in diff.Added)
                 {
                     AppLog.Debug($"app scope +{scope.Path} ({scope.DesktopId}) mark 0x{diff.Desired[scope.Path]:x}");

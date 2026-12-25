@@ -29,7 +29,7 @@ public sealed class ReconnectFailureJournalTests
         var fx = MeshServerFixture.Create();
         var (cfg, _) = fx.Mint("journal");
         int tcp = fx.Server.TcpPort, udp = fx.Server.UdpPort;
-        var engine = new Engine(new RecordingPlatform());
+        var engine = TestClientApp.CreateEngine(new RecordingPlatform());
         using var journal = new JournalCapture();
         try
         {
