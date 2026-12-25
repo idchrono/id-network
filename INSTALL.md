@@ -1,10 +1,10 @@
 # Install idnet
 
-Each command below downloads the official signed release manifest
-(`https://github.com/idchrono/id-network/releases/latest/download/manifest.json`), selects the artifact for the
-machine, verifies its SHA-256 and hands over to the binary's own `install-service` (systemd unit, LaunchDaemon or
-Windows service). Re-running the same command is the supported way to **update** — the installed binary is replaced in
-place and the service, settings and data are kept.
+Each command below downloads the official release manifest
+(`https://github.com/idchrono/id-network/releases/latest/download/manifest.json`) over HTTPS, selects the artifact for
+the machine, checks it against the manifest's SHA-256 and hands over to the binary's own `install-service` (systemd
+unit, LaunchDaemon or Windows service). Re-running the same command is the supported way to **update** — the installed
+binary is replaced in place and the service, settings and data are kept.
 
 The scripts need root (`sudo` or a root shell) — or an elevated PowerShell on Windows. The commands are pinned to the
 `master` branch, the stable branch that matches `releases/latest`.
@@ -85,3 +85,10 @@ serves only for stable (`master`) releases — releases are cut only from `maste
 For a manual download, use the [releases page](https://github.com/idchrono/id-network/releases/latest). Linux arm64 has no official
 release artifact yet: `install.sh` stops with a clear no-artifact message on that platform instead of selecting the
 wrong architecture.
+
+## What the scripts check
+
+The scripts trust GitHub over HTTPS — the script and the release come from the same place — and the download must match
+the manifest's SHA-256 or nothing is installed. They do not verify the manifest's Ed25519 signature: portable shell and
+Windows PowerShell 5.1 have no Ed25519 verifier. An installed client does verify that signature, with its built-in
+release key, on every update it takes from the official feed.
