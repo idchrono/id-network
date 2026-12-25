@@ -346,6 +346,13 @@ public sealed class DesktopApp
         var appExitNodesUnsupported = e.Platform.AppExitNodesUnsupported; // plan traffic-rules-app-groups: read once (Linux probes the cgroup tree)
         var appLocalUnsupported = e.Platform.AppLocalUnsupported; // plan macos-app-groups: read once, like the line above
         var networkResetUnavailable = e.Platform.NetworkResetUnavailableReason; // spec #337: read once, like the lines above (the reason probe may cost an elevation check)
+        bool guardArmed, guardBlockStands;
+        lock (_guardLock) // #445: NARROWLY around the two lifecycle reads into locals — never across the whole method (a parked Install must not hold the UI's frame behind it)
+        {
+            guardArmed = _guardArmed;
+            guardBlockStands = _guardBlockStands;
+        }
+
         return new
         {
             stateSeq = Interlocked.Increment(ref _stateSeq), // monotonic per-process capture order shared by every producer (see _stateSeq); the SPA's staleness guard compares it
@@ -358,10 +365,10 @@ public sealed class DesktopApp
             // this one needs State == Connected, the guard one needs it not Connected.
             status = e.State == TunnelState.Connected && _linkReconnectAttempt > 0
                 ? $"control link lost — reconnecting (attempt {_linkReconnectAttempt})…"
-                : _guardArmed && e.State != TunnelState.Connected && e.Status.Contains("press Connect", StringComparison.Ordinal)
+                : guardArmed && e.State != TunnelState.Connected && e.Status.Contains("press Connect", StringComparison.Ordinal)
                     ? "leak guard active — internet blocked, retrying"
                     : e.Status,
-            leakGuard = _guardArmed || _guardBlockStands, // spec #349: the intent OR a verified standing block — a removal that did not verify never reads as restoration
+            leakGuard = guardArmed || guardBlockStands, // spec #349: the intent OR a verified standing block — a removal that did not verify never reads as restoration
             profile = e.ProfileLabel,
             exitNode = ExitNode, // #181: the PROCESS role (the --exit-node launch flag ClientHost stamped) — an idle exit process reports true too, and the value survives connect/disconnect. (platform.exitNode below stays the OS capability.)
             exitNat = e.ExitNat is { } nat ? new { ok = nat.Ok, reason = nat.Reason } : null, // #181: last exit-role session's platform NAT outcome; null (omitted) while none ran or the last session was full tunnel
@@ -643,6 +650,19 @@ public sealed class DesktopApp
     // tunnel with a standing desire must leave the block, not a physical route) and never by process death. Platforms
     // without the seam (the CI fakes) skip every line silently.
 
+    // #445: ONE lock serializes EVERY guard-lifecycle transition — the press's arm, the Connected-edge refresh, the
+    // lift and the Disconnect's removal — so a Disconnect can never interleave with an arm, a refresh or a lift. The
+    // race it closes: a refresh parked inside the seam's Install (a slow pfctl, in production) had its post-Install
+    // field writes overwrite a removal that landed meanwhile, leaving the block standing with the session gone and
+    // the desire cleared. Lock order, highest first: _resetGate → _guardLock (the connect press and the network
+    // reset), routing's and the engine's own gates → _guardLock (their Changed/StateChanged events run the
+    // re-evaluation), and _guardLock → {the guard seam, the router's applied set, RoutePolicy's lock-free plan,
+    // platform calls} — NEVER the engine's _dnsGate/_gate, _resetGate, routing's _gate or the desired-state gate
+    // under _guardLock: every read of those is hoisted OUT of the lock into the decision snapshot the transition
+    // runs on (they are exactly the gates that fire these events, so taking one from under _guardLock would
+    // complete a cycle).
+    private readonly object _guardLock = new();
+
     private ILeakGuard? Guard => Engine.Platform as ILeakGuard;
     private Profile? _guardProfile; // what the current arm was dialed against — the session-refresh rebuilds its policy from it
     private GuardPolicy? _guardPolicy; // the exact policy last handed to Install — the doctor's "stale?" question compares kernel reality against THIS
@@ -660,15 +680,18 @@ public sealed class DesktopApp
     /// session answers with the target FROZEN at its connect — a saved Default moved mid-session does not lift the block
     /// (the session still runs the base it connected with; a frozen auto is the tunnel base and keeps qualifying). Idle
     /// sessions: the saved Default decides. #490: the opt-in gate sits right after the role check — a disabled guard
-    /// flows into the existing not-qualified → <see cref="LiftLeakGuardBlock"/> convergence (no new lift machinery).</summary>
-    internal bool LeakGuardQualifies()
+    /// flows into the existing not-qualified → <see cref="LiftLeakGuardBlock"/> convergence (no new lift machinery).
+    /// #445: <paramref name="enabledOverride"/> carries the value a caller ABOUT to freeze the opt-in (the connect
+    /// press) qualifies with — the freeze itself rides <see cref="_guardLock"/>, but this decision's routing/engine
+    /// reads must happen OUTSIDE that lock (see _guardLock's order note).</summary>
+    internal bool LeakGuardQualifies(bool? enabledOverride = null)
     {
         if (Guard is null || ExitNode)
         {
             return false; // #416: the exit-node role never guards — the press/start/re-evaluation lift any standing block instead
         }
 
-        if (!GuardEnabledForSession())
+        if (!(enabledOverride ?? GuardEnabledForSession()))
         {
             return false; // issue #490: the opt-in is off (or was off at this session's connect) — "disabled" converges through the not-qualified lift below
         }
@@ -693,10 +716,12 @@ public sealed class DesktopApp
 
     /// <summary>The reason a guard decision yields, named in the three lift lines so the log says the REAL cause — the
     /// process runs in the exit-node role (#416: the role never guards), the opt-in is off (issue #490: the disabled leak
-    /// guard), or the effective target is "this device" (#172).</summary>
-    private string LeakGuardYieldReason() =>
+    /// guard), or the effective target is "this device" (#172). #445: <paramref name="enabledOverride"/> is the same
+    /// freeze-value <see cref="LeakGuardQualifies(bool?)"/> takes, so the press's reason line reads the value the press
+    /// itself freezes (the read happens OUTSIDE <see cref="_guardLock"/>, like the qualification's).</summary>
+    private string LeakGuardYieldReason(bool? enabledOverride = null) =>
         ExitNode ? "the exit-node role"
-        : !GuardEnabledForSession() ? "the disabled leak guard"
+        : !(enabledOverride ?? GuardEnabledForSession()) ? "the disabled leak guard"
         : "the 'this device' target";
 
     /// <summary>Plan leak-guard-yields-this-device #172: the ONE lift decision — the effective target is off the tunnel
@@ -704,46 +729,62 @@ public sealed class DesktopApp
     /// last Install — spec #349 closes the latch on the VERIFIED removal result, so a removal that does not verify keeps
     /// it open and a later event retries (the seam contract makes Remove converge a quiet state, the latch keeps
     /// per-event noise at zero). Resets the lifecycle fields either way. Never throws (runs on platform-event and
-    /// routing-event paths).</summary>
+    /// routing-event paths). #445: the lift IS a lifecycle transition — its field writes and the seam's Remove ride
+    /// <see cref="_guardLock"/>, so a lift can never interleave with an arm, a refresh or a Disconnect's removal.</summary>
     private void LiftLeakGuardBlock(string restoredLine)
     {
-        _guardProfile = null;
-        _guardPolicy = null;
-        _guardArmed = false;
-        _guardArmError = null; // the connect desire left with the lift (#177)
-        var guard = Guard;
-        if (guard is null || !_guardBlockMayStand)
+        lock (_guardLock)
         {
-            return;
-        }
-
-        try
-        {
-            if (guard.Remove())
+            _guardProfile = null;
+            _guardPolicy = null;
+            _guardArmed = false;
+            _guardArmError = null; // the connect desire left with the lift (#177)
+            var guard = Guard;
+            if (guard is null || !_guardBlockMayStand)
             {
-                _guardBlockMayStand = false;
-                _guardBlockStands = false;
-                AppLog.Info($"leak guard: {restoredLine} — block lifted, internet restored");
                 return;
             }
 
-            // spec #349: the removal did not verify — the OS may still hold the block. The latch STAYS OPEN (a later
-            // event retries), the display truth keeps the block standing, and one honest Warn names the remedy: no
-            // silent success.
-            _guardBlockStands = true;
-            AppLog.Warn("leak guard: the lift did not verify — the block may still stand; cleanup-routing or Diagnostics → Network settings drains it");
-        }
-        catch (Exception ex)
-        {
-            _guardBlockStands = true; // spec #349: an unverified lift reads as standing until the kernel says otherwise
-            AppLog.Warn($"leak guard: removal reported: {ex.Message} — cleanup-routing drains anything left");
+            try
+            {
+                if (guard.Remove())
+                {
+                    _guardBlockMayStand = false;
+                    _guardBlockStands = false;
+                    AppLog.Info($"leak guard: {restoredLine} — block lifted, internet restored");
+                    return;
+                }
+
+                // spec #349: the removal did not verify — the OS may still hold the block. The latch STAYS OPEN (a later
+                // event retries), the display truth keeps the block standing, and one honest Warn names the remedy: no
+                // silent success.
+                _guardBlockStands = true;
+                AppLog.Warn("leak guard: the lift did not verify — the block may still stand; cleanup-routing or Diagnostics → Network settings drains it");
+            }
+            catch (Exception ex)
+            {
+                _guardBlockStands = true; // spec #349: an unverified lift reads as standing until the kernel says otherwise
+                AppLog.Warn($"leak guard: removal reported: {ex.Message} — cleanup-routing drains anything left");
+            }
         }
     }
 
     /// <summary>The doctor's leak-guard intent (plan leak-guard-desktop): the lifecycle truth plus the VERY policy last
     /// handed to the platform — a probe finding a different installed set means drift, not a different intent. Null on
-    /// guard-less hosts (the CI fake): the check Skips rather than guessing.</summary>
-    public DiagLeakGuardWanted? LeakGuardIntent() => Guard is null ? null : new(_guardArmed, _guardPolicy, _guardArmError);
+    /// guard-less hosts (the CI fake): the check Skips rather than guessing. #445: the three reads ride <see cref="_guardLock"/>
+    /// NARROWLY (a snapshot, never held across the caller) so the intent can never mix a transition's halves.</summary>
+    public DiagLeakGuardWanted? LeakGuardIntent()
+    {
+        if (Guard is null)
+        {
+            return null;
+        }
+
+        lock (_guardLock)
+        {
+            return new(_guardArmed, _guardPolicy, _guardArmError);
+        }
+    }
 
     /// <summary>Plan leak-guard-yields-this-device #172 under spec #319: the client-start entry — the OS block survives
     /// process death (Windows survives reboot), and only the <c>--config</c> service start drained anything before (plan #148).
@@ -753,7 +794,9 @@ public sealed class DesktopApp
     /// profile deleted, and the block outlived it). The exit-node role is the one exception (#416): its role check precedes
     /// the desire gate in <see cref="LeakGuardQualifies"/>, so an exit-role start lifts a standing block even with a wanted
     /// tunnel-target desire. With a wanted connection on the tunnel target OUTSIDE the exit role NOTHING is touched —
-    /// the block is that desire's own, and only Disconnect / cleanup-routing may lift it. Never throws.</summary>
+    /// the block is that desire's own, and only Disconnect / cleanup-routing may lift it. Never throws.
+    /// #445: the decision reads (qualification, yield reason, the standing desire) happen OUTSIDE <see cref="_guardLock"/>
+    /// — they cross the routing/engine/desire gates, and the lift itself is the serialized transition.</summary>
     public void ReconcileLeakGuardForLocalTarget()
     {
         if (Guard is null)
@@ -778,46 +821,57 @@ public sealed class DesktopApp
 
     /// <summary>Arm the block at the Connect press, before the dial (the decision record: NOT first-Connected — between
     /// the press and the first packet there is already no honest route to keep open). Best-effort: a throw is logged as
-    /// an error and the connect proceeds — the desire stands, the doctor's leak-guard check reports the gap.</summary>
+    /// an error and the connect proceeds — the desire stands, the doctor's leak-guard check reports the gap.
+    /// #445: the press rides <see cref="_resetGate"/> ABOVE <see cref="_guardLock"/>, and the freeze value plus the
+    /// qualification decision are computed OUTSIDE the guard lock — they cross the routing/engine gates, which the lock
+    /// must never take (see _guardLock's order note). The frozen value is handed to the qualification as the override,
+    /// reproducing the original freeze-then-qualify order exactly.</summary>
     private void ArmLeakGuard(Profile p)
     {
-        _guardEnabledAtConnect = GuardEnabledBySetting(); // issue #490: FREEZE the opt-in at the press, before qualification — the #347 "frozen at connect" pattern, so a mid-session toggle never changes the running session's block
-        _guardProfile = null;
-        _guardArmed = false;
-        _guardArmError = null; // each press starts a clean arm verdict (#177)
-        var guard = Guard;
-        if (guard is null)
-        {
-            return;
-        }
+        var enabled = GuardEnabledBySetting();      // issue #490: the opt-in as it stands at the press
+        var qualifies = LeakGuardQualifies(enabled); // the decision snapshot — role, enablement (frozen value included) and target reads
+        var yieldReason = qualifies ? null : LeakGuardYieldReason(enabled);
 
-        if (!LeakGuardQualifies())
+        lock (_guardLock)
         {
-            // Plan leak-guard-yields-this-device #172 (+ #416): the press CONVERGES, it does not merely skip — a block armed
-            // under an earlier tunnel-target desire (or left by a dead predecessor) is debris the moment the intent says
-            // "this device" OR the process runs in the exit-node role (#416: the role never guards), and every
-            // desired-state retry funnels here, so the orphaned-flag window is closed.
-            LiftLeakGuardBlock($"the press yields to {LeakGuardYieldReason()} while a block stood");
-            return;
-        }
-
-        try
-        {
-            _guardProfile = p;
-            _guardPolicy = BuildGuardPolicy(p, tunnelInterface: null, liveDoh: null);
-            guard.Install(_guardPolicy);
-            _guardArmed = true;
-            _guardBlockMayStand = true;
-            _guardBlockStands = true; // spec #349: the verified Install puts the block on the record — /api/state mirrors it until a VERIFIED removal clears it
-            AppLog.Info("leak guard armed: internet blocked, LAN stays reachable — until Disconnect (the tunnel is the exception)");
-            ResyncCarveOuts(); // spec #373: after the success record — its own failure path must never rewrite the arm verdict
-        }
-        catch (Exception ex)
-        {
+            _guardEnabledAtConnect = enabled; // issue #490: FREEZE the opt-in at the press, before qualification — the #347 "frozen at connect" pattern, so a mid-session toggle never changes the running session's block
             _guardProfile = null;
-            _guardPolicy = null;
-            _guardArmError = ex.Message; // #177: the desire still stands — the doctor's leak-guard check FAILS on this, the quiet idle pass used to hide the pfctl-bug leak
-            AppLog.Error($"leak guard: could not arm: {ex.Message} — connect proceeds UNPROTECTED (the doctor reports this)");
+            _guardArmed = false;
+            _guardArmError = null; // each press starts a clean arm verdict (#177)
+            var guard = Guard;
+            if (guard is null)
+            {
+                return;
+            }
+
+            if (!qualifies)
+            {
+                // Plan leak-guard-yields-this-device #172 (+ #416): the press CONVERGES, it does not merely skip — a block armed
+                // under an earlier tunnel-target desire (or left by a dead predecessor) is debris the moment the intent says
+                // "this device" OR the process runs in the exit-node role (#416: the role never guards), and every
+                // desired-state retry funnels here, so the orphaned-flag window is closed.
+                LiftLeakGuardBlock($"the press yields to {yieldReason} while a block stood");
+                return;
+            }
+
+            try
+            {
+                _guardProfile = p;
+                _guardPolicy = BuildGuardPolicy(p, tunnelInterface: null, liveDoh: null);
+                guard.Install(_guardPolicy);
+                _guardArmed = true;
+                _guardBlockMayStand = true;
+                _guardBlockStands = true; // spec #349: the verified Install puts the block on the record — /api/state mirrors it until a VERIFIED removal clears it
+                AppLog.Info("leak guard armed: internet blocked, LAN stays reachable — until Disconnect (the tunnel is the exception)");
+                ResyncCarveOuts(); // spec #373: after the success record — its own failure path must never rewrite the arm verdict
+            }
+            catch (Exception ex)
+            {
+                _guardProfile = null;
+                _guardPolicy = null;
+                _guardArmError = ex.Message; // #177: the desire still stands — the doctor's leak-guard check FAILS on this, the quiet idle pass used to hide the pfctl-bug leak
+                AppLog.Error($"leak guard: could not arm: {ex.Message} — connect proceeds UNPROTECTED (the doctor reports this)");
+            }
         }
     }
 
@@ -825,30 +879,36 @@ public sealed class DesktopApp
     /// process never armed anything (a crashed predecessor's block, a service-mode arm) — best effort, never throws.
     /// Spec #349: the #172 latch and the display truth converge from the VERIFIED removal result — a removal that does
     /// not verify keeps the latch open (a later event retries), keeps /api/state reading the guard as standing, and says
-    /// so in one Warn naming the remedy; no silent success.</summary>
+    /// so in one Warn naming the remedy; no silent success.
+    /// #445: the removal IS a lifecycle transition — it rides <see cref="_guardLock"/>, so it can never interleave with
+    /// an arm, a refresh or a lift (the race: a removal landing during a parked refresh's Install was overwritten by
+    /// the refresh's post-Install field writes, leaving the block standing with the session gone).</summary>
     private void RemoveLeakGuard()
     {
-        _guardProfile = null;
-        _guardPolicy = null;
-        _guardArmed = false;
-        _guardArmError = null; // an explicit Disconnect IS the intent — any failed-arm story dies with it (#177)
-        try
+        lock (_guardLock)
         {
-            var removed = Guard?.Remove(); // null on a guard-less host — there is nothing there to verify
-            if (removed == false)
+            _guardProfile = null;
+            _guardPolicy = null;
+            _guardArmed = false;
+            _guardArmError = null; // an explicit Disconnect IS the intent — any failed-arm story dies with it (#177)
+            try
             {
-                _guardBlockStands = true; // the OS may still hold the block — the honest reading until it verifies gone
-                AppLog.Warn("leak guard: the removal did not verify — the block may still stand; run cleanup-routing or use Diagnostics → Network settings");
-                return; // the #172 latch stays OPEN: a later event retries the lift
-            }
+                var removed = Guard?.Remove(); // null on a guard-less host — there is nothing there to verify
+                if (removed == false)
+                {
+                    _guardBlockStands = true; // the OS may still hold the block — the honest reading until it verifies gone
+                    AppLog.Warn("leak guard: the removal did not verify — the block may still stand; run cleanup-routing or use Diagnostics → Network settings");
+                    return; // the #172 latch stays OPEN: a later event retries the lift
+                }
 
-            _guardBlockMayStand = false; // verified gone (or no seam): the latch closes and the display truth clears — an explicit Disconnect ALWAYS attempts the removal (pre-#172 semantics kept — the user's own "restore my internet" intent), and only the VERIFIED result converges the seam
-            _guardBlockStands = false;
-        }
-        catch (Exception ex)
-        {
-            _guardBlockStands = true; // spec #349: an unverified lift reads as standing until the kernel says otherwise
-            AppLog.Warn($"leak guard: removal reported: {ex.Message} — cleanup-routing drains anything left");
+                _guardBlockMayStand = false; // verified gone (or no seam): the latch closes and the display truth clears — an explicit Disconnect ALWAYS attempts the removal (pre-#172 semantics kept — the user's own "restore my internet" intent), and only the VERIFIED result converges the seam
+                _guardBlockStands = false;
+            }
+            catch (Exception ex)
+            {
+                _guardBlockStands = true; // spec #349: an unverified lift reads as standing until the kernel says otherwise
+                AppLog.Warn($"leak guard: removal reported: {ex.Message} — cleanup-routing drains anything left");
+            }
         }
     }
 
@@ -857,7 +917,14 @@ public sealed class DesktopApp
     /// now-known TUN interface and live DoH pins; any settle that finds the effective target off the tunnel path lifts a
     /// standing block — armed by this process or orphaned before it — without needing a session event, so flipping the
     /// exit target to "this device" while idle restores the internet at once. A session LEAVING Connected never removes
-    /// it — the whole point is surviving the drop. Never throws: it runs on engine and routing event paths.</summary>
+    /// it — the whole point is surviving the drop. Never throws: it runs on engine and routing event paths.
+    /// #445: the decision (liveness, qualification, yield reason) is computed OUTSIDE <see cref="_guardLock"/> — this
+    /// runs on RoutingSettings.Changed, which fires UNDER routing's own gate, and on Engine.StateChanged, which fires
+    /// under the engine's gates; reading either gate from under the guard lock would complete a lock-order cycle (see
+    /// _guardLock's order note). INSIDE the lock the intent is re-checked against the guard's own fields (the profile
+    /// the arm dialed, the armed flag, the live edge) and the transition — policy build, seam Install, carve re-sync —
+    /// runs to completion, so a Disconnect's removal can never interleave with a parked Install. A qualification that
+    /// moves between the snapshot and the lock converges through the change's OWN event (the lift waits for the lock).</summary>
     internal void ReevaluateLeakGuard() // internal: the state events that drive it are exercised end-to-end by the lifecycle tests' fakes, which can also drive this seam directly
     {
         var guard = Guard;
@@ -867,35 +934,43 @@ public sealed class DesktopApp
         }
 
         var live = Engine.State == TunnelState.Connected;
-        var wasLive = _guardLive;
-        _guardLive = live;
-        try
-        {
-            if (!LeakGuardQualifies())
-            {
-                // the target moved (or was found) off the tunnel path — or the process is in the exit-node role, which
-                // never guards (#416) — lift whatever may stand, latched so the repeated routing events one save produces
-                // cost at most one Remove (the idle picker persist and the reconnect that lands a stored "this device"
-                // both reach here; a MID-session save does not — #347 froze the target)
-                LiftLeakGuardBlock($"{LeakGuardYieldReason()} keeps the guard off now");
-                return;
-            }
+        var qualifies = LeakGuardQualifies();
+        var yieldReason = qualifies ? null : LeakGuardYieldReason();
 
-            if (live && _guardProfile is { } p && (!_guardArmed || !wasLive) && LeakGuardQualifies())
-            {
-                // the edge INTO a session refreshes the guard with the now-live TUN interface + DoH pins; a block that
-                // came off while the target moved away re-arms the moment the tunnel path is back under a live session
-                _guardPolicy = BuildGuardPolicy(p, Engine.TunInterfaceName, Engine.DohProviderAddresses, Engine.PlainDnsEntries);
-                guard.Install(_guardPolicy); // idempotent converge
-                _guardArmed = true;
-                _guardBlockMayStand = true;
-                _guardBlockStands = true; // spec #349: the refresh re-confirms the standing block on the record
-                ResyncCarveOuts();        // spec #373: the refresh re-syncs the carve surface from the router's applied set
-            }
-        }
-        catch (Exception ex)
+        lock (_guardLock)
         {
-            AppLog.Warn($"leak guard: re-evaluation failed: {ex.Message} (the doctor reports the gap)");
+            var wasLive = _guardLive;
+            _guardLive = live;
+            try
+            {
+                if (!qualifies)
+                {
+                    // the target moved (or was found) off the tunnel path — or the process is in the exit-node role, which
+                    // never guards (#416) — lift whatever may stand, latched so the repeated routing events one save produces
+                    // cost at most one Remove (the idle picker persist and the reconnect that lands a stored "this device"
+                    // both reach here; a MID-session save does not — #347 froze the target)
+                    LiftLeakGuardBlock($"{yieldReason} keeps the guard off now");
+                    return;
+                }
+
+                if (live && _guardProfile is { } p && (!_guardArmed || !wasLive))
+                {
+                    // the edge INTO a session refreshes the guard with the now-live TUN interface + DoH pins; a block that
+                    // came off while the target moved away re-arms the moment the tunnel path is back under a live session.
+                    // The session's live reads (interface name, DoH/plain addresses) are lock-free session-field reads —
+                    // safe under the guard lock by _guardLock's order note.
+                    _guardPolicy = BuildGuardPolicy(p, Engine.TunInterfaceName, Engine.DohProviderAddresses, Engine.PlainDnsEntries);
+                    guard.Install(_guardPolicy); // idempotent converge
+                    _guardArmed = true;
+                    _guardBlockMayStand = true;
+                    _guardBlockStands = true; // spec #349: the refresh re-confirms the standing block on the record
+                    ResyncCarveOuts();        // spec #373: the refresh re-syncs the carve surface from the router's applied set
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn($"leak guard: re-evaluation failed: {ex.Message} (the doctor reports the gap)");
+            }
         }
     }
 
