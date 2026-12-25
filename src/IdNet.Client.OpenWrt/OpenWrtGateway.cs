@@ -686,18 +686,53 @@ public static class OpenWrtGateway
 
     // ---- offload snapshot persistence -----------------------------------------------------------------------------
 
+    /// <summary>The offload snapshot save (#452): through <see cref="ServiceFiles.WriteSecretFile"/> — a temp file
+    /// in the same directory, flushed and renamed over the target, so a crash mid-write can never leave a partial
+    /// snapshot and "the file exists" again means "a complete snapshot was saved before the change".</summary>
+    internal static void SaveOffloadSnapshot(OffloadSnapshot snapshot) =>
+        ServiceFiles.WriteSecretFile(OffloadSnapshotPath, JsonSerializer.Serialize(snapshot));
+
+    /// <summary>Parses the persisted offload snapshot file (#452): the record, or <c>null</c> for empty, truncated
+    /// or non-JSON text — a partial write (ENOSPC mid-write, a power cut) must never read as a snapshot, so the
+    /// recovery rules decide instead.</summary>
+    public static OffloadSnapshot? ParseOffloadSnapshot(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<OffloadSnapshot>(text);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
     private static void DisableOffload()
     {
         try
         {
             if (File.Exists(OffloadSnapshotPath))
             {
-                return; // already disabled by a standing guard (or a crashed run) — converge, never re-snapshot the disabled value
+                if (ParseOffloadSnapshot(File.ReadAllText(OffloadSnapshotPath)) is not null)
+                {
+                    return; // a parsable snapshot: already disabled by a standing guard (or a crashed run) — converge, never re-snapshot the disabled value
+                }
+
+                // An unparsable snapshot (#452 — a partial write or a power cut): recover instead of looping.
+                // Recapturing the LIVE values is safe either way — if an earlier disable already ran, they read 0
+                // and the later restore keeps offload off (the slower, guarded state), and the Warn names the
+                // one-line re-enable.
+                AppLog.Warn("openwrt gateway: the saved offload snapshot was unreadable — recaptured from the live fw4 config; if flow offloading was on, re-enable it: uci set firewall.@defaults[0].flow_offloading=1; uci commit firewall; /etc/init.d/firewall reload");
+                File.Delete(OffloadSnapshotPath);
             }
 
             var snapshot = new OffloadSnapshot(CaptureUci("flow_offloading"), CaptureUci("flow_offloading_hw"));
-            ServiceFiles.EnsureDirectory(ConfigPaths.Directory);
-            File.WriteAllText(OffloadSnapshotPath, JsonSerializer.Serialize(snapshot));
+            SaveOffloadSnapshot(snapshot);
             NetConfig.RunAll(OffloadDisableCommands());
             AppLog.Info("openwrt gateway: fw4 flow offloading disabled while the leak guard stands (snapshot saved — restored on release)");
         }
@@ -717,18 +752,23 @@ public static class OpenWrtGateway
                 return; // nothing we disabled
             }
 
-            var snapshot = JsonSerializer.Deserialize<OffloadSnapshot>(File.ReadAllText(OffloadSnapshotPath));
-            if (snapshot is not null)
+            var snapshot = ParseOffloadSnapshot(File.ReadAllText(OffloadSnapshotPath));
+            if (snapshot is null)
             {
-                NetConfig.RunAll(OffloadRestoreCommands(snapshot));
+                // An unparsable snapshot (#452): the saved value is unrecoverable — leave the toggles as they are,
+                // clear the leftover so cleanup-routing / Network reset stop reporting it, and name the re-enable.
+                File.Delete(OffloadSnapshotPath);
+                AppLog.Warn("openwrt gateway: could not read the saved offload setting — re-enable it if you had it on: uci set firewall.@defaults[0].flow_offloading=1; uci commit firewall; /etc/init.d/firewall reload");
+                return;
             }
 
+            NetConfig.RunAll(OffloadRestoreCommands(snapshot));
             File.Delete(OffloadSnapshotPath);
             AppLog.Info("openwrt gateway: fw4 flow offloading restored (the leak guard is released)");
         }
         catch (Exception ex)
         {
-            AppLog.Warn($"openwrt gateway: could not restore fw4 flow offloading ({ex.Message}) — restore it manually: uci revert firewall; /etc/init.d/firewall reload");
+            AppLog.Warn($"openwrt gateway: could not restore fw4 flow offloading ({ex.Message}) — restore it manually: uci set firewall.@defaults[0].flow_offloading=1; uci commit firewall; /etc/init.d/firewall reload");
         }
     }
 
