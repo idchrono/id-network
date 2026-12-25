@@ -707,6 +707,280 @@ public class ServerInstallTests : IDisposable
     }
 
     [Fact]
+    public async Task Purge_deletes_the_restore_safety_copies()
+    {
+        // #443 AC1: every `restore` leaves a full credential copy (<data>.pre-restore-<stamp>, server-key.json
+        // included) that no command ever removed, and the purge claimed "the server key is gone" anyway. The
+        // purge must delete the safety copy with the data dir and /etc/idnet and name each deleted path.
+        // Pre-fix the copy survives the purge and the first assert below fails.
+        var dataDir = Path.Combine(_dir, "data");
+        Directory.CreateDirectory(dataDir);
+        File.WriteAllText(Path.Combine(dataDir, "server-key.json"), "{}");
+        var safetyCopy = Path.Combine(_dir, "data.pre-restore-2026.11.15-163000");
+        Directory.CreateDirectory(safetyCopy);
+        File.WriteAllText(Path.Combine(safetyCopy, "server-key.json"), "{}");
+        Directory.CreateDirectory(Path.Combine(_dir, "etc"));
+        File.WriteAllText(Path.Combine(_dir, "etc", "web.env"), "IDNET_WEB_TOKEN=t\n");
+        var stdout = new StringWriter();
+
+        var code = await Service(new RecordingRunner()).UninstallAsync(new ServerUninstallOptions
+        {
+            Prefix = Path.Combine(_dir, "bin"),
+            DataDir = dataDir,
+            PurgeData = true,
+        }, stdout, new StringWriter());
+
+        Assert.Equal(0, code);
+        Assert.False(Directory.Exists(safetyCopy)); // the restore's credential copy is gone …
+        Assert.False(Directory.Exists(dataDir));    // … with the data dir …
+        Assert.False(Directory.Exists(Path.Combine(_dir, "etc"))); // … and /etc/idnet
+        var text = stdout.ToString();
+        Assert.Contains("removed " + safetyCopy, text, StringComparison.Ordinal);
+        Assert.Contains("removed " + dataDir, text, StringComparison.Ordinal);
+        Assert.Contains("removed " + Path.Combine(_dir, "etc"), text, StringComparison.Ordinal);
+        Assert.Contains("the server key is gone from this host", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Purge_names_the_external_backup_archives_it_keeps()
+    {
+        // #443 AC2: backups.json naming an external backup dir with two archives — both archives stay (they are
+        // the operator's recovery path), stdout names the dir and "2 backup archive(s)" as kept credential copies,
+        // and the output never claims the server key is gone. Pre-fix the archives are not named and the fixed
+        // "purged … (the server key is gone)." line is printed, so both content asserts fail.
+        var dataDir = Path.Combine(_dir, "data");
+        var external = Path.Combine(_dir, "external-backups");
+        Directory.CreateDirectory(dataDir);
+        Directory.CreateDirectory(external);
+        File.WriteAllText(Path.Combine(external, "idnet-backup-2026.01.02-030405.tar.gz"), "archive");
+        File.WriteAllText(Path.Combine(external, "idnet-backup-2026.01.03-000000.tar.gz"), "archive");
+        File.WriteAllText(Path.Combine(dataDir, "backups.json"), $$"""{ "enabled": true, "intervalHours": 24, "keep": 14, "directory": {{System.Text.Json.JsonSerializer.Serialize(external)}}, "entries": [] }""");
+        Directory.CreateDirectory(Path.Combine(_dir, "etc"));
+        var stdout = new StringWriter();
+
+        var code = await Service(new RecordingRunner()).UninstallAsync(new ServerUninstallOptions
+        {
+            Prefix = Path.Combine(_dir, "bin"),
+            DataDir = dataDir,
+            PurgeData = true,
+        }, stdout, new StringWriter());
+
+        Assert.Equal(0, code);
+        Assert.False(Directory.Exists(dataDir)); // the data dir (backups.json inside) is purged …
+        Assert.True(File.Exists(Path.Combine(external, "idnet-backup-2026.01.02-030405.tar.gz"))); // … the archives stay
+        Assert.True(File.Exists(Path.Combine(external, "idnet-backup-2026.01.03-000000.tar.gz")));
+        var text = stdout.ToString();
+        Assert.Contains(external, text, StringComparison.Ordinal);
+        Assert.Contains("2 backup archive(s)", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("the server key is gone", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Purge_targets_the_installed_units_data_dir()
+    {
+        // #443 AC4: without --data the purge must target the INSTALLED unit's --data, not the option default.
+        // DataDirExplicit stays at its new false default (the data dir is not explicit), so the fix reads the
+        // unit's ExecStart; the options carry a temp "default". Pre-fix the code purged that temp default and
+        // left the unit's data dir — a credential dir — behind, so both directory asserts below fail.
+        var unitDataDir = Path.Combine(_dir, "unit-data");
+        var defaultDataDir = Path.Combine(_dir, "default-data");
+        Directory.CreateDirectory(unitDataDir);
+        Directory.CreateDirectory(defaultDataDir);
+        File.WriteAllText(Path.Combine(unitDataDir, "server-key.json"), "{}");
+        File.WriteAllText(Path.Combine(defaultDataDir, "keep-me.txt"), "the option default must not be purged");
+        Directory.CreateDirectory(UnitDir());
+        File.WriteAllText(UnitPath(), "[Service]\nExecStart=/usr/local/bin/idnet-server --tcp 7443 --udp 7443 --data " + unitDataDir + "\n");
+        Directory.CreateDirectory(Path.Combine(_dir, "etc"));
+        var stdout = new StringWriter();
+
+        var code = await Service(new RecordingRunner()).UninstallAsync(new ServerUninstallOptions
+        {
+            Prefix = Path.Combine(_dir, "bin"),
+            DataDir = defaultDataDir, // the option default — not explicit, so the installed unit wins
+            PurgeData = true,
+        }, stdout, new StringWriter());
+
+        Assert.Equal(0, code);
+        Assert.False(Directory.Exists(unitDataDir));    // the unit's data dir is purged …
+        Assert.True(Directory.Exists(defaultDataDir)); // … not the option default
+        Assert.Contains("removed " + unitDataDir, stdout.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Purge_reads_the_unit_data_dir_from_systemctl_cat()
+    {
+        // #443 AC4, the real-systemd path the other purge tests never reach: their runner answers `systemctl cat`
+        // with empty output, forcing the unit-file fallback. Here cat succeeds — the only path a real systemd host
+        // takes — and its text, not the stale unit file on disk (hand-edited after the last daemon-reload, so the
+        // flag is gone there), names the data dir. Both rendered token forms resolve end-to-end through
+        // UninstallAsync: `--data DIR` and `--data=DIR`, the quoted token surviving (the dirs hold a space, so the
+        // renderer quotes them — the same bytes cat prints for the loaded unit).
+        var spacedDataDir = Path.Combine(_dir, "unit data");
+        var equalsDataDir = Path.Combine(_dir, "unit data equals");
+        var defaultDataDir = Path.Combine(_dir, "default-data");
+        Directory.CreateDirectory(spacedDataDir);
+        Directory.CreateDirectory(equalsDataDir);
+        Directory.CreateDirectory(defaultDataDir);
+        File.WriteAllText(Path.Combine(spacedDataDir, "server-key.json"), "{}");
+        File.WriteAllText(Path.Combine(equalsDataDir, "server-key.json"), "{}");
+        File.WriteAllText(Path.Combine(defaultDataDir, "keep-me.txt"), "the option default must not be purged");
+        Directory.CreateDirectory(UnitDir());
+        File.WriteAllText(UnitPath(), "[Service]\nExecStart=/usr/local/bin/idnet-server --tcp 7443 --udp 7443\n"); // stale: no --data
+
+        // One runner answers every `systemctl cat` with the current phase's unit text, the way cat prints the loaded unit.
+        string unitText = "[Service]\nExecStart=/usr/local/bin/idnet-server --tcp 7443 --udp 7443 --data " + SystemdUnit.QuoteArgument(spacedDataDir) + "\n";
+        var runner = new RecordingRunner
+        {
+            Respond = (file, args) => file == "systemctl" && args.Count > 0 && args[0] == "cat"
+                ? new ProcessResult(0, unitText, "")
+                : new ProcessResult(0, "", ""),
+        };
+        var stdout = new StringWriter();
+
+        var code = await Service(runner).UninstallAsync(new ServerUninstallOptions
+        {
+            Prefix = Path.Combine(_dir, "bin"),
+            DataDir = defaultDataDir, // the option default — not explicit, so the unit's --data wins
+            PurgeData = true,
+        }, stdout, new StringWriter());
+
+        Assert.Equal(0, code);
+        Assert.Contains(runner.Calls, c => c.File == "systemctl" && c.Args.SequenceEqual(["cat", "idnet-server.service"]));
+        Assert.False(Directory.Exists(spacedDataDir));    // the cat branch's data dir is purged …
+        Assert.True(Directory.Exists(defaultDataDir));   // … not the option default
+        Assert.Contains("removed " + spacedDataDir, stdout.ToString(), StringComparison.Ordinal);
+
+        // The equals form: `--data=DIR` with the quoted token surviving — and the unit file is already gone from
+        // the first uninstall, so only the cat branch can still name the dir.
+        unitText = "[Service]\nExecStart=/usr/local/bin/idnet-server --tcp 7443 --udp 7443 --data=" + SystemdUnit.QuoteArgument(equalsDataDir) + "\n";
+        var equalsStdout = new StringWriter();
+
+        var second = await Service(runner).UninstallAsync(new ServerUninstallOptions
+        {
+            Prefix = Path.Combine(_dir, "bin"),
+            DataDir = defaultDataDir,
+            PurgeData = true,
+        }, equalsStdout, new StringWriter());
+
+        Assert.Equal(0, second);
+        Assert.False(Directory.Exists(equalsDataDir));   // the equals form resolves the same way …
+        Assert.True(Directory.Exists(defaultDataDir));  // … and still not the option default
+        Assert.Contains("removed " + equalsDataDir, equalsStdout.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Purge_dry_run_lists_every_path()
+    {
+        // #443 AC5: --purge-data --dry-run lists the whole plan — /etc/idnet, the data dir, every safety copy,
+        // every staging leftover and the kept external archives — and deletes nothing. Pre-fix the plan was one
+        // "+ rm -rf <etc> <data>" line, so the safety-copy/staging/archive asserts fail.
+        var dataDir = Path.Combine(_dir, "data");
+        var external = Path.Combine(_dir, "external-backups");
+        Directory.CreateDirectory(dataDir);
+        Directory.CreateDirectory(external);
+        File.WriteAllText(Path.Combine(external, "idnet-backup-2026.01.02-030405.tar.gz"), "archive");
+        File.WriteAllText(Path.Combine(external, "idnet-backup-2026.01.03-000000.tar.gz"), "archive");
+        File.WriteAllText(Path.Combine(dataDir, "backups.json"), $$"""{ "enabled": true, "directory": {{System.Text.Json.JsonSerializer.Serialize(external)}}, "entries": [] }""");
+        var safetyCopy = Path.Combine(_dir, "data.pre-restore-2026.11.15-163000");
+        Directory.CreateDirectory(safetyCopy);
+        File.WriteAllText(Path.Combine(safetyCopy, "server-key.json"), "{}");
+        var staging = Path.Combine(_dir, ".data.restore-2026.11.15-163000");
+        Directory.CreateDirectory(staging);
+        Directory.CreateDirectory(Path.Combine(_dir, "etc"));
+        File.WriteAllText(Path.Combine(_dir, "etc", "web.env"), "IDNET_WEB_TOKEN=t\n");
+        var runner = new RecordingRunner();
+        var stdout = new StringWriter();
+
+        var code = await Service(runner).UninstallAsync(new ServerUninstallOptions
+        {
+            Prefix = Path.Combine(_dir, "bin"),
+            DataDir = dataDir,
+            PurgeData = true,
+            DryRun = true,
+        }, stdout, new StringWriter());
+
+        Assert.Equal(0, code);
+        var text = stdout.ToString();
+        Assert.Contains("+ rm -rf " + Path.Combine(_dir, "etc"), text, StringComparison.Ordinal);
+        Assert.Contains("+ rm -rf " + dataDir, text, StringComparison.Ordinal);
+        Assert.Contains("+ rm -rf " + safetyCopy, text, StringComparison.Ordinal);
+        Assert.Contains("+ rm -rf " + staging, text, StringComparison.Ordinal);
+        Assert.Contains(external, text, StringComparison.Ordinal);
+        Assert.Contains("2 backup archive(s)", text, StringComparison.Ordinal);
+        Assert.All(runner.Calls, c => // the only outside call is the read-only unit read
+        {
+            Assert.Equal("systemctl", c.File);
+            Assert.Equal(["cat", "idnet-server.service"], c.Args);
+        });
+
+        // …and nothing was deleted: every planned path is still on disk.
+        Assert.True(Directory.Exists(Path.Combine(_dir, "etc")));
+        Assert.True(Directory.Exists(dataDir));
+        Assert.True(Directory.Exists(safetyCopy));
+        Assert.True(Directory.Exists(staging));
+        Assert.True(File.Exists(Path.Combine(external, "idnet-backup-2026.01.02-030405.tar.gz")));
+        Assert.True(File.Exists(Path.Combine(external, "idnet-backup-2026.01.03-000000.tar.gz")));
+    }
+
+    [Fact]
+    public async Task Purge_reports_what_it_could_not_delete()
+    {
+        // #443 AC3: a path that cannot be deleted → exit 1, stderr names every remaining path, stdout never
+        // claims the key is gone. A 0500 data-dir subdirectory holding a file makes the recursive delete of the
+        // data dir fail for its owner (no write permission on the subdirectory). Linux-only (mode bits); root
+        // bypasses the permission check, so the test returns early when the suite runs as root. Pre-fix the
+        // failure was swallowed and exit 0 with "the server key is gone" printed, so the exit/stderr asserts fail.
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        if (Environment.IsPrivilegedProcess)
+        {
+            return;
+        }
+
+        var dataDir = Path.Combine(_dir, "data");
+        var locked = Path.Combine(dataDir, "locked");
+        Directory.CreateDirectory(locked);
+        File.WriteAllText(Path.Combine(locked, "secret.json"), "{}");
+        File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserExecute); // 0500 — owner cannot write
+        Directory.CreateDirectory(Path.Combine(_dir, "etc"));
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+
+        var code = await Service(new RecordingRunner()).UninstallAsync(new ServerUninstallOptions
+        {
+            Prefix = Path.Combine(_dir, "bin"),
+            DataDir = dataDir,
+            PurgeData = true,
+        }, stdout, stderr);
+
+        File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); // relax for the temp-dir cleanup
+
+        Assert.Equal(1, code); // the purge failed — never a silent success
+        Assert.Contains(dataDir, stderr.ToString(), StringComparison.Ordinal); // the remaining path is named
+        Assert.DoesNotContain("the server key is gone", stdout.ToString(), StringComparison.Ordinal);
+        Assert.True(Directory.Exists(dataDir)); // the undeletable dir is still on disk
+    }
+
+    [Fact]
+    public void Uninstall_parser_marks_an_explicit_data_dir()
+    {
+        // #443 approach step 1: an explicit --data is the purge target as given (DataDirExplicit), while a missing
+        // --data leaves the flag false so --purge-data resolves the installed unit's data dir instead.
+        var (withData, withError) = ServerInstallService.ParseUninstall(["uninstall-service", "--data", "/srv/idnet", "--purge-data"]);
+        Assert.Null(withError);
+        Assert.Equal("/srv/idnet", withData!.DataDir);
+        Assert.True(withData.DataDirExplicit);
+
+        var (withoutData, withoutError) = ServerInstallService.ParseUninstall(["uninstall-service", "--purge-data"]);
+        Assert.Null(withoutError);
+        Assert.Equal("/var/lib/idnet", withoutData!.DataDir);
+        Assert.False(withoutData.DataDirExplicit); // not explicit → the unit's --data wins at purge time
+    }
+
+    [Fact]
     public void Parser_maps_every_flag_and_reads_the_token_from_stdin()
     {
         var args = new[]
