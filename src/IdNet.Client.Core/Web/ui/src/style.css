@@ -1,8 +1,8 @@
 /* design tokens (:root colours + dark/light themes + spacing/type/radius scales, --tx included) live
    in @idnet/ui's themes.css, imported before this file in the entry (plan #52) — rules below just use
-   them. Layout-only :root vars (e.g. --connect-bar-h in the coarse-pointer block) stay here.
-   From plan #66 P0 the base/type, gate, header, table, card/modal and toast rules shared with the
-   server SPA live in @idnet/ui's ui.css; everything in this file is client-only. */
+   them; this file declares no :root vars of its own. From plan #66 P0 the base/type, gate, header,
+   table, card/modal and toast rules shared with the server SPA live in @idnet/ui's ui.css; everything
+   in this file is client-only. */
 
 /* button/input shared rules live in @idnet/ui's ui.css (imported in the entry before this file);
    everything below is client-only override. From plan #66 P2 the select / textarea element rules,
@@ -18,8 +18,6 @@ button.big.active:hover { background: var(--err); border-color: var(--err); colo
 .single { display: flex; flex-direction: column; gap: var(--s4); padding: var(--s5); max-width: 1480px; margin: 0 auto; }
 /* the .section page panel + .section.inset sub-panel chrome is the kit Section's rule in ui.css (plan #66 task 12) — no client twin */
 
-.conn-primary { display: flex; align-items: center; gap: var(--s3); margin-bottom: var(--s3); } /* THE primary action row: profile label + big Connect toggle (sticky target) */
-.profile-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* plan #113 D1: the active profile as static text (the profiles table is the pick) — a long name ellipsises, it never pushes the toggle */
 .conn-settings { display: flex; flex-direction: column; gap: var(--s2); margin-bottom: var(--s3); } /* machine-wide settings as stacked lines, below the primary row */
 .apps-list { max-height: 340px; overflow-y: auto; list-style: none; margin: 0 0 var(--s3); padding: 0; } /* the add-app picker (plan full-tunnel-app-domain-rules, traffic-rules-app-groups): a launcher list can be long — scroll inside instead of stretching the page */
 .apps-list button { font-size: 12px; padding: var(--s1) var(--s2); display: inline-flex; align-items: center; gap: var(--s1); } /* same box as .row-actions icons */
@@ -119,8 +117,8 @@ input.input-error, input.input-error:focus { border-color: var(--err); }
 /* #353: the DNS-observation panel's #dns-obs-dot / #dns-obs-recent rules left with the panel. */
 
 /* ---- toasts — every toast rule (the #toasts/.toast/.toast.err shell + entry animation AND the flex/count/close
-   parts the kit Toasts renders) lives in @idnet/ui's ui.css since plan #66 P5; only the client-only extras stay:
-   the #toasts bottom-lift over the sticky Connect bar in the compact block below. ---- */
+   parts the kit Toasts renders) lives in @idnet/ui's ui.css since plan #66 P5; the client keeps no toast extras
+   (#465: the compact-block bottom-lift over the retired Connect bar went with the bar). ---- */
 
 /* modal backdrop, .card, .card h2/p, .card .field, .card.page and .btns live in ui.css (plan #66 P0);
    .card .field-row, .card .field .field-label and the textarea box joined the kit's forms zone in P2 (task 06) */
@@ -133,13 +131,6 @@ input.input-error, input.input-error:focus { border-color: var(--err); }
 .badge.transport-fallback { font-weight: 600; } /* a silent TCP→UDP fallback is a real problem — --err reserved, its tone keeps warn */
 /* the kit Banner's .reconnect-banner strip rules live in ui.css since plan #66 P5 — no client copy */
 button.primary.dirty { background: var(--accent); border-color: var(--accent); color: var(--on-accent); box-shadow: 0 0 0 2px var(--accent-dim); }
-
-/* ---- wide-screen dashboard grid + sticky connect (plan client-web-ui-dashboard-redesign items 12–13) — purely additive: below 1200px nothing here applies and .single keeps its single centred column. #361: the grid's last user — the Firewall page's rules + forwards cards — left with the features, so no page's selector carries it now; Connection/Routing/DNS/Updates/Logs/Statistics never were in it ---- */
-@media (min-width: 1200px) {
-  /* the grid's two card columns belonged to the old Firewall page (Devices' rules + forwards cards — gone with #361); minmax(0,…) means a track can NEVER be widened by nowrap table content — .table-wrap keeps scrolling inside its own card and no page-level horizontal scrollbar appears. the base .single max-width is now 1480px; these rules only add the two-column grid layout, still centred via margin:auto. Connection left the grid with plan exit-node-picker-in-connection-card: the Exit Node card that filled column 2 became a line of the Connection card, so the hero, the connect bar and that card stack in the plain .single column */
-  /* sticky Connect (hoisted variant): the sub-bar under the hero pins to the viewport top while scrolling — panel background + navbar-style hairline so content scrolls cleanly underneath. z-index stays below modals (40), toasts (50) and the restart overlay (60). The header/nav are not fixed, so any positive offset would leave a peek-through band of moving content above the pinned bar; top: 0 pins flush. Sticky works the same in the flex column ---- */
-  #connect-bar { position: sticky; top: 0; z-index: 5; padding: var(--s2) var(--s3); background: var(--panel); border-bottom: 1px solid var(--line); }
-}
 
 /* ---- Diagnostics page (plan diagnostics-doctor-page task 08): layer-grouped checklist + live progress flips ---- */
 .diag-layer { margin-top: var(--s3); }
@@ -178,39 +169,7 @@ button.primary.dirty { background: var(--accent); border-color: var(--accent); c
   .stats-speed { gap: var(--s2) var(--s4); }
   #page-diagnostics .diag-row { flex-wrap: wrap; gap: var(--s1) var(--s2); } /* the duration wraps under the body instead of squeezing the detail text */
   #page-logs.page { margin: var(--s3); } /* the Logs card's 18 px page margin shrinks like the server's main padding / `:root .single` (responsive.css) */
-  /* Connect pinned to the viewport bottom (thumb reach). fixed, not sticky: the bar sits near the TOP of the page, and `sticky; bottom: 0`
-     only pins an element whose flow position is below the viewport — it would just scroll away with the page's .hidden (display:none) on every other page. z 5: under the header (30) and modals (40). */
-  /* declared FALLBACK (plan #92): the 44 px coarse-pointer Connect + 2 × s2, safe-area excluded — every formula below re-adds
-     env(). ConnectBar measures the real bar with a ResizeObserver and overwrites this on document.documentElement when a long
-     "Connect with <name>" toggle + wrapped picker grow it past 60 px; where RO never fires the fallback below still governs.
-     The page padding and the toast lift keep reading the variable — no hard 60 px in the compensation formulas. */
-  :root { --connect-bar-h: 60px; }
-  #connect-bar {
-    position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; margin: 0; /* margin: .conn-primary's bottom margin would lift it off the edge */
-    flex-wrap: nowrap; min-height: calc(var(--connect-bar-h) + env(safe-area-inset-bottom, 0px)); /* nowrap: over the shared .conn-primary wrap */
-    padding: var(--s2) var(--s3) calc(var(--s2) + env(safe-area-inset-bottom, 0px));
-    background: var(--panel); border-top: 1px solid var(--line);
-  }
-  .profile-label { flex: 1; min-width: 0; } /* plan #113 D1: the static label takes what Connect leaves (it truncates via the base rule) */
   #toggle { flex: none; white-space: nowrap; } /* Connect keeps its natural width */
-  #connect-bar .conn-setting { min-width: 0; flex: 1 1 auto; } /* plan #98: the same treatment the bar's controls get — without min-width: 0 the nowrap bar never takes the exit-node line below its longest <option> (~508 px) and the screen edge clips the select; with the shrinkable basis the kit :root select max-width: 100% finally applies — the value truncates via the appearance rule below, label wraps above via .conn-setting's compact wrap */
-  /* #98: Chromium paints a collapsed appearance:auto <select> value mid-glyph with NO dots (task 03's zero-CSS UA reference) — dropping
-     the native appearance lets the collapsed value end in a real "…" ellipsis, at the price of drawing the dropdown arrow: a 10 px encoded-SVG
-     chevron in the background, room for it in padding-right, kit var(--bg) fill kept. The rule covers the bar's remaining select
-     (#gateway-select — plan #113 D1 dropped #profile-select, the table rows are the pick) so the bar stays consistent; the opened popup list stays platform-drawn.
-     Theme switch mirrors themes.css's own token
-     idiom (dark default → prefers-light media guarded with :not([data-theme]) so a pin wins → [data-theme] pins); stroke is each palette's
-     --dim, the same softer weight the native arrow had, hairline-crisp vector at 2×. */
-  #connect-bar select { appearance: none; -webkit-appearance: none; text-overflow: ellipsis; padding-right: calc(10px + var(--s2) + var(--s2)); background: var(--bg) no-repeat right var(--s2) center / 10px auto url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%237d8b99' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E"); }
-  @media (prefers-color-scheme: light) {
-    :root:not([data-theme]) #connect-bar select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%235b6977' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E"); } /* the OS-light switch, guarded exactly like themes.css's token block so an explicit pin wins */
-  }
-  [data-theme="light"] #connect-bar select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%235b6977' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E"); }
-  [data-theme="dark"] #connect-bar select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%237d8b99' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E"); }
-  /* the page's last card must scroll clear of the bar */
-  #page-connection { padding-bottom: calc(var(--connect-bar-h) + var(--s3) + env(safe-area-inset-bottom, 0px)); }
-  /* toasts stack above the bar while it shows (outranks the shared `:root #toasts` bottom) */
-  body:has(#page-connection:not(.hidden)) #toasts { bottom: calc(var(--connect-bar-h) + var(--s3) + env(safe-area-inset-bottom, 0px)); }
 }
 
 /* ---- plan #144: Profiles page and Connection profile dropdown ---- */
@@ -236,7 +195,6 @@ button.primary.dirty { background: var(--accent); border-color: var(--accent); c
 .connection-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s4); align-items: start; }
 .connection-grid > .col { display: flex; flex-direction: column; gap: var(--s4); min-width: 0; }
 .connection-grid .profile-select-card, .connection-grid .section, .connection-grid .update-panel { width: 100%; min-width: 0; }
-#status-hero #connect-bar { position: static; inset: auto; margin: var(--s3) 0 0; padding: 0; border: 0; background: transparent; min-height: 0; height: auto; }
 #page-connection { padding-bottom: var(--s5); }
 @media (max-width: 899.98px) {
   .connection-grid { grid-template-columns: 1fr; }
@@ -245,9 +203,6 @@ button.primary.dirty { background: var(--accent); border-color: var(--accent); c
   .connection-grid .profile-select-card { order: 1; }
   .connection-grid .col-side { order: 2; }
   .connection-grid .update-panel { order: 4; } /* #352: the order-3 #dns-summary slot left with the DNS card */
-}
-@media (max-width: 599.98px) {
-  body:has(#page-connection:not(.hidden)) #toasts { bottom: var(--s3); }
 }
 .update-panel .update-line { margin: 0 0 var(--s1); font-size: 13px; }
 .hero-utility { margin: 0; }
