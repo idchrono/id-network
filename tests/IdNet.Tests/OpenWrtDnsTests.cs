@@ -87,4 +87,72 @@ public class OpenWrtDnsTests
         Assert.Null(snapshot.NoResolv);
         Assert.Empty(snapshot.Servers);
     }
+
+    // ---- #452: atomic snapshots and safe recovery of a broken one --------------------------------------------------
+
+    [Fact]
+    public void Truncated_Dns_Snapshot_Parses_As_Missing()
+    {
+        // A partial write (ENOSPC mid-write, a power cut) must never read as a snapshot — it reads as missing,
+        // and the recovery rules (RestorePlan / RecaptureSnapshot) decide instead.
+        Assert.Null(OpenWrtDns.ParseSnapshotFile(""));
+        Assert.Null(OpenWrtDns.ParseSnapshotFile("   "));
+        Assert.Null(OpenWrtDns.ParseSnapshotFile("not json at all"));
+
+        var complete = System.Text.Json.JsonSerializer.Serialize(new OpenWrtDns.DnsSnapshot("1", ["1.2.3.4"]));
+        Assert.Null(OpenWrtDns.ParseSnapshotFile(complete[..(complete.Length - 4)])); // truncated mid-document
+
+        var parsed = OpenWrtDns.ParseSnapshotFile(complete);
+        Assert.Equal("1", parsed!.NoResolv);
+        Assert.Equal(["1.2.3.4"], parsed.Servers);
+    }
+
+    [Fact]
+    public void Restore_Plan_For_A_Truncated_Snapshot_Resets_Only_An_Idnet_Redirect()
+    {
+        // The #452 regression pin: with an UNPARSABLE snapshot, only idnet's own redirect signature is reset —
+        // on f4a65376 the stuck redirect was never restored (the file failed to parse and was kept forever).
+        Assert.Null(OpenWrtDns.ParseSnapshotFile("{\"NoResolv\":\"1\",\"Ser")); // the truncated snapshot reads as missing
+
+        var stuck = OpenWrtDns.ParseSnapshot("dhcp.@dnsmasq[0]=dnsmasq\n" +
+                                            "dhcp.@dnsmasq[0].noresolv='1'\n" +
+                                            "dhcp.@dnsmasq[0].server='127.0.0.2#5353'\n");
+        Assert.Equal(new[]
+        {
+            "uci delete dhcp.@dnsmasq[0].noresolv",
+            "uci delete dhcp.@dnsmasq[0].server",
+            "uci commit dhcp",
+            "/etc/init.d/dnsmasq restart",
+        }, Render(OpenWrtDns.RestorePlan(null, stuck)));
+        Assert.True(OpenWrtDns.RestorePlan(null, stuck)[0].Quiet);
+        Assert.True(OpenWrtDns.RestorePlan(null, stuck)[1].Quiet);
+
+        // The operator's own config is never touched: stock dnsmasq, or a foreign upstream, plans nothing.
+        Assert.Empty(OpenWrtDns.RestorePlan(null, OpenWrtDns.ParseSnapshot("dhcp.@dnsmasq[0]=dnsmasq\n")));
+        Assert.Empty(OpenWrtDns.RestorePlan(null, OpenWrtDns.ParseSnapshot("dhcp.@dnsmasq[0]=dnsmasq\n" +
+                                                                           "dhcp.@dnsmasq[0].server='1.1.1.1'\n")));
+
+        // A parsable snapshot still restores exactly what it captured.
+        var saved = new OpenWrtDns.DnsSnapshot("1", ["1.2.3.4"]);
+        Assert.Equal(Render(OpenWrtDns.RestoreCommands(saved)), Render(OpenWrtDns.RestorePlan(saved, stuck)));
+    }
+
+    [Fact]
+    public void Recapture_Over_A_Live_Redirect_Snapshots_Stock_Dnsmasq()
+    {
+        // A crashed run's stuck redirect recaptures as the OpenWrt default — the snapshot that restores it
+        // re-applies stock, not the redirect itself; any other live section is snapshotted as-is.
+        var redirected = OpenWrtDns.ParseSnapshot("dhcp.@dnsmasq[0]=dnsmasq\n" +
+                                                  "dhcp.@dnsmasq[0].noresolv='1'\n" +
+                                                  "dhcp.@dnsmasq[0].server='127.0.0.2#5353'\n");
+        var recaptured = OpenWrtDns.RecaptureSnapshot(redirected);
+        Assert.Null(recaptured.NoResolv);
+        Assert.Empty(recaptured.Servers);
+        Assert.Equal(OpenWrtDns.StockSnapshot, recaptured);
+
+        var operators = OpenWrtDns.ParseSnapshot("dhcp.@dnsmasq[0]=dnsmasq\n" +
+                                                 "dhcp.@dnsmasq[0].noresolv='0'\n" +
+                                                 "dhcp.@dnsmasq[0].server='1.1.1.1' '9.9.9.9'\n");
+        Assert.Equal(operators, OpenWrtDns.RecaptureSnapshot(operators));
+    }
 }
