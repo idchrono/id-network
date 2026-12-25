@@ -45,7 +45,10 @@ public class GithubInstallTests
 
         var install = Read("INSTALL.md");
         var unix = $"curl -fsSL {RawRoot}install.sh | sudo sh";
-        var windows = $"irm {RawRoot}install.ps1 | iex";
+        // spec #462: the Windows line carries the TLS 1.2 prefix (3072 = Tls12), which Windows PowerShell 5.1
+        // does not enable by default on hosts whose SecurityProtocol defaults to Ssl3, Tls.
+        var tls = "[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; ";
+        var windows = $"{tls}irm {RawRoot}install.ps1 | iex";
         var server = $"curl -fsSL {RawRoot}install-server.sh | sudo sh";
         var openwrt = $"curl -fsSL {RawRoot}install-openwrt.sh | sh";
 
@@ -57,7 +60,7 @@ public class GithubInstallTests
 
         // Flag pass-through examples, re-run-updates rule, Android APK link and stable-only note.
         Assert.Contains("sudo sh -s -- --join 'https://<server>/join/<token>'", install, StringComparison.Ordinal);
-        Assert.Contains("$env:IDNET_JOIN = 'https://<server>/join/<token>'", install, StringComparison.Ordinal);
+        Assert.Equal(1, CountExactLines(install, $"$env:IDNET_JOIN = 'https://<server>/join/<token>'; {windows}"));
         Assert.Contains("sudo sh -s -- --force --web-port 8787", install, StringComparison.Ordinal); // spec #461: root unit by default, --force migrates an idnet one
         Assert.Contains("sh -s -- --join 'https://<server>/join/<token>' --web-host 192.168.1.1", install, StringComparison.Ordinal);
         Assert.Contains("Re-running", install, StringComparison.Ordinal);
@@ -167,9 +170,23 @@ public class GithubInstallTests
             "ConvertFrom-Json", "Invoke-WebRequest", "win-x64", "Get-FileHash", "SHA256",
             "install-service", "--join", "--dry-run", "IDNET_JOIN", "DryRun", "checksum mismatch",
             "StartsWith('https://'",
+            // spec #462: the iex-safe structure - the logic lives in Install-Idnet, the top level reports once and
+            // only a file run exits, and Windows PowerShell gets TLS 1.2.
+            "function Install-Idnet", "function Test-IdnetAdministrator", "function Invoke-IdnetInstaller",
+            "if ($MyInvocation.MyCommand.Path) { exit $LASTEXITCODE }",
+            "[Net.SecurityProtocolType]::Tls12", "$ProgressPreference = 'SilentlyContinue'",
         })
         {
             Assert.Contains(expected, ps, StringComparison.Ordinal);
         }
+    }
+
+    [Fact]
+    public void Install_ps1_is_ascii_only()
+    {
+        // spec #462: Windows PowerShell 5.1 reads BOM-less scripts in the ANSI code page, where a non-ASCII
+        // character can break parsing of a saved copy - the file must stay pure ASCII.
+        var bytes = File.ReadAllBytes(Path.Combine(RepositoryRoot(), "install", "install.ps1"));
+        Assert.True(bytes.All(b => b < 0x80), "install/install.ps1 must contain only ASCII bytes (spec #462)");
     }
 }
