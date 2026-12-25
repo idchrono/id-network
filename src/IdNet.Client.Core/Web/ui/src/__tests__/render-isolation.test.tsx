@@ -1,9 +1,12 @@
 // Render isolation for the selector store: the authed app shell runs against a mocked fetch + EventSource and SSE frames
 // are pushed through the real App wiring. Every page is wrapped in a <Profiler> that counts its commits (the page AND
-// everything under it); the heavy routing cards count their OWN render calls (a card's children are not the card). A
-// `stats` frame must not re-render pages or cards that don't render stats (the rules table included). Plan
+// everything under it); the heavy routing cards AND the Connection page's live ConnectionHero ("hero") and
+// ConnectionSettings ("connCard") count their OWN render calls (a card's children are not the card). A `stats` frame
+// must not re-render pages or cards that don't render stats (the rules table included). Plan
 // exit-node-picker-in-connection-card mounted the exit-node picker (ExitNodeSetting) INSIDE the Connection card: a
-// state frame the picker follows must not re-render the card.
+// state frame the picker follows must not re-render the card. Every zero-count below is preceded by a mounted check
+// for its id (#458) — a moved page path or a lost mock target would leave a silent 0, so the counters prove they
+// count before the zeros are trusted.
 import { act, cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentType, ReactNode } from "react";
@@ -44,7 +47,8 @@ vi.mock("../pages/StatisticsPage", async (orig) => wrap("statistics", await orig
 vi.mock("../pages/LogsPage", async (orig) => wrap("logs", await orig()));
 vi.mock("../pages/updates/UpdatePanel", async (orig) => wrapSelf("updates", await orig())); // the Connection page's Updates panel (plan #144) — a stats frame must not wake it either
 vi.mock("../pages/routing/TrafficRulesPanel", async (orig) => wrapSelf("rulesPanel", await orig())); // plan one-routing-table #283: the one editor of the Traffic table (#353 retired the sub-tab strip around it)
-vi.mock("../pages/connection/StatusHero", async (orig) => wrapSelf("hero", await orig()));
+vi.mock("../pages/connection/ConnectionHero", async (orig) => wrapSelf("hero", await orig())); // #458: the hero ConnectionPage actually renders — the pre-rebuild StatusHero it used to count has been deleted
+vi.mock("../pages/connection/ConnectionSettings", async (orig) => wrapSelf("connCard", await orig())); // the settings card beside the hero — a state frame the picker follows must not re-render it
 // #351: the profile card replaced the profile table — count the card's OWN renders so the isolation assertions below stay honest
 vi.mock("../pages/connection/ProfileCard", async (orig) => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the vi.mock factory hands the module back untyped; any card, whatever its props
@@ -61,6 +65,9 @@ vi.mock("../pages/connection/ExitNodeSetting", async (orig) => wrapSelf("exitNod
 
 const reset = () => Object.keys(renders).forEach((k) => delete renders[k]);
 const count = (id: string) => renders[id] || 0;
+// Mounted check (#458): call right after renderAuthed() in every case that later asserts a zero for those ids — the
+// wrapper must have counted at sign-in, so a zero below means isolation held, not that the counter never ran.
+const mounted = (...ids: string[]) => ids.forEach((id) => expect(count(id), id).toBeGreaterThan(0));
 
 beforeEach(() => {
   stubServer({
@@ -79,7 +86,7 @@ afterEach(() => {
 describe("render isolation", () => {
   it("a stats frame re-renders Statistics but not Logs or Devices", async () => {
     const { es } = await renderAuthed();
-    expect(count("updates")).toBeGreaterThan(0); // sanity: the Updates panel is mounted and counted, so its 0 below is not vacuous
+    mounted("logs", "devices", "updates"); // sanity: the three counters are live, so their zeros below are not vacuous (#458)
     reset();
     act(() => es.emit("stats", { rxBps: 100, txBps: 200, cumulative: { rxBytes: 1 } }));
     expect(count("statistics")).toBeGreaterThan(0); // sanity: the frame did land
@@ -92,6 +99,7 @@ describe("render isolation", () => {
     const { view, es } = await renderAuthed();
     act(() => (view.container.querySelector('[data-page="routing"]') as HTMLButtonElement).click());
     await settle();
+    mounted("rulesPanel"); // #458: the editor is mounted on the routing page, so the zero below is isolation, not a missing mount
     expect(view.container.querySelectorAll("#routing-table .rr-match")).toHaveLength(1); // sanity: the one table has its row
     reset();
     act(() => es.emit("stats", { rxBps: 100, txBps: 200, dns: { mode: "doh", forwardedQueries: 5, capturedDomainCount: 1 } }));
@@ -101,6 +109,7 @@ describe("render isolation", () => {
 
   it("a live stats frame re-renders the hero's rates + spark, not the hero itself or the profile card", async () => {
     const { view, es } = await renderAuthed();
+    mounted("hero", "profileCard"); // #458: both counters live before the zeros below
     const session = { uptimeSec: 1, rxBytes: 0, txBytes: 0, rxPackets: 0, txPackets: 0 };
     act(() => es.emit("stats", { rxBps: 10, txBps: 20, session }));
     reset();
@@ -116,6 +125,7 @@ describe("render isolation", () => {
 
   it("a stats frame re-renders the hero's ping badge, not the hero itself or other pages", async () => {
     const { view, es } = await renderAuthed();
+    mounted("hero", "profileCard", "logs", "devices"); // #458: the live hero counter is pinned here — the zeros below prove isolation, not a missing mount
     expect(view.container.querySelector("#hero-ping")?.textContent).toBe("—"); // connected frame, no session stats yet
     const session = { uptimeSec: 1, rxBytes: 0, txBytes: 0, rxPackets: 0, txPackets: 0 };
     act(() => es.emit("stats", { rxBps: 10, txBps: 20, session, ping: { lastMs: 42 } }));
@@ -147,6 +157,7 @@ describe("render isolation", () => {
 
   it("the exit-ping tile follows its slice: last alone, aggregates, honest absence — and no hero re-render", async () => {
     const { view, es } = await renderAuthed();
+    mounted("hero"); // #458: the hero counter is live before the zero below
     act(() => es.emit("state", { state: "connected", status: "connected", peers: [], appVersion: "1.0", gateways: [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.0.0.11" }] }));
     await settle();
     const session = { uptimeSec: 1, rxBytes: 0, txBytes: 0, rxPackets: 0, txPackets: 0 };
@@ -185,11 +196,13 @@ describe("render isolation", () => {
 
   it("a state frame re-renders the exit-node picker, not the Connection card or the profile card", async () => {
     const { view, es } = await renderAuthed();
+    mounted("connCard", "profileCard"); // #458: both counters live before the zeros below
     reset();
     act(() => es.emit("state", { state: "connected", status: "connected", peers: [], appVersion: "1.0", gateways: [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.0.0.11" }] }));
     await settle(); // the frame's /api/stats re-baseline lands too
     expect([...view.container.querySelectorAll("#gateway-select option")].map((o) => o.textContent)).toContain("frankfurt (10.0.0.11)"); // the picker followed
     expect(count("exitNode")).toBeGreaterThan(0);
+    expect(count("hero")).toBeGreaterThan(0); // positive control (#458): the hero DOES follow state frames — the connCard zero below is not a dead counter
     expect(count("connCard")).toBe(0);
     expect(count("profileCard")).toBe(0);
   });
