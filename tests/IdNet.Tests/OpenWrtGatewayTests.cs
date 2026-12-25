@@ -464,6 +464,54 @@ public class OpenWrtGatewayTests
         }
     }
 
+    // ---- #452: atomic snapshot writes and safe recovery of a broken one ---------------------------------------------
+
+    [Fact]
+    public void Truncated_Offload_Snapshot_Parses_As_Missing()
+    {
+        // A partial write (ENOSPC mid-write, a power cut) must never read as a snapshot — it reads as missing,
+        // and the recovery rules (re-capture on arm, named re-enable on release) decide instead.
+        Assert.Null(OpenWrtGateway.ParseOffloadSnapshot(""));
+        Assert.Null(OpenWrtGateway.ParseOffloadSnapshot("   "));
+        Assert.Null(OpenWrtGateway.ParseOffloadSnapshot("not json at all"));
+
+        var complete = System.Text.Json.JsonSerializer.Serialize(new OpenWrtGateway.OffloadSnapshot("1", null));
+        Assert.Null(OpenWrtGateway.ParseOffloadSnapshot(complete[..(complete.Length - 3)])); // truncated mid-document
+
+        var parsed = OpenWrtGateway.ParseOffloadSnapshot(complete);
+        Assert.Equal("1", parsed!.FlowOffloading);
+        Assert.Null(parsed.FlowOffloadingHw);
+    }
+
+    [Fact]
+    public void Offload_Snapshot_Is_Saved_Through_The_Atomic_Writer()
+    {
+        // The save goes through ServiceFiles.WriteSecretFile (#452): the file is born complete — it parses, it is
+        // owner-only 0600 on Unix, and the writer's temp never survives the rename.
+        var previous = ConfigPaths.OverrideDirectory;
+        var dir = Directory.CreateTempSubdirectory("idnet-openwrt-offload-save-").FullName;
+        try
+        {
+            ConfigPaths.OverrideDirectory = dir;
+            OpenWrtGateway.SaveOffloadSnapshot(new OpenWrtGateway.OffloadSnapshot("1", null));
+
+            var path = Path.Combine(dir, "openwrt-offload.json");
+            Assert.True(File.Exists(path));
+            Assert.Equal(new OpenWrtGateway.OffloadSnapshot("1", null), OpenWrtGateway.ParseOffloadSnapshot(File.ReadAllText(path)));
+            if (!OperatingSystem.IsWindows())
+            {
+                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path)); // exactly 0600, not the umask's 0644
+            }
+
+            Assert.Single(Directory.GetFiles(dir)); // the target only — no *.tmp temp of this (or any) write remains
+        }
+        finally
+        {
+            ConfigPaths.OverrideDirectory = previous;
+            try { Directory.Delete(dir, true); } catch { /* best effort */ }
+        }
+    }
+
     // ---- LAN cidr merge -------------------------------------------------------------------------------------------
 
     [Fact]
