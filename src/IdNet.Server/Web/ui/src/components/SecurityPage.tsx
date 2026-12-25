@@ -12,8 +12,8 @@
 // Retry that re-runs the mount load. The disable row carries a warn line saying
 // it signs out EVERY session, this browser included (plan #81 item 11) — before the button is pressed. Errors show the server's {error} text
 // verbatim in the .btns error line (the admin form convention); success surfaces as a toast.
-import { useEffect, useState } from "react";
-import { Badge, Button, Field, Input, ModalFooter, Panel, QrCode } from "@idnet/ui"; // plan #155: the page is a Panel, the setup blocks Panel inset, the QR the kit QrCode
+import { useEffect, useRef, useState } from "react";
+import { Badge, Button, copyText, Field, Input, ModalFooter, Panel, QrCode } from "@idnet/ui"; // plan #155: the page is a Panel, the setup blocks Panel inset, the QR the kit QrCode; #460: the kit copyText rides the plain-http execCommand fallback
 import { confirmTotp, disableTotp, getSecurityStatus, startTotpSetup } from "../api";
 import type { SecurityStatus, TotpSetupResponse } from "../api";
 import { useAdmin } from "../store";
@@ -28,6 +28,7 @@ export default function SecurityPage({ onStatus }: { onStatus?: (s: SecurityStat
     const [busy, setBusy] = useState(false); // one in-flight security call at a time — buttons disable on it
     const [errText, setErr] = useState("");
     const [staleHint, setStaleHint] = useState(false); // failed confirm with the panel open → the likelier cause is an older QR (plan #82)
+    const secretRef = useRef<HTMLSpanElement>(null); // #460: the manual-entry secret span — selected when every copy path fails
 
     const load = () => {
         // The mount GET, extracted so the failed-status branch can offer exactly this call again via Retry (plan #82).
@@ -86,6 +87,27 @@ export default function SecurityPage({ onStatus }: { onStatus?: (s: SecurityStat
                 setErr((e as Error).message);
             }
         });
+
+    // #460: the kit copyText runs the clipboard API where it exists and the execCommand fallback on plain http (the
+    // mesh address / LAN bind), and never rejects — the boolean is the page's story to tell, exactly like AddDeviceFlow's
+    // copy link. When every path fails the secret is selected on screen instead of failing silently: it was already shown
+    // in clear text for manual entry, and the selection ends with the next click.
+    const copySecret = () => {
+        if (!setup) return;
+        void copyText(setup.secretBase32).then((ok) => {
+            if (ok) {
+                toast("secret copied");
+                return;
+            }
+            const el = secretRef.current;
+            const selection = window.getSelection();
+            if (el && selection) {
+                selection.removeAllRanges();
+                selection.selectAllChildren(el);
+            }
+            toast("cannot copy to clipboard — the secret is selected, copy it manually", true);
+        });
+    };
 
     if (!status) {
         return (
@@ -165,12 +187,8 @@ export default function SecurityPage({ onStatus }: { onStatus?: (s: SecurityStat
                     )}
                     <p>
                         {"Or enter this secret manually: "}
-                        <span className="mono" id="security-secret">{setup.secretBase32}</span>{" "}
-                        <Button
-                            variant="ghost"
-                            id="security-copy"
-                            onClick={() => void navigator.clipboard.writeText(setup.secretBase32).then(() => toast("secret copied"))}
-                        >
+                        <span className="mono" id="security-secret" ref={secretRef}>{setup.secretBase32}</span>{" "}
+                        <Button variant="ghost" id="security-copy" onClick={copySecret}>
                             copy
                         </Button>
                     </p>

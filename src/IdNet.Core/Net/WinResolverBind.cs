@@ -29,7 +29,7 @@ namespace IdNet.Core.Net;
 /// Bind attempts are THROWAWAY <see cref="UdpClient"/>-shape probes (raw UDP socket, closed immediately) — the real bind
 /// comes moments later from <see cref="Dns.DnsServer"/>, which receives the same address + reuse flag, so the probe's
 /// answer is the real bind's answer except for a tiny race window (another process squatting the port in between); a
-/// lost race fails the resolver build into the same degrade/log paths as a busy <c>DnsBindPort</c> does today. Returning
+/// lost race fails the resolver build into the same degrade/log paths as a busy <c>ResolverBindPort</c> does today. Returning
 /// a held socket instead would close that window but needs <c>DnsServer</c> to accept an externally bound socket — not
 /// worth the plumbing against a single-process race on a one-shot setup path.
 /// <para/>

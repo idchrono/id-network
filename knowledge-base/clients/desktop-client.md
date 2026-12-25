@@ -4,11 +4,20 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: ONE profile per device (#351 — import-only, a re-import replaces it), embedded React web UI, service mode, full-tunnel connections over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T13:27:42Z }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-25T14:28:34Z }
 sources:
   - id: spec-455
     resource: https://github.com/idchrono/id-network/issues/455
     title: 'Client SPA sign-in: a failed sign-in on load forgets the stored token even when the host is only unreachable — forget it on 401 (TokenRejectedError) only; any other failure keeps it, says the gate is retrying and retries on the 1 s → 30 s ladder; demo switch IDNET_UI_DEMO_BOOT=unavailable'
+  - id: spec-459
+    resource: https://github.com/idchrono/id-network/issues/459
+    title: 'Client UI: a late diag-progress frame from the page''s own run locks Run for 60 s — stamp frames with the run id and drop a finished run''s (the demo''s doctor fixture scripts the race: POST /api/diag/run streams diag-progress frames, the last one 300 ms after the answer)'
+  - id: spec-456
+    resource: https://github.com/idchrono/id-network/issues/456
+    title: 'Client UI: the hero''s leak-guard badge, restore button and LAN-only route follow the error state, not the guard — key them on leakGuard (the hero keys the trio on `st.leakGuard`; the demo gains `IDNET_UI_DEMO_LOST=guard|plain`)'
+  - id: spec-451
+    resource: https://github.com/idchrono/id-network/issues/451
+    title: 'Linux: app mode aborts the full-tunnel setup on hosts without a usable ip6tables — skip its IPv6 half like the leak guard does'
   - id: spec-447
     resource: https://github.com/idchrono/id-network/issues/447
     title: 'Client: one-shot CLI commands always call 127.0.0.1 — follow the web UI''s bind address from the token file and add --web-host'
@@ -622,7 +631,7 @@ with the routes they pinned.
  | `GET /api/profiles` | `{profiles:[≤1], activeId}` — the device's ONE profile (#351): each entry is a `ProfileView`: the profile **without secrets** (no `nodeKeyHex`, no network secret; `serverPubHex` included — plan #17); `activeId` is that profile's id (the store's `active` — there is no user selection to carry); with no profile the answer is `{profiles:[]}` (`activeId` null, so omitted) |
  | `POST /api/selection` · `PUT /api/profiles/{id}` · `DELETE /api/profiles/{id}` | **retired with [#351](https://github.com/idchrono/id-network/issues/351)** — multi-profile management is gone: there is nothing to select (the store holds ONE profile), no rename (the recovery path is a re-import) and no delete. These paths get the host's unknown-route answer — desktop **405** with an empty body (goldens `selection-gone` / `profile-update-gone` / `profile-delete-gone`), Android **404** `no route <method> <path>`. The same answer covers `POST /api/profiles` (the create route never existed — plan #20; golden `profile-create-gone`): profiles come only from `POST /api/import` / `/api/import-link` |
  | `GET /api/gateways` | `{gateways:[{nodeIdHex,name,overlayIp,version}], activeGateway}` — the exit-nodes currently advertised in the mesh (live snapshot; empty when disconnected or none present) and which one is routing traffic now |
-| `POST /api/diag/run` | runs the layered diagnostics suite synchronously (≤ ~20 s) against the live app → `{runId,startedUtc,durationMs,layers:[{layer,checks:[{id,title,status(pass\|warn\|fail\|skip),detail,hint?,durationMs}]}]}`; concurrent second run → **409**; completed checks stream as SSE `diag-progress {checkId,status}` frames — [diagnostics ("doctor")](../features/observability/diagnostics-doctor.md) |
+| `POST /api/diag/run` | runs the layered diagnostics suite synchronously (≤ ~20 s) against the live app → `{runId,startedUtc,durationMs,layers:[{layer,checks:[{id,title,status(pass\|warn\|fail\|skip),detail,hint?,durationMs}]}]}`; concurrent second run → **409**; completed checks stream as SSE `diag-progress {runId,checkId,status}` frames — the `runId` is the report's own, so the SPA drops the frames of a run whose report it has already rendered ([#459](https://github.com/idchrono/id-network/issues/459)) — [diagnostics ("doctor")](../features/observability/diagnostics-doctor.md) |
 | `GET /api/diag/last` | the cached last report, or `{never:true}` before the first run |
 | `POST /api/diag/trace` · `GET /api/diag/trace/report` | the [route trace](../features/observability/route-trace.md) (#300). The POST takes `{url}`, really requests that http(s) URL through the live session and answers the `RouteTrace` JSON: DNS, prediction, observed engine verdict, probe, hops and verdict `ok\|blocked\|problem`. A bad URL is **400**; not connected, an exit node, a trace already running or a host without the desktop diagnostics seam is **409**. Steps stream as SSE `trace-progress {step,status}`. The GET returns the last trace as the Markdown attachment `idnet-trace-<stamp>.md`, or **404** before the first trace |
 | `POST /api/diag/reset-network` | the manual network-settings reset (spec [#337](https://github.com/idchrono/id-network/issues/337)) — the Diagnostics → Network settings card's action, running exactly the shared `NetworkReset.Run` sequence the CLI's `cleanup-routing` runs. **200** `{ok,leftovers,detail}` is the verified verdict after the drain: `ok` false + `leftovers` true still means the run happened, and `detail` is the sentence the card shows verbatim (`network settings reset — routes, firewall rules, the exit-node NAT and the DNS override were removed.` / `idnet network state is still present — the reset was not permitted (run the client with administrator rights).`). **409** `{error}` is a refusal that drained nothing: the tunnel is not idle (`disconnect first — network settings are reset only while the tunnel is down`), a connect desire stands (`the client is set to reconnect — press Disconnect first`), or the host cannot reset at all (its `platform.networkResetReason` verbatim, e.g. Android). The probe behind `ok` re-reads the kernel on Linux only, so on macOS/Windows `ok:true` is best effort (the platform's teardown contracts never throw and nothing is read back); the run also lifts a standing leak guard and pushes one state frame, so the hero stops claiming it stands. Token-gated like every client route; goldens `reset-network-ok` / `reset-network-unauthorized` |
@@ -1000,8 +1009,10 @@ the endpoint's messages verbatim; `POST /api/routing/check` mirrors the endpoint
 first-valid-enabled-row verdict, the `-1` bad-ip index). The demo still serves `GET /api/apps` and the host checks
 (`local` refused where `appLocal === false`, path ids refused without `appPaths`).
 `IDNET_UI_DEMO_TRACE=ok|mismatch|unreachable` (default `ok`, #300) picks what Diagnostics → Route trace answers for any URL, with scripted `trace-progress` frames and a downloadable last-trace report ([route trace](../features/observability/route-trace.md)). The sub-tab is absent on the android platforms.
+The doctor run is scripted too (issue [#459](https://github.com/idchrono/id-network/issues/459)): `POST /api/diag/run` streams `diag-progress {runId,checkId,status}` frames for a fixture report (`demoDiagReport()` in `demo/fixtures.ts` — a healthy run of the real suite, one warn row whose hint must not render) and answers the report itself, with the LAST frame landing 300 ms AFTER the answer ON PURPOSE — a scripted reproduction of the race #459 fixed (the real host writes frames fire-and-forget behind a per-connection lock, so a late frame can reach the browser after the POST answer; the SPA drops it because the frame carries the run id) — and `GET /api/diag/last` answers the last report, or `{"never": true}` before any run.
 `IDNET_UI_DEMO_RESET=ok|leftovers` (default `ok`, #337) picks what `POST /api/diag/reset-network` answers on an idle, reset-capable host: `ok` the verified clean verdict (the state frame drops the leak guard), `leftovers` the still-present verdict naming the administrator-rights remedy; the two `detail` sentences are the host's own. The android demo hosts answer `platform.networkReset` false, so no card renders there; the demo boots connected, so the card is blocked until `IDNET_UI_DEMO_PROFILES=none` leaves an idle host.
 `IDNET_UI_DEMO_BOOT=unavailable` (default off, #455) simulates the restarting host — every `GET /api/state` answers `503 {"error":"demo: the client is restarting"}` — so the sign-in's first probe fails with a non-401: a stored token survives, the gate shows its **"cannot reach the client — retrying"** line while the ladder climbs, and the app signs in by itself once the switch is off and the host answers (the review surface for the #455 retry; without the switch the same `?token=demo` boot signs in as usual). The Storybook composite "Sign-in — host unreachable (retrying)" (`ClientComposites`) renders the same gate state.
+`IDNET_UI_DEMO_LOST=guard|plain` (#456) boots the hero's lost-connection state instead of the connected baseline: `guard` the standing OS block — the idle frame carries the host's projected "leak guard active — internet blocked, retrying" status with `leakGuard: true`, so the hero shows the badge, the "Disconnect & restore internet" button and the LAN-only route — and `plain` a guard-less host whose reconnect budget is exhausted — the engine's raw "error: reconnect failed after 20 attempts — press Connect" with `leakGuard: false`, so the hero reads as lost with a plain "Disconnect" and the direct route. An explicit `POST /api/disconnect` lifts `leakGuard` in both, like the host, so the button press in `guard` lands on a guard-lifted idle hero.
 Not emulated: the Android native bridge (`/__idnet/*`), self-update, the tunnel itself. `npm run build` and `npm test`
 never load `demo/` (outside `tsc`'s include too), so the bundle carries no demo code.
 
@@ -1149,6 +1160,13 @@ mid-session therefore never flips a live session.
 - App mode needs the overlay IP (the SNAT source). Without it the setup throws before installing anything; like any routing
   setup failure the Engine logs `could not enable full-tunnel routing: … (the tunnel stays up without it — only mesh traffic is
   routed; …)` and keeps the session on plain mesh routing.
+- The IPv6 half is decided **once per app session**, before any app rule installs: `StartAppMode` asks the leak guard's own
+  availability probe — `LeakGuard.Ip6TablesAvailable()` (#451, the same #245-bounded probe pair the guard runs). On a host
+  WITHOUT a usable ip6tables the setup skips the whole IPv6 half — no `IDNETAPP6` chain, no OUTPUT hook into it, no
+  `ip6tables-restore` in the scope watcher — and logs one warning
+  (`app groups: ip6tables is unavailable — the tunnel apps' IPv6 is not rejected this session (on a host with IPv6
+  connectivity it leaves outside the tunnel)`): the posture the guard itself takes on such a host. Before #451 the
+  failing `ip6tables` commands made `SetupAppMode` throw and the session ran mesh-only (the routing-failure path above).
 - Setup order on either base: the base itself (TUN: table 200 + `fwmark 0x4944` escape + LAN bypass at 96 + the prio-100
   catch-all; LOCAL: table 200 + the escape, no catch-all), then `SetupAppMode` (the app chains with the SNAT slots), then
   `InstallAppTunnelDefault` (LAN bypass at 96 + the masked tunnel-app rule at 97), then `InstallAppLocalRule` (every
@@ -1174,7 +1192,7 @@ Chains (all from `NetConfig`, created only in app mode; marks next to idnet's ow
 | mangle `OUTPUT` (inserted at position 1, check-then-insert) | `IDNETAPP` | `-m mark ! --mark 0 -j RETURN` (idnet's own SO_MARK sockets are never re-marked) → `-p tcp ! --syn -m conntrack --ctstate NEW -j RETURN` (a flow conntrack only picks up mid-stream is never re-tagged and broken) → `-j IDNETAPPS` → seventeen exact restores `-m connmark --mark V -j MARK --set-mark V`, one per value (the sixteen slot marks + `0x4946`; every packet of a tagged connection) — never a bare `--restore-mark`, which would clobber `0x4944` |
 | (sub-chain) | `IDNETAPPS` | one rule per running scope an assigned app routes: `-m conntrack --ctstate NEW -m cgroup --path <path> -j CONNMARK --set-mark <its gateway's mark>` — only NEW connections are tagged |
 | nat `POSTROUTING` (inserted at position 1 — the exit node's `POSTROUTING` rule is a jump (`-j IDNET`, #279) that returns instead of terminating the chain, but its rules may translate traffic the app-tunnel wants to claim first, so position 1 keeps the app rules evaluating before the exit chain) | `IDNETAPPNAT` | static for the session: per slot k `-o <tun> -p tcp -m mark --mark <slot k mark> -j SNAT --to-source <overlay IP>:<range k>` and its `-p udp` twin; `-o <tun> -m mark --mark 0x4945/0xffff -j SNAT --to-source <overlay IP>` (a tunnel app's other protocols — port ranges need tcp / udp); the non-app catch-all `-o <tun> -p tcp` (and `-p udp`) `-m mark --mark 0 ! -d 100.64.0.0/10 -j SNAT --to-source <overlay IP>:1024-5055`; `! -o <tun> -s <overlay IP> ! -d <overlay IP> -m mark --mark 0x4946 -j MASQUERADE` |
-| ip6tables filter `OUTPUT` | `IDNETAPP6` | per TUNNEL-app scope `-p tcp … -j REJECT --reject-with tcp-reset`, then `-j REJECT` for the rest; per "this device" scope one non-terminating `-m mark --mark 0 -m cgroup --path <path> -j MARK --set-mark 0x4946` — the [leak guard](../features/exit-routing/leak-guard.md) exempts that exact mark, so those apps' IPv6 leaves direct like their IPv4 instead of meeting the guard's catch-all (#418). `--mark 0` never re-marks an already-marked packet (`IDNETAPP`'s rule) and a MARK in filter OUTPUT changes no route — no IPv6 rule reads `0x4946` |
+| ip6tables filter `OUTPUT` — only where the host's ip6tables is usable, decided once per session by the leak guard's probe (#451) | `IDNETAPP6` | per TUNNEL-app scope `-p tcp … -j REJECT --reject-with tcp-reset`, then `-j REJECT` for the rest; per "this device" scope one non-terminating `-m mark --mark 0 -m cgroup --path <path> -j MARK --set-mark 0x4946` — the [leak guard](../features/exit-routing/leak-guard.md) exempts that exact mark, so those apps' IPv6 leaves direct like their IPv4 instead of meeting the guard's catch-all (#418). `--mark 0` never re-marks an already-marked packet (`IDNETAPP`'s rule) and a MARK in filter OUTPUT changes no route — no IPv6 rule reads `0x4946`. On a host without a usable ip6tables the whole IPv6 half is skipped for the session — no chain, no hook, no `ip6tables-restore` in the watcher (#451) |
 | sysctl | — | `net.ipv4.conf.<tun>.rp_filter=2` (replies to the SNATed source arrive on the TUN) |
 
 - **Why SNAT.** A socket's first route lookup runs unmarked (the cgroup mark comes later, in mangle OUTPUT), so a rerouted
@@ -1211,7 +1229,9 @@ apps included.
 
 **Scope watcher** (`LinuxAppScopeWatcher`). It keeps `IDNETAPPS` / `IDNETAPP6` equal to "running app units an app assignment
 routes, each with its gateway's mark" — in `IDNETAPPS` a CONNMARK set, in `IDNETAPP6` the scope's verdict (the reject pair
-for a tunnel app, the `0x4946` MARK for a "this device" one, #418).
+for a tunnel app, the `0x4946` MARK for a "this device" one, #418). A watcher built with `ipv6: false` (#451 — the
+session's one `LeakGuard.Ip6TablesAvailable()` answer) keeps `IDNETAPPS` alone: every rewrite and the stop flush run the
+IPv4 restore only.
 - It scans every `/sys/fs/cgroup/user.slice/user-*.slice/user@*.service/` subtree, descending through slices, so `app.slice`
   and nested slices are covered.
 - `AppScopeName.TryParse` maps a unit name to a desktop-id. It knows the XDG convention
@@ -1224,9 +1244,10 @@ for a tunnel app, the `0x4946` MARK for a "this device" one, #418).
 - It uses inotify on every scanned directory: any create/delete/move or queue overflow triggers a full rescan. A **5 s
   safety rescan** also re-reads the routes. When inotify cannot be initialised it falls back to a 500 ms poll.
 - The first scan and apply run synchronously at connect, so apps already running are tagged before setup returns.
-- **Atomic whole-chain rewrites.** Each change rewrites both sub-chains through `iptables-restore --noflush` /
+- **Atomic whole-chain rewrites.** Each change rewrites the sub-chains through `iptables-restore --noflush` /
   `ip6tables-restore --noflush` (flush + one rule per current scope in `IDNETAPPS`, the scope's verdict lines in
-  `IDNETAPP6` + `COMMIT`), never per-rule add/delete.
+  `IDNETAPP6` + `COMMIT`), never per-rule add/delete. An `ipv6: false` watcher (#451) emits exactly ONE command — the
+  IPv4 restore; the `ip6tables-restore` twin is skipped whole on every refresh and on the stop flush.
   - Why: under **iptables-legacy**, a rule whose cgroup directory has vanished (the scope exited) makes every later edit of
     that table fail with EINVAL, including `-D` of another rule. nft tolerates it.
   - A restore that names a path which vanished meanwhile fails as a whole and keeps the old content. The watcher warns once per
@@ -1277,8 +1298,13 @@ for a tunnel app, the `0x4946` MARK for a "this device" one, #418).
 - **Coverage gaps.** Apps started from a terminal, or by a WM that creates no app scope, are only caught through `run`. A
   second launch handed off to an already-running instance follows that instance's scope. Unit naming may change across DE releases.
 - **cgroup v1 / hybrid** hosts are unsupported.
-- **IPv6** of the tunnel apps is rejected so they fall back to IPv4 at once (the tunnel is IPv4). Every other app's IPv6
-  is untouched, the "this device" apps' excepted: `IDNETAPP6` marks their scopes `0x4946` so the [leak guard](../features/exit-routing/leak-guard.md)
+- **IPv6** of the tunnel apps is rejected so they fall back to IPv4 at once (the tunnel is IPv4) — but ONLY where the
+  host's ip6tables is usable: the once-per-session `LeakGuard.Ip6TablesAvailable()` probe (#451) decides before any app
+  rule installs, and a host without a usable ip6tables runs app mode WITHOUT the IPv6 half (one warning at start — the
+  posture the [leak guard](../features/exit-routing/leak-guard.md) takes there), so there the tunnel apps' IPv6 is
+  neither rejected nor exempted and, on a dual-stack host, leaves outside the tunnel; before #451 the failing
+  `ip6tables` commands aborted the setup instead (the session ran mesh-only). Where ip6tables IS usable: every other
+  app's IPv6 is untouched, the "this device" apps' excepted — `IDNETAPP6` marks their scopes `0x4946` so the [leak guard](../features/exit-routing/leak-guard.md)
   lets them out direct while a tunnel-target guard stands, exactly like their IPv4 (#418 — before that the guard's v6
   catch-all dropped them, and a dual-stack destination waited for the client's own fallback).
 - **Only TCP/UDP carries a node.** A tunnel-assigned app's ICMP and other protocols enter the tunnel without a slot and follow the

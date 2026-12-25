@@ -218,7 +218,7 @@ public class OfficialFeedUpdateTests
             File.WriteAllText(settingsPath, """{ "autoUpdate": false, "source": "https://old-vps.example.com/downloads/" }"""); // the pre-#378 shape: a source, no feedEpoch
 
             var fetched = new ConcurrentQueue<string>();
-            app = new DesktopApp(Path.Combine(dir, "profiles.json"), Path.Combine(dir, "stats.json"), Path.Combine(dir, "routing.json"),
+            app = TestClientApp.Create(Path.Combine(dir, "profiles.json"), Path.Combine(dir, "stats.json"), Path.Combine(dir, "routing.json"),
                 updateSettingsPath: settingsPath, connectionStatePath: Path.Combine(dir, "connection-state.json"),
                 updateCheckInterval: TimeSpan.FromHours(6), // only the start-of-life check fires here
                 manifestFetcher: url => { fetched.Enqueue(url); return Task.FromResult<string?>(TestManifests.Json(AppVersion.Current, ("linux-x64", "idnet-client-linux-x64", "aa"))); }); // every answer not-newer: nothing lands, nothing rejects

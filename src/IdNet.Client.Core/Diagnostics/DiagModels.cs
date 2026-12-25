@@ -90,6 +90,11 @@ public sealed record DiagCheckResult(
     string? Hint,
     double DurationMs);
 
+/// <summary>One check's terminal status DURING a run — the payload of the SSE "diag-progress" frames (issue #459): the run id the
+/// runner minted at start, so the SPA can tell the page's own run's frames (dropped once its report is rendered) from a run started
+/// elsewhere. Serialized camelCase as <c>{ runId, checkId, status }</c>.</summary>
+public sealed record DiagProgress(string RunId, string CheckId, DiagStatus Status);
+
 /// <summary>All checks of one layer inside a <see cref="DiagRunReport"/>, in registration order.</summary>
 public sealed record DiagLayerReport(DiagLayer Layer, IReadOnlyList<DiagCheckResult> Checks);
 

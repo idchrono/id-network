@@ -168,8 +168,21 @@ public sealed class DesktopApp
         string? updateSettingsPath = null, string? connectionStatePath = null, Func<int, TimeSpan>? desiredReconnectBackoff = null,
         TimeSpan? updateCheckInterval = null, Func<string, Task<string?>>? manifestFetcher = null,
         Func<Task>? offMeshChecker = null)
+        : this(profilesPath, statsPath, routingPath, platform, updateSettingsPath, connectionStatePath, desiredReconnectBackoff,
+            updateCheckInterval, manifestFetcher, offMeshChecker, IdNet.Client.Tunnel.Engine.LocalDnsPort)
     {
-        Engine = new Engine(platform ?? NoClientPlatform.Instance);
+    }
+
+    /// <summary>Test seam (see <see cref="CreateForTests"/>): builds the app with a constructor-owned requested resolver
+    /// bind port — the Engine is constructed with it BEFORE any event subscription or background task starts, so no
+    /// restore/reconnect can observe a different port.</summary>
+    private DesktopApp(string? profilesPath, string? statsPath,
+        string? routingPath, IClientPlatform? platform,
+        string? updateSettingsPath, string? connectionStatePath, Func<int, TimeSpan>? desiredReconnectBackoff,
+        TimeSpan? updateCheckInterval, Func<string, Task<string?>>? manifestFetcher,
+        Func<Task>? offMeshChecker, int resolverBindPort)
+    {
+        Engine = new Engine(platform ?? NoClientPlatform.Instance, resolverBindPort);
         _profilesPath = profilesPath ?? ProfileStore.DefaultPath;
         (_profiles, _activeId) = ProfileStore.Load(_profilesPath);
         Routing = new RoutingSettings(routingPath ?? RoutingSettings.DefaultPath);
@@ -230,6 +243,17 @@ public sealed class DesktopApp
         _ = Task.Run(() => RunDesiredSupervisorAsync(_desiredCts.Token));       // long-lived with this app; cancelled silently in Dispose, race-free against Engine.Shutdown (ClientHost tears the engine down first)
     }
 
+    /// <summary>Test factory: constructs the app with the requested resolver bind port fixed at construction
+    /// (<c>0</c> = OS-assigned ephemeral port). Production callers use the public constructor, which requests
+    /// <see cref="Engine.LocalDnsPort"/>.</summary>
+    internal static DesktopApp CreateForTests(string? profilesPath = null, string? statsPath = null,
+        string? routingPath = null, IClientPlatform? platform = null,
+        string? updateSettingsPath = null, string? connectionStatePath = null, Func<int, TimeSpan>? desiredReconnectBackoff = null,
+        TimeSpan? updateCheckInterval = null, Func<string, Task<string?>>? manifestFetcher = null,
+        Func<Task>? offMeshChecker = null, int resolverBindPort = 0) =>
+        new(profilesPath, statsPath, routingPath, platform, updateSettingsPath, connectionStatePath, desiredReconnectBackoff,
+            updateCheckInterval, manifestFetcher, offMeshChecker, resolverBindPort);
+
     /// <summary>The single update install path (plan client-auto-update), shared by the web "Update" button and the
     /// unattended auto-apply: hand the verified artifact to the platform installer (service manager or re-exec —
     /// null = installed + restart triggered, non-null is actionable text surfaced verbatim). No reconnect bookkeeping
@@ -287,12 +311,13 @@ public sealed class DesktopApp
 
     /// <summary>Raised once per doctor check reaching a terminal status while a run started through POST /api/diag/run progresses
     /// (plan diagnostics-doctor-page task 06): <c>Web/Api/EventStreams</c> bridges these onto the SSE channel as tiny "diag-progress"
-    /// frames so the SPA flips rows live. Emitted on runner threads; subscribers must not assume any particular thread.</summary>
-    public event Action<string, DiagStatus>? DiagProgressChanged;
+    /// frames ({ runId, checkId, status } — issue #459: the run id lets the SPA drop the frames of a run whose report it already
+    /// rendered) so the SPA flips rows live. Emitted on runner threads; subscribers must not assume any particular thread.</summary>
+    public event Action<DiagProgress>? DiagProgressChanged;
 
     /// <summary>Fires one <see cref="DiagProgressChanged"/> frame — handed to <c>DiagRunner.TryStart</c> as its progress callback by
     /// the diag API. Best-effort by contract: the runner already swallows subscriber exceptions.</summary>
-    internal void ReportDiagProgress(string checkId, DiagStatus status) => DiagProgressChanged?.Invoke(checkId, status);
+    internal void ReportDiagProgress(DiagProgress p) => DiagProgressChanged?.Invoke(p);
 
     /// <summary>Raised once per route-trace step change while POST /api/diag/trace runs (spec #300): (step, status) — steps
     /// <c>dns</c> / <c>route</c> / <c>probe</c> / <c>verdict</c>, statuses <c>running</c> / <c>pass</c> / <c>warn</c> / <c>fail</c> /

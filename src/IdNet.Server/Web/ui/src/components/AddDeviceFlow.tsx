@@ -109,11 +109,15 @@ export function AddDeviceCard() {
 }
 
 // app.js tick math (:423-433) minus the clearInterval side effect — pure, so mount and interval share it.
-function countdownText(joinExpiresAtUtc: string): { text: string; expired: boolean } {
+// #457: `replaced` picks the expired line — a replacement card points at the device row, not at its own
+// (now-absent) regenerate button.
+function countdownText(joinExpiresAtUtc: string, replaced: boolean): { text: string; expired: boolean } {
     const ms = Date.parse(joinExpiresAtUtc) - Date.now(); // vanilla's closure over `deadline` (:422)
     // plan #82 task 02: the dead-end hint ("add the device again" — re-adding hits 409) became a pointer at the
-    // card's own regenerate button below.
-    if (ms <= 0) return { text: "expired — regenerate the join link for a fresh one", expired: true };
+    // card's own regenerate button below. #457: a replaced device is always `joined` (it keeps its overlay IP),
+    // so the bodyless re-issue the button posts is refused 409 every time — the row's confirmed replace path is
+    // the only one that can succeed, and the line names it.
+    if (ms <= 0) return { text: replaced ? "expired — regenerate the join link from the device row" : "expired — regenerate the join link for a fresh one", expired: true };
     const s = Math.ceil(ms / 1000);
     return {
         text: "expires in " + String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0"),
@@ -148,11 +152,11 @@ export function DeviceAddedCard({ resp, replaced = false }: { resp: AddClientRes
     const joinLink = resp.joinLink;
 
     // app.js tick (:423-435): MM:ss countdown to joinExpiresAtUtc; at expiry the line flips .error and the timer stops.
-    const [countdown, setCountdown] = useState(() => countdownText(resp.joinExpiresAtUtc)); // vanilla called tick() synchronously while building the card (:434)
+    const [countdown, setCountdown] = useState(() => countdownText(resp.joinExpiresAtUtc, replaced)); // vanilla called tick() synchronously while building the card (:434)
     useEffect(() => {
         let timer: ReturnType<typeof setInterval> | null = null; // like the global linkTimer (:395), scoped to this card instance
         const tick = () => {
-            setCountdown((prev) => (prev.expired ? prev : countdownText(resp.joinExpiresAtUtc)));
+            setCountdown((prev) => (prev.expired ? prev : countdownText(resp.joinExpiresAtUtc, replaced)));
             if (Date.parse(resp.joinExpiresAtUtc) - Date.now() <= 0 && timer !== null) clearInterval(timer); // app.js:429 clearInterval(linkTimer) inside tick
         };
         if (!countdown.expired) timer = setInterval(tick, 1000); // vanilla started right after the first synchronous tick (:435)
@@ -218,10 +222,12 @@ export function DeviceAddedCard({ resp, replaced = false }: { resp: AddClientRes
                 <Button variant="ghost" onClick={guardedClose}>
                     close
                 </Button>
-                {countdown.expired && resp.client?.clientId != null && (
+                {countdown.expired && !replaced && resp.client?.clientId != null && (
                     // plan #82 task 02: the expired link's real CTA — the dead hint above, this button beside copy.
                     // A live card keeps its buttons untouched; the close gate on a live link still guards the only copy.
                     // plan #125 C5: the primary regenerate closes the row (last).
+                    // #457: never on a replaced card — its device is joined, so the bodyless re-issue this posts is
+                    // refused 409 every time; the expired line above points at the row's confirmed replace path.
                     <Button variant="primary" title="regenerate this device's join link — the old link stops working" onClick={() => void regenerate()}>
                         regenerate join link
                     </Button>

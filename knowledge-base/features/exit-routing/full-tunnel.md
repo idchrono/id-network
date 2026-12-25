@@ -4,8 +4,11 @@ title: Full tunnel (the only connection shape)
 description: Every desktop connection is a full tunnel (or an exit-node-role session) — the rule order is the ONE routing rule table (app/domain/ip rows, first enabled match wins, local rows lead, the Default catches the rest), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows, openwrt]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-12-22T12:00:00+05:00 }
+generated: { by: agent/claude-opus-5-5, at: 2026-12-25T11:18:04Z }
 sources:
+  - id: spec-451
+    resource: https://github.com/idchrono/id-network/issues/451
+    title: 'Linux: app mode aborts the full-tunnel setup on hosts without a usable ip6tables — skip its IPv6 half like the leak guard does'
   - id: spec-407
     resource: https://github.com/idchrono/id-network/issues/407
     title: 'Windows: the network monitor busy-spins a CPU core on every client — rewrite on NotifyRouteChange2 callbacks with CancelMibChangeNotify2'
@@ -725,9 +728,11 @@ needs no NetworkExtension, kext, Developer ID or Full Disk Access.
 
 App mode (a cgroup v2 host whose app routes name any app — through the tunnel OR on this device) starts in BOTH bases —
 `SetupFullTunnel` (TUN) and `SetupLocalExitBase` (LOCAL): `BeginAppSession` → base setup → `SetupAppMode` (the chains and
-SNAT slots) + `InstallAppTunnelDefault` (LAN bypass 96 + the masked tunnel-app rule 97) + `InstallAppLocalRule` (drains
+SNAT slots — the IPv6 half only where the host's ip6tables is usable, decided once per session by the leak guard's probe,
+#451) + `InstallAppTunnelDefault` (LAN bypass 96 + the masked tunnel-app rule 97) + `InstallAppLocalRule` (drains
 every `0x4946` rule a killed or pre-#180 run left — the advertised-LAN drain included — then adds the local rule 98) +
-`StartAppScopeWatcher`. The app rules are independent of the base; `Install/RemoveGlobalTunnelDefault` (a live target flip)
+`StartAppScopeWatcher` (the same session answer rides to the watcher — an `ipv6: false` watcher rewrites the IPv4 chain
+only, #451). The app rules are independent of the base; `Install/RemoveGlobalTunnelDefault` (a live target flip)
 toggle only the prio-100 catch-all and never touch them.
 
 | prio | rule | constant |

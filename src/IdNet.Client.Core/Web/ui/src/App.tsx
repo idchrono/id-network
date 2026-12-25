@@ -410,11 +410,12 @@ export default function App() {
       });
       stream.addEventListener("update", () => d({ type: "update-changed" })); // plan update-push-on-publish: offer/error/reset landed — UpdatePanel refetches /api/update now instead of waiting for its 10 s poll
       stream.addEventListener("diag-progress", (e) => {
-        // one doctor check reached a terminal status (plan diagnostics-doctor-page task 08): the frame is the tiny {checkId,status};
-        // it marks a run active wherever it started and flips the Diagnostics page's rows live. Unknown statuses are ignored.
+        // one doctor check reached a terminal status (plan diagnostics-doctor-page task 08): the frame is the tiny {runId,checkId,status};
+        // it marks a run active wherever it started and flips the Diagnostics page's rows live. The runId (issue #459) lets the store drop
+        // the late frames of a run whose report this page already rendered. Unknown statuses are ignored.
         const f = JSON.parse((e as MessageEvent).data);
         if (typeof f?.checkId === "string" && (f.status === "pass" || f.status === "warn" || f.status === "fail" || f.status === "skip"))
-          d({ type: "diag-progress", checkId: f.checkId, status: f.status });
+          d({ type: "diag-progress", checkId: f.checkId, status: f.status, runId: typeof f.runId === "string" ? f.runId : undefined });
       });
       stream.addEventListener("trace-progress", (e) => {
         // one route-trace step changed status (spec #300): the tiny {step,status} frame flips the trace panel's step list live

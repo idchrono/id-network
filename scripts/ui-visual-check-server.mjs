@@ -76,6 +76,10 @@ const ROTATE_CONFIRM = `(async () => {
     return true;
 })()`;
 
+// #457: the expired replacement card — shift the page clock past the demo's 15-minute link lifetime, then run the
+// same row confirm; the card it lands on is born expired (the row pointer, no regenerate button).
+const ROTATE_EXPIRED = `(() => { const real = Date.now; Date.now = () => real() + 16 * 60_000; })(), ${ROTATE_CONFIRM}`;
+
 // plan server-admission-hardening #213: the devices table scrolls its actions horizontally at 1440 — scroll it to the
 // end so the approve/revoke gateway buttons of every row (claim & approval states) sit inside the frame.
 const GATEWAY_ACTIONS = `(async () => {
@@ -183,6 +187,8 @@ await withChrome(async (send) => {
         // #197: the destructive replacement flow — the confirm, then the link card it lands on (demo route).
         await capture(send, sessionId, { name: "devices-rotate-confirm", url: `${base}/`, size, seed: true, tab: "Overview", script: ROTATE_OPEN, viewport: true });
         await capture(send, sessionId, { name: "devices-rotate-card", url: `${base}/`, size, seed: true, tab: "Overview", script: ROTATE_CONFIRM, viewport: true });
+        // #457: the same card with the page clock past the demo's link lifetime — expired, no regenerate button.
+        await capture(send, sessionId, { name: "devices-rotate-card-expired", url: `${base}/`, size, seed: true, tab: "Overview", script: ROTATE_EXPIRED, viewport: true });
         await capture(send, sessionId, { name: "devices-gateway-confirm", url: `${base}/`, size, seed: true, tab: "Overview", script: GATEWAY_ACTIONS, viewport: true });
         // public surfaces (no token; the gate needs the empty session)
         await send("Runtime.evaluate", { expression: 'try { localStorage.removeItem("idnet.token") } catch {}' }, sessionId);

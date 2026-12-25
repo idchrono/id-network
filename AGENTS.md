@@ -12,7 +12,7 @@ Classify the change per `knowledge-base/guides/change-risk.md`. This repo's HIGH
 
 # Testing
 
-The suite is `tests/IdNet.Tests` (`dotnet test tests/IdNet.Tests -c Release`), plus the two web-UI vitest suites (`npm run test --workspace @idnet/client-ui` and `--workspace @idnet/server-ui`), the hermetic script harnesses (`bash scripts/tests/run-all.sh` — Linux bash or WSL; `pwsh -File scripts/tests/github-install.test.ps1` on Windows), `shellcheck --severity=warning` over every tracked shell script (`.githooks/pre-commit`, `install/*.sh`, `scripts/*.sh`, `scripts/tests/*.sh` — the server-rendered templates under `src/IdNet.Server/Web/installers/` are not valid shell until rendered, so they are out of scope) and the fixtures in `tests/IdNet.Tests/goldens` and `tests/IdNet.Tests/Vectors`. CI (`.github/workflows/ci.yml`) runs all of them on every PR and every push to `develop`; its `verify` job is the one pass/fail verdict over all of them, and the repository ruleset requires it for every merge into `develop` and `master` (keep the job name: the ruleset matches the check by it). The .NET SDK is pinned by `global.json` (the newest installed 10.0.x). The suite binds a fixed test port (7099), so build/test/restore runs of several agents on one tree must be serialized (the `implement` run's build lock).
+The suite is `tests/IdNet.Tests` (`dotnet test tests/IdNet.Tests -c Release`), plus the two web-UI vitest suites (`npm run test --workspace @idnet/client-ui` and `--workspace @idnet/server-ui`), the hermetic script harnesses (`bash scripts/tests/run-all.sh` — Linux bash or WSL; `pwsh -File scripts/tests/github-install.test.ps1` on Windows), `shellcheck --severity=warning` over every tracked shell script (`.githooks/pre-commit`, `install/*.sh`, `scripts/*.sh`, `scripts/tests/*.sh` — the server-rendered templates under `src/IdNet.Server/Web/installers/` are not valid shell until rendered, so they are out of scope) and the fixtures in `tests/IdNet.Tests/goldens` and `tests/IdNet.Tests/Vectors`. CI (`.github/workflows/ci.yml`) runs all of them on every PR and every push to `develop`; its `verify` job is the one pass/fail verdict over all of them, and the repository ruleset requires it for every merge into `develop` and `master` (keep the job name: the ruleset matches the check by it). The .NET SDK is pinned by `global.json` (the newest installed 10.0.x). Tests request OS-assigned ephemeral ports (0) and read the actual bound port from the live object, so test processes may run concurrently across worktrees; only build/test/restore runs of several agents on one tree still serialize on shared build outputs (the `implement` run's build lock).
 
 # Releases
 
@@ -24,7 +24,7 @@ Both SPAs (and the server's public join page) have a **dev-only fixture backend*
 
 | app | command | sign-in | state switches |
 |---|---|---|---|
-| client | `npm run dev:demo --workspace @idnet/client-ui -- --port 5201 --strictPort` → <http://localhost:5201/> | `?token=demo` | `IDNET_UI_DEMO_PLATFORM=android9`, `IDNET_UI_DEMO_PROFILES=none`, `IDNET_UI_DEMO_EXITNODE=1|degraded`, `IDNET_UI_DEMO_AUTOUPDATE=on|off|pinned`, `IDNET_UI_DEMO_LEAKGUARD=on|off`, `IDNET_UI_DEMO_TEMP=none`, `IDNET_UI_DEMO_TRACE=ok|mismatch|unreachable`, `IDNET_UI_DEMO_RESET=ok|leftovers`, `IDNET_UI_DEMO_BOOT=unavailable` |
+| client | `npm run dev:demo --workspace @idnet/client-ui -- --port 5201 --strictPort` → <http://localhost:5201/> | `?token=demo` | `IDNET_UI_DEMO_PLATFORM=android9`, `IDNET_UI_DEMO_PROFILES=none`, `IDNET_UI_DEMO_EXITNODE=1|degraded`, `IDNET_UI_DEMO_AUTOUPDATE=on|off|pinned`, `IDNET_UI_DEMO_LEAKGUARD=on|off`, `IDNET_UI_DEMO_LOST=guard|plain`, `IDNET_UI_DEMO_TEMP=none`, `IDNET_UI_DEMO_TRACE=ok|mismatch|unreachable`, `IDNET_UI_DEMO_RESET=ok|leftovers`, `IDNET_UI_DEMO_BOOT=unavailable` |
 | server | `npm run dev:demo --workspace @idnet/server-ui -- --port 5202 --strictPort` → <http://localhost:5202/> | type the token `demo` into the gate (no `?token=` boot path) | `IDNET_UI_DEMO_DEVICES=none`, `IDNET_UI_DEMO_SECURITY=off\|pending\|on`, `IDNET_UI_DEMO_LOGS=none`, `IDNET_UI_DEMO_BACKUPS=none\|unavailable`, `IDNET_UI_DEMO_BIND=restart\|failed`, `IDNET_UI_DEMO_TRUST=env`, `IDNET_UI_DEMO_EXIT=on\|pending\|degraded`, `IDNET_UI_DEMO_TEMP=none`, `IDNET_UI_DEMO_SERVERUPDATE=current\|available\|error\|unavailable\|updating` |
 
 Rules for an agent doing UI work:
@@ -37,6 +37,8 @@ Rules for an agent doing UI work:
 # Project knowledge base
 
 All project documentation lives in **`knowledge-base/`** — one file per concept, grouped by purpose into `core/`, `server/`, `clients/`, `features/<feature>/`, `guides/`; `README.md`, `index.md` and `log.md` at the root. Never create `knowledge/`, `docs/` or any parallel tree, and don't invent new top-level groups without updating the `knowledge-base` skill. Plans that reference docs point at `knowledge-base/<group>/<concept>.md`.
+
+`knowledge-base/log.md` carries `merge=union` in `.gitattributes`, so concurrent branches that add entries under the same day heading merge locally with both entries kept — never resolve a `knowledge-base/log.md` conflict by hand. GitHub's server-side merge ignores `.gitattributes` merge drivers, so when a PR shows `CONFLICTING` after `develop` moved, run `git merge origin/develop` locally (it resolves cleanly), push the branch, and wait for `verify`.
 
 # Work tracking
 

@@ -265,6 +265,24 @@ public class LinuxAppSplitCommandTests
         Assert.All(cmds, c => Assert.False(c.Quiet)); // a failed restore (scope vanished meanwhile) must surface so the caller rescans and retries
     }
 
+    [Fact] // issue #451: a host without a usable ip6tables gets the IPv4 half whole — the setup list minus exactly its three
+    // ip6tables commands, the scope restore exactly one command (f4a65376: both builders emitted the IPv6 half unconditionally)
+    public void Without_Ip6tables_App_Mode_Emits_No_Ipv6_Command()
+    {
+        var full = NetConfig.AppModeSetupCommands("idnet0", Overlay);
+        var without = NetConfig.AppModeSetupCommands("idnet0", Overlay, ipv6: false);
+        Assert.Equal(3, full.Count(c => c.Tool == "ip6tables")); // the IDNETAPP6 flush + create and the OUTPUT hook…
+        Assert.Equal(full.Where(c => c.Tool != "ip6tables"), without); // …are exactly the ones left out — nothing else moves, order and shape stand
+        Assert.DoesNotContain(without, c => c.Tool == "ip6tables");
+        Assert.Equal(new NetCommand("iptables", "-t mangle -F IDNETAPPS", Quiet: true), without[0]); // flush-first still holds
+        Assert.Equal(2, without.Count(c => c.Check is not null)); // the two IPv4 hooks keep their check-then-insert
+
+        var marks = Marks((Scope, Rt.AppTunnelMark(1)), (LocalScope, Rt.AppLocalMark));
+        Assert.Equal(
+            [new NetCommand("iptables-restore", "--noflush", Stdin: NetConfig.AppScopeRestoreInput(marks))],
+            NetConfig.AppScopeRestoreCommands(marks, ipv6: false)); // the ip6tables-restore twin is skipped whole
+    }
+
     [Fact]
     public void App_Rule_At_97_Routes_Every_Tunnel_Slot_And_Its_Delete_Removes_The_Masked_Form()
     {

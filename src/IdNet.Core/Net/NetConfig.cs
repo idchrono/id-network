@@ -340,13 +340,15 @@ public static class NetConfig
     /// port inside some app slot; mesh traffic keeps its ports). Last, "this device" apps: their first route lookup ran unmarked, so
     /// where it said "tunnel" (the TUN base's catch-all, a LOCAL-base into-tunnel /32) the socket took the overlay IP as its source —
     /// leaving the physical interface by the local rule, that source is masqueraded to the interface's own address (loopback to our
-    /// own overlay IP aside).</summary>
-    public static IReadOnlyList<NetCommand> AppModeSetupCommands(string iface, IPAddress overlayIp) =>
+    /// own overlay IP aside).
+    /// <para/><paramref name="ipv6"/> false (#451 — a host without a usable ip6tables, where the leak
+    /// guard's own probe answers false too) leaves out the three <c>ip6tables</c> commands (the <see cref="AppV6Chain"/> flush
+    /// + create and its OUTPUT hook); with <paramref name="ipv6"/> true the list is unchanged.</summary>
+    public static IReadOnlyList<NetCommand> AppModeSetupCommands(string iface, IPAddress overlayIp, bool ipv6 = true) =>
     [
         new("iptables", $"-t mangle -F {AppScopeChain}", Quiet: true), // absent on a clean host
         new("iptables", $"-t mangle -N {AppScopeChain}", Quiet: true), // present after a crash
-        new("ip6tables", $"-F {AppV6Chain}", Quiet: true),
-        new("ip6tables", $"-N {AppV6Chain}", Quiet: true),
+        .. (ipv6 ? new[] { new NetCommand("ip6tables", $"-F {AppV6Chain}", Quiet: true), new NetCommand("ip6tables", $"-N {AppV6Chain}", Quiet: true) } : Array.Empty<NetCommand>()),
         new("iptables", $"-t mangle -N {AppChain}", Quiet: true),
         new("iptables", $"-t mangle -F {AppChain}"),
         new("iptables", $"-t mangle -A {AppChain} -m mark ! --mark 0 -j RETURN"), // idnet's own SO_MARK'd sockets (0x4944) are never re-marked
@@ -364,7 +366,7 @@ public static class NetConfig
         new("iptables", $"-t nat -A {AppNatChain} ! -o {iface} -s {overlayIp} ! -d {overlayIp} -m mark --mark {Hex(Rt.AppLocalMark)} -j MASQUERADE"),
         Hook("iptables", "-t nat ", "POSTROUTING", $"-j {AppNatChain}"),
         new("sysctl", $"-w net.ipv4.conf.{iface}.rp_filter=2"),
-        Hook("ip6tables", "", "OUTPUT", $"-j {AppV6Chain}"),
+        .. (ipv6 ? new[] { Hook("ip6tables", "", "OUTPUT", $"-j {AppV6Chain}") } : Array.Empty<NetCommand>()),
     ];
 
     /// <summary>A check-then-insert jump: <c>-C</c> probe, <c>-I</c> (position 1) only when absent. Inserted, not appended
@@ -458,12 +460,13 @@ public static class NetConfig
         return sb.Append("COMMIT\n").ToString();
     }
 
-    /// <summary>Both per-scope rewrites as executable commands (stdin payloads), IPv4 first.</summary>
-    public static IReadOnlyList<NetCommand> AppScopeRestoreCommands(IReadOnlyDictionary<string, int> scopeMarks) =>
-    [
-        new("iptables-restore", "--noflush", Stdin: AppScopeRestoreInput(scopeMarks)),
-        new("ip6tables-restore", "--noflush", Stdin: AppScopeRestoreInput6(scopeMarks)),
-    ];
+    /// <summary>The per-scope rewrites as executable commands (stdin payloads), IPv4 first. <paramref name="ipv6"/> false
+    /// (#451 — a host without a usable ip6tables) leaves out the <c>ip6tables-restore</c> twin: exactly one command.</summary>
+    public static IReadOnlyList<NetCommand> AppScopeRestoreCommands(IReadOnlyDictionary<string, int> scopeMarks, bool ipv6 = true) =>
+        ipv6
+            ? [new("iptables-restore", "--noflush", Stdin: AppScopeRestoreInput(scopeMarks)),
+               new("ip6tables-restore", "--noflush", Stdin: AppScopeRestoreInput6(scopeMarks))]
+            : [new("iptables-restore", "--noflush", Stdin: AppScopeRestoreInput(scopeMarks))];
 
     /// <summary>Quote each path for the restore parser (inside double quotes it un-escapes <c>\\</c> and <c>\"</c>, so a literal
     /// <c>\x2d</c> in a systemd unit dir survives — the same form <c>iptables-save</c> prints; an unescaped one fails the restore).
@@ -503,15 +506,17 @@ public static class NetConfig
         new("ip", $"rule del fwmark {AppLocalSelector} priority {Rt.PrioAppTunnel} lookup {Rt.Table}", Quiet: true, UntilFails: true),
     ];
 
-    /// <summary>Install the app-mode chains (Linux, needs CAP_NET_ADMIN). Throws with the failing command's stderr.</summary>
-    public static void SetupAppMode(string iface, IPAddress overlayIp)
+    /// <summary>Install the app-mode chains (Linux, needs CAP_NET_ADMIN). <paramref name="ipv6"/> false (#451 — a host
+    /// without a usable ip6tables, decided once per session by the leak guard's own probe) skips the IPv6 half whole:
+    /// no <see cref="AppV6Chain"/>, no OUTPUT hook into it. Throws with the failing command's stderr.</summary>
+    public static void SetupAppMode(string iface, IPAddress overlayIp, bool ipv6)
     {
         if (!OperatingSystem.IsLinux())
         {
             throw new PlatformNotSupportedException("per-app split tunnel needs Linux (iptables + cgroup v2)");
         }
 
-        RunAll(AppModeSetupCommands(iface, overlayIp));
+        RunAll(AppModeSetupCommands(iface, overlayIp, ipv6));
     }
 
     /// <summary>Best-effort app-mode teardown (never throws; no-op off Linux).</summary>
