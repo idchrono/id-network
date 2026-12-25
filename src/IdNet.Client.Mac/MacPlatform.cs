@@ -950,6 +950,55 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
         return null; // installed + restart triggered — the old instance exits itself as part of this
     }
 
+    // ---- root config home pin (issue #453) -----------------------------------------------------------------------
+
+    /// <summary>Root's config home on macOS — the LaunchDaemon's <see cref="ConfigPaths.Directory"/> base. A root run
+    /// started through sudo must not resolve the caller's <c>~/.config/idnet</c> (stock sudoers keeps <c>HOME</c>), so
+    /// <see cref="PinRootConfigHome"/> points <c>XDG_CONFIG_HOME</c> here for every root run unless it was set on purpose.</summary>
+    internal const string RootConfigHome = "/var/root/.config";
+
+    /// <summary>Pins a root process's config home to <see cref="RootConfigHome"/> by setting <c>XDG_CONFIG_HOME</c> —
+    /// the one pin that moves <see cref="ConfigPaths"/>, the instance socket and the pf temp directory together (they
+    /// all resolve <c>$XDG_CONFIG_HOME/idnet</c>), whatever <c>HOME</c> says. An explicit <c>XDG_CONFIG_HOME</c> (the
+    /// operator asked for another directory) or a non-root process wins untouched: both return null and change nothing.</summary>
+    internal static string? PinRootConfigHome(bool isRoot)
+    {
+        if (!isRoot || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("XDG_CONFIG_HOME")))
+        {
+            return null;
+        }
+
+        Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", RootConfigHome);
+        return RootConfigHome;
+    }
+
+    /// <summary>Issue #453: after the pin a root run reads <see cref="ConfigPaths.Directory"/> from
+    /// <c>/var/root/.config/idnet</c> — but an earlier sudo run (before the fix) left its profile in the caller's
+    /// <c>~/.config/idnet</c>. The pure check behind the start-up Warn: a hint naming both directories and the copy
+    /// command when the caller's directory holds a <c>profiles.json</c> the pinned one does not; null otherwise
+    /// (no leftover, nothing to copy, or the caller's home IS root's home — /var/root — which is not a leftover).
+    /// Never migrates: the profile is key material, the operator copies it.</summary>
+    internal static string? SudoProfileHint(string configDirectory, string? home, Func<string, bool> fileExists)
+    {
+        if (string.IsNullOrWhiteSpace(home))
+        {
+            return null;
+        }
+
+        var callerProfile = Path.Combine(home!, ".config", "idnet");
+        if (string.Equals(callerProfile.TrimEnd(Path.DirectorySeparatorChar), configDirectory.TrimEnd(Path.DirectorySeparatorChar), StringComparison.Ordinal))
+        {
+            return null; // home is /var/root — the pinned directory itself, nothing was left behind elsewhere
+        }
+
+        if (!fileExists(Path.Combine(callerProfile, "profiles.json")) || fileExists(Path.Combine(configDirectory, "profiles.json")))
+        {
+            return null;
+        }
+
+        return $"a profile was left in {callerProfile} by an earlier sudo run — this root run uses {configDirectory}; copy it with: sudo cp {callerProfile}/profiles.json {configDirectory}/profiles.json";
+    }
+
     // ---- service install / uninstall (spec #215) --------------------------------------------------------------
 
     /// <summary>The canonical installed name — the product installs every macOS client under exactly this name, so the

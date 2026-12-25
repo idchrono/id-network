@@ -1,4 +1,6 @@
 using IdNet.Client;
+using IdNet.Client.Mac;
+using IdNet.Core.Net;
 using Xunit;
 
 namespace IdNet.Tests;
@@ -90,6 +92,62 @@ public class ConfigPathsTests
         {
             Assert.Null(ConfigPaths.OverrideDirectory); // desktop runs never set it…
             Assert.Equal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "idnet"), ConfigPaths.Directory); // …and get exactly yesterday's resolution
+        });
+    }
+
+    [Fact]
+    public void Root_Pin_Moves_Every_Config_Consumer_To_Var_Root()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // the pin is macOS-only (issue #453); /var/root does not exist on a Windows runner
+        }
+
+        // sudo keeps HOME (stock sudoers env_keep) — the pin must move every consumer off it: ConfigPaths, the
+        // instance socket and the pf temp directory all resolve $XDG_CONFIG_HOME/idnet once it is set.
+        var fakeHome = Path.Combine(Path.GetTempPath(), "idnet-fake-home-" + Guid.NewGuid().ToString("N"));
+        var previousHome = Environment.GetEnvironmentVariable("HOME");
+        try
+        {
+            Environment.SetEnvironmentVariable("HOME", fakeHome);
+            WithXdg(null, () =>
+            {
+                Assert.Equal(MacPlatform.RootConfigHome, MacPlatform.PinRootConfigHome(isRoot: true));
+                Assert.Equal(MacPlatform.RootConfigHome, Environment.GetEnvironmentVariable("XDG_CONFIG_HOME"));
+                Assert.Equal(Path.Combine(MacPlatform.RootConfigHome, "idnet"), ConfigPaths.Directory);
+                Assert.Equal(Path.Combine(MacPlatform.RootConfigHome, "idnet", "ctl.sock"), UnixInstanceChannel.DefaultSocketPath());
+                Assert.Equal(Path.Combine(MacPlatform.RootConfigHome, "idnet"), PfAnchor.DefaultTempDirectory());
+            });
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("HOME", previousHome);
+        }
+    }
+
+    [Fact]
+    public void Root_Pin_Leaves_An_Explicit_Xdg_And_Non_Root_Runs_Alone()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // the pin is macOS-only (issue #453)
+        }
+
+        var xdg = Path.Combine(Path.GetTempPath(), "idnet-xdg-pin-" + Guid.NewGuid().ToString("N"));
+        WithXdg(xdg, () =>
+        {
+            // an explicit XDG_CONFIG_HOME was set on purpose — the pin returns null and changes nothing
+            Assert.Null(MacPlatform.PinRootConfigHome(isRoot: true));
+            Assert.Equal(xdg, Environment.GetEnvironmentVariable("XDG_CONFIG_HOME"));
+            Assert.Equal(Path.Combine(xdg, "idnet"), ConfigPaths.Directory);
+        });
+
+        WithXdg(null, () =>
+        {
+            // a non-root process keeps today's resolution — no pin, no environment change
+            Assert.Null(MacPlatform.PinRootConfigHome(isRoot: false));
+            Assert.Null(Environment.GetEnvironmentVariable("XDG_CONFIG_HOME"));
+            Assert.Equal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "idnet"), ConfigPaths.Directory);
         });
     }
 
