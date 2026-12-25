@@ -24,11 +24,11 @@ namespace IdNet.Client.Mac;
 ///   <c>0.0.0.0/1 + 128.0.0.0/1</c> split (all of IPv4 without touching the real default route) plus a host
 ///   route for the server out the physical gateway, which is Darwin's answer to the Linux fwmark escape — hence
 ///   the server and overlay addresses this platform insists on.</item>
-/// <item>Exit node — a marker block in /etc/pf.conf (<see cref="PfNat"/>): NATs the overlay space out the WAN interface and passes its flows, plus ip forwarding on. The pf twin of Linux' iptables MASQUERADE; needs root (the client already is).</item>
+/// <item>Exit node — the runtime pf anchor com.apple/000.idnet-nat (<see cref="PfNat"/>): NATs the overlay space out the WAN interface and passes its flows, plus ip forwarding on. The pf twin of Linux' iptables MASQUERADE; needs root (the client already is).</item>
 /// <item>DNS redirection (per-domain exit routing) — NOT pf (spec #322): the active network service's DNS server list is
 ///   pointed at this machine's loopback resolver, which then holds <c>:53</c> (<see cref="MacDnsOverride"/>,
-///   <see cref="MacResolverBind"/>). The old marker block in /etc/pf.conf (<see cref="PfDnsRedirect"/>) is only FLUSHED by
-///   <see cref="CleanupRouting"/> now — a child anchor under <c>com.apple/*</c> was never evaluated, and even an attached
+///   <see cref="MacResolverBind"/>). The retired pf redirect (<see cref="PfDnsRedirect"/>) is cleanup only: <see cref="CleanupRouting"/> flushes its
+///   com.apple/000.idnet-dns anchor and strips a pre-#254 marker block — a child anchor under <c>com.apple/*</c> was never evaluated, and even an attached
 ///   <c>rdr</c> missed mDNSResponder, which queries its own upstreams rather than loopback. Needs root (the client already is).</item>
 /// <item>App identity (traffic-rule app groups, plan macos-app-groups) — no cgroups, no fwmark and pf cannot match a process, so the
 ///   app is named per flow on the packet that already reached the utun: the kernel's PCB list gives the socket's owner pid
@@ -688,15 +688,15 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
 
     /// <summary>Everything <see cref="CleanupRouting"/> drained before spec #322 minus the leak guard — the routing rules,
     /// the pf NAT / app-direct blocks and the per-destination, provider and direct host routes.
-    /// Spec #319: the guard's marker block is NOT removed here — every automatic drain runs through CleanupRouting, and a
+    /// Spec #319: the guard anchor (com.apple/000.idnet) is NOT flushed here — every automatic drain runs through CleanupRouting, and a
     /// standing block belongs to a standing connect desire; the manual cleanup-routing lifts it via <see cref="Remove"/> (the
     /// <see cref="IClientPlatform.CleanupLeakGuardDebris"/> default).</summary>
-    private void CleanupHostState() { NetConfig.CleanupRouting(); PfNat.Remove(); PfAppDirect.Remove(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); DirectEndpointRoutes.CleanupLeftovers(this); } // + DoH provider host routes (plan client-dns-modes); the pf marker blocks a killed run left behind (exit-node NAT, app-direct relay — plan macos-app-groups) and per-destination host routes (plan local-exit-node)
+    private void CleanupHostState() { NetConfig.CleanupRouting(); PfNat.Remove(); PfAppDirect.Remove(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); DirectEndpointRoutes.CleanupLeftovers(this); } // + DoH provider host routes (plan client-dns-modes); the exit-NAT anchor and a stale app-direct marker pair a killed run left behind (plan macos-app-groups) and per-destination host routes (plan local-exit-node)
 
-    // ---- leak guard (plan leak-guard-desktop): the pf marker block in /etc/pf.conf. Install throws (and restores the file)
-    // on validation failure; Remove is the manual guard drain (CleanupRouting never touches it, #319); GuardInstalled is the marker read.
+    // ---- leak guard (plan leak-guard-desktop): the runtime pf anchor com.apple/000.idnet (#254). Install loads it and reads
+    // it back (a failed read-back flushes it and throws); Remove is the manual guard drain (CleanupRouting never touches it, #319); GuardInstalled reads the anchor from the kernel.
     public void Install(GuardPolicy policy) => PfLeakGuard.Install(policy);
-    public void Refresh(GuardPolicy policy) => PfLeakGuard.Install(policy); // strip-first rewrite — the utun name follows the live session
+    public void Refresh(GuardPolicy policy) => PfLeakGuard.Install(policy); // the anchor load replaces the previous rules — the utun name follows the live session
     public bool Remove() => PfLeakGuard.Remove(); // spec #349: the verified result rides the seam — false means the anchor read-back still shows the deny
     public bool GuardInstalled => PfLeakGuard.IsInstalled();
 
