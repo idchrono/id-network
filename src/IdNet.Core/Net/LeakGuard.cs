@@ -199,7 +199,7 @@ public static class LeakGuard
 
         rules.Add($"-t filter -A {chain} -d 255.255.255.255/32 -j ACCEPT");
         rules.Add($"-t filter -A {chain} -d 224.0.0.0/4 -j ACCEPT");
-        rules.Add($"-t filter -A {chain} -p udp --sport 67 --dport 68 -j ACCEPT"); // DHCP lease renewal
+        rules.Add($"-t filter -A {chain} -p udp --sport 68 --dport 67 -j ACCEPT"); // the client's unicast DHCP renewal (RFC 2131 §4.4.5) to a server outside the LAN allow (relayed DHCP); the broadcast stages ride 255.255.255.255/32 (#450)
         rules.Add($"-t filter -A {chain} -m mark --mark 0x{MeshNode.SocketMark:x}/0xffffffff -j ACCEPT"); // idnet's own sockets (the DnsRedirect exemption)
         rules.Add($"-t filter -A {chain} -m mark --mark 0x{Rt.AppLocalMark:x}/0xffffffff -j ACCEPT"); // the "this device" app groups (issue #418): IDNETAPP marks their packets 0x4946 and the rule at 98 routes them out of the physical interface — without this ACCEPT they reach the catch-all DROP while the guard stands
         foreach (var ip in servers)
