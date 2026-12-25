@@ -831,7 +831,7 @@ public sealed class FullTunnelEngineTests
 
     private static int CountLog(string prefix) => AppLog.Entries().Count(e => e.Message.StartsWith(prefix, StringComparison.Ordinal));
 
-    private static string TempFile() => Path.Combine(Path.GetTempPath(), $"idnet-fulltunnel-{Guid.NewGuid():N}.json");
+    private static string TempFile() => Path.Combine(TestTempDir.Create("fulltunnel"), $"idnet-fulltunnel-{Guid.NewGuid():N}.json");
 
     private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken ct, int timeoutMs = 5_000)
     {

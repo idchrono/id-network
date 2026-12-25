@@ -6,6 +6,9 @@ tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
 generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T21:50:13Z }
 sources:
+  - id: spec-504
+    resource: https://github.com/idchrono/id-network/issues/504
+    title: 'Tests: temp-file classes fail without a TMPDIR pin — state files sit directly in the root-owned /tmp — give each test its own owned subdir'
   - id: spec-463
     resource: https://github.com/idchrono/id-network/issues/463
     title: 'Docs: INSTALL.md, README.md and deploy-run.md imply the install scripts verify the release — state that they check SHA-256 only'
@@ -345,7 +348,9 @@ the pinned gh CLI step (a sha256-checked tarball of gh 2.108.0 installed into a 
 only when `PATH` lacks `gh` — the fleet does not guarantee it; it runs before the guards, so a bad install fails the
 run before the build starts) → `dotnet test tests/IdNet.Tests -c Release` + the two vitest suites +
 `scripts/tests/run-all.sh` (the release gate — the SDK from `global.json`, Node 24; `TMPDIR` is pinned to the
-runner-owned temp dir so the profile-store tests' 0700 chmod never lands on the root-owned `/tmp`) → the APK release
+runner-owned temp dir as a belt-and-braces — since [#504](https://github.com/idchrono/id-network/issues/504) every
+state-file test fixture creates its own owned subdirectory under the temp root (`TestTempDir`), so the stores' 0700
+dir chmods never target the temp root itself and the suite passes pinned or unpinned) → the APK release
 keystore is decoded from `IDNET_ANDROID_KEYSTORE_B64` into `$RUNNER_TEMP/idnet-release.p12` under `umask 077` (an
 unset secret or an empty result → `::error::`, the run fails) → ONE
 `./scripts/build.sh --release --version "$TAG" --android --sign-android --out release` pass (the 6 canonical

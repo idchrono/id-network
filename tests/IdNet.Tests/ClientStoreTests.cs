@@ -12,7 +12,7 @@ public class ClientStoreTests
 {
     private static readonly KeyPair ServerKey = KeyPair.Generate(); // the server static key (production: server-key.json)
 
-    private static string TempPath() => Path.Combine(Path.GetTempPath(), $"idnet-clients-{Guid.NewGuid():N}.json");
+    private static string TempPath() => Path.Combine(TestTempDir.Create("clients"), $"idnet-clients-{Guid.NewGuid():N}.json");
 
     private static ClientStore NewStore(string? path, int tcpPort = 7443, int udpPort = 7443) => new(path, ServerKey.Public, tcpPort, udpPort);
 

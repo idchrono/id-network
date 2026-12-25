@@ -31,7 +31,7 @@ public sealed class EngineSetupCancellationTests
         }
     }
 
-    private static string TempFile(string prefix) => Path.Combine(Path.GetTempPath(), $"idnet-{prefix}-{Guid.NewGuid():N}.json");
+    private static string TempFile(string prefix) => Path.Combine(TestTempDir.Create(prefix), $"idnet-{prefix}-{Guid.NewGuid():N}.json");
 
     /// <summary>The OS layer under test: records every kernel-facing call in order, and can park the three setup
     /// steps this issue is about on gates the test controls (<see cref="ConfigureInterface"/>,

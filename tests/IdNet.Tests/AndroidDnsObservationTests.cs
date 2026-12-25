@@ -107,7 +107,7 @@ public sealed class AndroidDnsObservationTests
         return engine;
     }
 
-    private static string TempFile() => Path.Combine(Path.GetTempPath(), $"idnet-android-observation-{Guid.NewGuid():N}.json");
+    private static string TempFile() => Path.Combine(TestTempDir.Create("android-observation"), $"idnet-android-observation-{Guid.NewGuid():N}.json");
 
     private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken ct, int timeoutMs = 5_000)
     {

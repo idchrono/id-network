@@ -20,7 +20,7 @@ namespace IdNet.Tests;
 /// one and reappear on no save.</summary>
 public class RoutingSettingsTests
 {
-    private static string TempPath(string tag = "routing") => Path.Combine(Path.GetTempPath(), $"idnet-test-{tag}-{Guid.NewGuid():N}.json");
+    private static string TempPath(string tag = "routing") => Path.Combine(TestTempDir.Create(tag), $"{tag}-{Guid.NewGuid():N}.json");
 
     private static RR Row(string id, string kind, string match, string action, string? node = null, bool? enabled = null) =>
         new(id, kind, match, action, node, enabled);

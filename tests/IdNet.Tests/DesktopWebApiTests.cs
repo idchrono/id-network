@@ -21,6 +21,7 @@ public class DesktopWebApiTests : IAsyncLifetime
 {
     private const string Token = "test-client-token";
 
+    private readonly string _dir;
     private readonly string _profilesPath;
     private readonly string _routingPath;
     private readonly string _statsPath;
@@ -32,11 +33,11 @@ public class DesktopWebApiTests : IAsyncLifetime
 
     public DesktopWebApiTests()
     {
-        var tmp = Path.Combine(Path.GetTempPath(), "idnet-test-" + Guid.NewGuid().ToString("N"));
-        _profilesPath = tmp + "-profiles.json";
-        _routingPath = tmp + "-routing.json";   // same for routing: /api/routing writes must never touch the real user's file
-        _statsPath = tmp + "-stats.json";       // same for stats: the idle-shape test must not read (nor flush into) an installed client's counters
-        _app = TestClientApp.Create(_profilesPath, statsPath: _statsPath, routingPath: _routingPath, updateSettingsPath: tmp + "-update-settings.json");
+        _dir = TestTempDir.Create("webapi");
+        _profilesPath = Path.Combine(_dir, "profiles.json");
+        _routingPath = Path.Combine(_dir, "routing.json");   // same for routing: /api/routing writes must never touch the real user's file
+        _statsPath = Path.Combine(_dir, "stats.json");       // same for stats: the idle-shape test must not read (nor flush into) an installed client's counters
+        _app = TestClientApp.Create(_profilesPath, statsPath: _statsPath, routingPath: _routingPath, updateSettingsPath: Path.Combine(_dir, "update-settings.json"));
     }
 
     public Task InitializeAsync()
@@ -52,9 +53,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         _http.Dispose();
         await _web.DisposeAsync();
         _app.Dispose(); // stops the settings-file watchers (routing)
-        try { File.Delete(_profilesPath); } catch { /* temp cleanup */ }
-        try { File.Delete(_routingPath); } catch { /* temp cleanup */ }
-        try { File.Delete(_statsPath); } catch { /* temp cleanup */ }
+        try { Directory.Delete(_dir, recursive: true); } catch { /* temp cleanup */ }
     }
 
     private Task<HttpResponseMessage> SendAsync(HttpMethod m, string path, object? body = null, string? rawBody = null)

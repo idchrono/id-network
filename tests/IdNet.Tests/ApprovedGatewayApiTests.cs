@@ -114,7 +114,7 @@ public class ApprovedGatewayApiTests : IAsyncLifetime
     public void Old_Clients_Json_Without_The_Field_Loads_As_Not_Approved()
     {
         // A clients.json written BEFORE #213: no approvedGateway field anywhere in the row.
-        var path = Path.Combine(Path.GetTempPath(), $"idnet-clients-{Guid.NewGuid():N}.json");
+        var path = Path.Combine(TestTempDir.Create("clients"), $"idnet-clients-{Guid.NewGuid():N}.json");
         File.WriteAllText(path, """
             { "clients": [ { "clientId": "c-legacy01", "name": "old-router", "nodeIdHex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "pubKeyHex": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "createdAtUtc": "2026-01-01T00:00:00Z", "revoked": false } ] }
             """);
