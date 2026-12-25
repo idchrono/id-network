@@ -4,8 +4,11 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (Overview · Logs · Access · Maintenance), the embedded mesh node as the mesh''s built-in internet exit (always-claimed gateway role, effective on approval), SQLite logging/metrics, data-dir backups and its own self-update from GitHub Releases (it hosts no client downloads since #461).'
 tags: [server, coordination, registry, backups, mesh-node]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T17:24:18Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T00:25:28Z }
 sources:
+  - id: spec-444
+    resource: https://github.com/idchrono/id-network/issues/444
+    title: 'Install: install-service and restore report success while the unit crash-loops — check the unit stays running, exit 1 with a journalctl hint'
   - id: spec-438
     resource: https://github.com/idchrono/id-network/issues/438
     title: 'Server: SIGTERM is swallowed while the web UI runs and skips the orderly shutdown without it — handle SIGTERM like Ctrl+C'
@@ -887,7 +890,10 @@ unchanged form toasts **nothing to save** without a round trip. Endpoints
 **Restore is a host-side operation, not a server API**: copy the archive to the host and run
 `sudo idnet-server restore <archive>.tar.gz` — stop the unit, **safety-copy** the data dir to
 `/var/lib/idnet.pre-restore-<stamp>`, extract the archive into it, fix ownership (the service user from the installed
-unit), start. Restoring an *older*
+unit), start. Since #444 the start is verified, not best effort: the unit goes through the installer's shared health
+check (`ServiceHealth` — active, then still `active/running` with the same `MainPID`/`NRestarts` across a 5 s settle
+window), and a unit that does not stay running fails the restore with exit 1 and stderr naming the safety copy and a
+`journalctl -u <unit>` hint, instead of reporting success over a down service. Restoring an *older*
 backup is supported (it is just a newer copy of an older state). Since plan #82 the Backups page intro names the
 command (`sudo idnet-server restore <archive>.tar.gz` with the effect spelled out) — the UI still
 does not restore, it just stops leaving the operator guessing where restoring happens. See

@@ -4,11 +4,14 @@ title: Deploy and run
 description: 'End-to-end deployment: server install (INSTALL.md one-liner or install-service by hand), the GitHub Actions release (the official update feed — the only update source since spec #461; the one-time manifest-key and APK release keystore mint, spec #405), VPS hardening, client join, verification, revocation, transport and log-level choice, backups, update/rollback (the server updates itself from the web UI), and the one-time move to GitHub-only updates (#461).'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T19:15:01Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T00:25:28Z }
 sources:
   - id: spec-497
     resource: https://github.com/idchrono/id-network/issues/497
     title: 'Release: drop the develop→prerelease channel — only master tags publish, and the two existing prereleases are deleted'
+  - id: spec-444
+    resource: https://github.com/idchrono/id-network/issues/444
+    title: 'Install: install-service and restore report success while the unit crash-loops — check the unit stays running, exit 1 with a journalctl hint'
   - id: spec-441
     resource: https://github.com/idchrono/id-network/issues/441
     title: 'Install: systemd Environment= values and the web.env token are written unescaped — quote and %-escape them, refuse control characters'
@@ -435,7 +438,10 @@ to publish to it.
   updates but not install them), creates `/var/lib/idnet` + `bundle-extract`, the optional `/etc/idnet/web.env` (0600;
   the token comes from `--web-token-stdin` — or `--web-token-file` — never argv, #211), the `idnet-server.service` unit
   (rendered by the shared `IdNet.Core.Install.SystemdUnit`; the root unit carries `ReadWritePaths=<prefix>` so the
-  server can replace its own binary), then `daemon-reload` + `enable --now` and a bounded `is-active` wait.
+  server can replace its own binary), then `daemon-reload` + `enable --now` and a post-start health check (#444): a
+  bounded `is-active` poll, then two `systemctl show` samples five seconds apart that must agree on `active/running`
+  with the same `MainPID` and `NRestarts` — a unit that never activates, or that crash-loops in between, fails the run
+  (exit 1, stderr names `journalctl -u <unit>`) instead of printing the success line.
   `--web-port [PORT]` / `--web-port off`, `--trust-proxy` (repeatable), `--tcp`, `--udp`, `--data`, `--run-as`,
   `--prefix`, `--unit`, `--force`, `--dry-run`; the retired `--dl` / `--no-dl` / `--dl-dir DIR` are accepted and
   ignored with a warning. Re-running it **updates the binary and restarts the service while keeping state, unit and
