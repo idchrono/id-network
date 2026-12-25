@@ -225,6 +225,12 @@ export const ConnectionHero: Story = { render: () => <Providers page="connection
 // plan #196: the Connecting frame — the hero's toggle is an active "Disconnect" aborting the attempt, never a dead "Connecting…".
 const CONNECTING: Partial<StateFrame> = { state: "connecting", status: "connecting to mesh-control.example-company-infrastructure.net (control :443, data udp :51820)…", overlayIp: null };
 export const ConnectionConnecting: Story = { name: "Connection — connecting (active Disconnect)", render: () => <Providers page="connection" st={CONNECTING}><ConnectionPage hidden={false} /></Providers> };
+// Issue #456: the hero's badge, restore button and LAN-only route key on st.leakGuard, not on the error state —
+// the two lost-connection shapes the guard frame and a guard-less host each produce.
+const GUARD_BLOCKING: Partial<StateFrame> = { state: "idle", status: "leak guard active — internet blocked, retrying", leakGuard: true, overlayIp: null, activeGateway: null, appSlotOverflow: null };
+export const ConnectionLeakGuardBlocking: Story = { name: "Connection — leak guard blocking (idle)", render: () => <Providers page="connection" st={GUARD_BLOCKING}><ConnectionPage hidden={false} /></Providers> };
+const LOST_NO_GUARD: Partial<StateFrame> = { state: "idle", status: "error: reconnect failed after 20 attempts — press Connect", leakGuard: false, overlayIp: null, activeGateway: null, appSlotOverflow: null };
+export const ConnectionLostNoGuard: Story = { name: "Connection — connection lost (no guard)", render: () => <Providers page="connection" st={LOST_NO_GUARD}><ConnectionPage hidden={false} /></Providers> };
 export const UpdatePanelOffer: Story = { name: "UpdatePanel — offer", render: () => <Providers page="connection"><UpdatePanel /></Providers> };
 export const UpdatePanelUpToDate: Story = { name: "UpdatePanel — up to date", render: () => <Providers page="connection" update={UP_TO_DATE}><UpdatePanel /></Providers> };
 export const UpdatePanelError: Story = { name: "UpdatePanel — error", render: () => <Providers page="connection" update={ERRORED}><UpdatePanel /></Providers> };

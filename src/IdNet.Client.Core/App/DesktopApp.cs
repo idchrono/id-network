@@ -311,12 +311,13 @@ public sealed class DesktopApp
 
     /// <summary>Raised once per doctor check reaching a terminal status while a run started through POST /api/diag/run progresses
     /// (plan diagnostics-doctor-page task 06): <c>Web/Api/EventStreams</c> bridges these onto the SSE channel as tiny "diag-progress"
-    /// frames so the SPA flips rows live. Emitted on runner threads; subscribers must not assume any particular thread.</summary>
-    public event Action<string, DiagStatus>? DiagProgressChanged;
+    /// frames ({ runId, checkId, status } — issue #459: the run id lets the SPA drop the frames of a run whose report it already
+    /// rendered) so the SPA flips rows live. Emitted on runner threads; subscribers must not assume any particular thread.</summary>
+    public event Action<DiagProgress>? DiagProgressChanged;
 
     /// <summary>Fires one <see cref="DiagProgressChanged"/> frame — handed to <c>DiagRunner.TryStart</c> as its progress callback by
     /// the diag API. Best-effort by contract: the runner already swallows subscriber exceptions.</summary>
-    internal void ReportDiagProgress(string checkId, DiagStatus status) => DiagProgressChanged?.Invoke(checkId, status);
+    internal void ReportDiagProgress(DiagProgress p) => DiagProgressChanged?.Invoke(p);
 
     /// <summary>Raised once per route-trace step change while POST /api/diag/trace runs (spec #300): (step, status) — steps
     /// <c>dns</c> / <c>route</c> / <c>probe</c> / <c>verdict</c>, statuses <c>running</c> / <c>pass</c> / <c>warn</c> / <c>fail</c> /

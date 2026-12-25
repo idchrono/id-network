@@ -256,4 +256,24 @@ describe("a replacement card states the consequence (plan #197)", () => {
         await settle();
         expect(document.querySelector("#modal-card")?.textContent ?? "").not.toContain("previous config");
     });
+
+    it("an expired replacement card points at the device row and offers no regenerate", async () => {
+        // #457: the re-issue endpoint refuses a joined device without the explicit replace intent, and a
+        // replacement keeps its overlay IP — so the button the plan #82 test drives could only ever toast the
+        // 409. The expired replacement card names the row's confirmed path instead and carries no button.
+        const net = stubServer();
+        render(createElement(AdminProvider, null, createElement(ConfirmProvider, null,
+            createElement(DeviceAddedCard, { resp: EXPIRED, replaced: true }))));
+        await settle();
+        expect(cardTitle()).toBe("device added — phone");
+        expect(document.querySelector("#modal-card p.error")?.textContent).toBe("expired — regenerate the join link from the device row");
+        const labels = [...document.querySelectorAll<HTMLButtonElement>("#modal-card button")].map((b) => b.textContent);
+        expect(labels).not.toContain("regenerate join link"); // the plan #82 test's idiom: no CTA on this card
+        expect(net.mock.calls.some(([p, init]) => String(p) === "/api/clients/c001/join-link" && (init as RequestInit | undefined)?.method === "POST")).toBe(false);
+        // #457: the dead link's close gate asks nothing — the countdown already says it is worthless (the
+        // unmount itself is the store's expired-close path, proven by the plain card's full-app test above).
+        fireEvent.keyDown(document, { key: "Escape" });
+        await settle();
+        expect(document.querySelector("#confirm-message")).toBeNull();
+    });
 });

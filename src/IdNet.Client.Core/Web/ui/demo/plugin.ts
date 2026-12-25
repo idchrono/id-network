@@ -7,6 +7,7 @@
 //   IDNET_UI_DEMO_TABLE=empty|blacklist|whitelist npm run dev:demo (the routing table seed — fixtures.ts, plan one-routing-table #283; default blacklist)
 //   IDNET_UI_DEMO_UPDATES=available|staged|up-to-date|error|not-newer|unreachable|no-artifact npm run dev:demo (the Updates snapshot state — fixtures.ts demoUpdate, plan #183; spec #301 adds the three no-offer outcomes; default available)
 //   IDNET_UI_DEMO_CONNECTING=1 npm run dev:demo (boot mid-CONNECT-ATTEMPT — plan #196: the hero toggle is a live "Disconnect"; Disconnect answers like the host and lands on idle through the engine's "disconnecting…")
+//   IDNET_UI_DEMO_LOST=guard|plain npm run dev:demo (the hero's lost-connection boots — issue #456: "guard" the standing OS block, the host's projected "leak guard active — internet blocked, retrying" status with leakGuard true; "plain" a guard-less host whose reconnect budget is exhausted, the engine's raw "error: … press Connect" with leakGuard false. Both answer an explicit Disconnect by lifting leakGuard, like the host; the button press in "guard" lands on a guard-lifted idle hero)
 //   IDNET_UI_DEMO_AUTOUPDATE=on|off|pinned npm run dev:demo (the auto-update switch — fixtures.ts demoUpdate, issue #183; default off)
 //   IDNET_UI_DEMO_LEAKGUARD=on npm run dev:demo (the leak-guard opt-in toggle — fixtures.ts demoLeakGuard, issue #490; default off)
 //   IDNET_UI_DEMO_TEMP=none npm run dev:demo (the Diagnostics → Storage inventory starts empty — fixtures.ts demoTemp, spec #237 S3; default: debris in all three classes)
@@ -30,8 +31,8 @@
 // (domain regex / ip CIDR / app id, in table order), or the Default answer when none does.
 // Not emulated: the Android native bridge (/__idnet/*), self-update.
 import type { Connect, Plugin } from "vite";
-import { createDemoState, demoResetState, demoTrace, demoTraceReport, demoTraceState, logText, parseTraceTarget, RESET_LEFTOVERS_DETAIL, RESET_SUCCESS_DETAIL, statsFrame, type DemoLogEntry, type DemoState } from "./fixtures";
-import type { PlatformInfo, Profile, RouteTrace, WireRule } from "../src/types";
+import { createDemoState, demoDiagReport, demoResetState, demoTrace, demoTraceReport, demoTraceState, logText, parseTraceTarget, RESET_LEFTOVERS_DETAIL, RESET_SUCCESS_DETAIL, statsFrame, type DemoLogEntry, type DemoState } from "./fixtures";
+import type { DiagRunReport, PlatformInfo, Profile, RouteTrace, WireRule } from "../src/types";
 
 type Req = Connect.IncomingMessage;
 type Res = Parameters<Connect.NextHandleFunction>[1];
@@ -261,7 +262,7 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
         }, 400);
         return [202, { ok: true }];
       }
-      s.st = { ...s.st, state: res === "connect" ? "connected" : "idle", status: res === "connect" ? "connected" : "idle" };
+      s.st = { ...s.st, state: res === "connect" ? "connected" : "idle", status: res === "connect" ? "connected" : "idle", ...(res === "disconnect" && { leakGuard: false }) }; // issue #456: an explicit Disconnect lifts the guard, as the host does — the idle frames below never claim a block the press just removed
       broadcastState();
       return [200, {}];
     }
@@ -364,11 +365,27 @@ export default function demoPlugin(): Plugin {
     const host = s.profiles[0]?.host ?? "mesh-control.example";
     s.st = { ...s.st, state: "connecting", status: `connecting to ${host} (control :443, data udp :51820)…`, overlayIp: null, activeGateway: null, leakGuard: true, appSlotOverflow: null }; // spec #370: no session yet — the slot field answers null
   }
+  const lostBoot = process.env.IDNET_UI_DEMO_LOST;
+  if (lostBoot === "guard" || lostBoot === "plain") {
+    // issue #456: boot in the hero's lost-connection state — "guard": the OS block stands and the host projects its
+    // own status line over the engine's exhausted-budget "press Connect" text; "plain": a guard-less host (or a
+    // refused connect) whose raw engine error reaches the hero with no block behind it.
+    s.st = {
+      ...s.st,
+      state: "idle",
+      status: lostBoot === "guard" ? "leak guard active — internet blocked, retrying" : "error: reconnect failed after 20 attempts — press Connect",
+      leakGuard: lostBoot === "guard",
+      overlayIp: null,
+      activeGateway: null,
+      appSlotOverflow: null,
+    };
+  }
   const streams = new Set<Res>();
   const frame = (res: Res, event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   const broadcastState = () => streams.forEach((r) => frame(r, "state", s.st));
   let lastTrace: RouteTrace | null = null; // spec #300: only the last trace is kept — the report route renders it
   let traceRunning = false; // single flight, like the real tracer
+  let lastDiag: DiagRunReport | null = null; // issue #459: the doctor's last report — GET /api/diag/last answers it ({"never":true} before any run)
 
   const handler: Connect.NextHandleFunction = (req, res, next) => {
     const url = new URL(req.url ?? "/", "http://demo");
@@ -493,6 +510,29 @@ export default function demoPlugin(): Plugin {
           send(res, [200, lastTrace]);
         }, end + 350);
       });
+      return;
+    }
+
+    // Issue #459 — the doctor run. POST /api/diag/run streams a "diag-progress" frame ({runId, checkId, status}) per check of
+    // the fixture report while the run is in flight, then answers the report itself. The LAST frame goes out 300 ms AFTER the
+    // answer ON PURPOSE — a scripted reproduction of the race #459 fixed (the real host writes frames fire-and-forget behind a
+    // per-connection lock, so a late frame can reach the browser after the POST answer; the SPA drops it because the frame
+    // carries the run id). GET /api/diag/last answers the last report, or {"never": true} before any run.
+    if (url.pathname === "/api/diag/run" && req.method === "POST") {
+      const report = demoDiagReport();
+      const progress = (checkId: string, status: string) => streams.forEach((r) => frame(r, "diag-progress", { runId: report.runId, checkId, status }));
+      const checks = report.layers.flatMap((l) => l.checks);
+      const last = checks[checks.length - 1]!;
+      checks.slice(0, -1).forEach((c, i) => setTimeout(() => progress(c.id, c.status), 120 * (i + 1)));
+      setTimeout(() => {
+        lastDiag = report;
+        send(res, [200, report]);
+        setTimeout(() => progress(last.id, last.status), 300); // the deliberately late frame — the drop under test (#459)
+      }, 120 * checks.length + 150);
+      return;
+    }
+    if (url.pathname === "/api/diag/last" && (req.method ?? "GET") === "GET") {
+      send(res, lastDiag ? [200, lastDiag] : [200, { never: true }]);
       return;
     }
 

@@ -38,10 +38,12 @@ public static class EventStreams
         // "update" frame so the Updates card refetches immediately instead of waiting for its 10 s poll (plan update-push-on-publish).
         var onUpdate = new Action(() => onFrame("update", UpdateJson(app)));
         app.Updates.StateChanged += onUpdate;
-        // Doctor run progress (plan diagnostics-doctor-page task 06): one tiny {"checkId","status"} frame per check reaching a terminal
-        // status, so the Diagnostics page flips rows live while POST /api/diag/run is still in flight. Listeners that vanished mid-run
+        // Doctor run progress (plan diagnostics-doctor-page task 06): one tiny {"runId","checkId","status"} frame per check reaching a
+        // terminal status, so the Diagnostics page flips rows live while POST /api/diag/run is still in flight. The run id (issue #459)
+        // is the report's own — the SPA drops the frames of a run whose report it has already rendered (a frame queued behind a stats
+        // write used to reach the browser after the POST answer and lock Run for a minute). Listeners that vanished mid-run
         // are irrelevant — the runner swallows callback exceptions, and here an unwritable socket simply drops the frame.
-        var onDiagProgress = new Action<string, DiagStatus>((checkId, status) => onFrame("diag-progress", DiagProgressJson(checkId, status)));
+        var onDiagProgress = new Action<DiagProgress>((p) => onFrame("diag-progress", DiagProgressJson(p)));
         app.DiagProgressChanged += onDiagProgress;
         // Route trace progress (spec #300): one tiny {"step","status"} frame per trace step change while POST /api/diag/trace runs.
         var onTraceProgress = new Action<string, string>((step, status) => onFrame("trace-progress", TraceProgressJson(step, status)));
@@ -79,8 +81,9 @@ public static class EventStreams
     public static string UpdateJson(DesktopApp app) => Serialize(UpdatesApi.Snapshot(app));
 
     /// <summary>The "diag-progress" frame payload (plan diagnostics-doctor-page task 06): deliberately tiny — the SPA refetches the
-    /// full report from GET /api/diag/last when the run ends, these frames only drive live row flips.</summary>
-    public static string DiagProgressJson(string checkId, DiagStatus status) => Serialize(new { checkId, status });
+    /// full report from GET /api/diag/last when the run ends, these frames only drive live row flips. The runId (issue #459) is the
+    /// report's own, so the SPA drops a late frame of a run whose report it has already rendered.</summary>
+    public static string DiagProgressJson(DiagProgress p) => Serialize(new { p.RunId, p.CheckId, p.Status });
 
     /// <summary>The "trace-progress" frame payload (spec #300): { step, status } — the SPA flips its step list live and takes the
     /// full trace from the POST's own response.</summary>

@@ -106,7 +106,7 @@ public class DiagnosticsApiTests
             new ScriptedCheck("h1", DiagLayer.Health, DiagStatus.Pass),
         ]);
 
-        var res = await DiagApi.RunAsync(runner, () => DiagContext.Empty, (id, status) => { lock (seen) { seen.Add((id, status)); } });
+        var res = await DiagApi.RunAsync(runner, () => DiagContext.Empty, (p) => { lock (seen) { seen.Add((p.CheckId, p.Status)); } });
 
         Assert.Equal(ApiStatus.Ok, res.Status);
         lock (seen)
@@ -120,8 +120,8 @@ public class DiagnosticsApiTests
     [Fact]
     public void EventStreams_DiagProgressFrame_Is_Tiny_CamelCase()
     {
-        using var doc = JsonDocument.Parse(EventStreams.DiagProgressJson("mesh-dns", DiagStatus.Warn));
-        Assert.Equal("""{"checkId":"mesh-dns","status":"warn"}""", doc.RootElement.GetRawText());
+        using var doc = JsonDocument.Parse(EventStreams.DiagProgressJson(new DiagProgress("run-1", "mesh-dns", DiagStatus.Warn)));
+        Assert.Equal("""{"runId":"run-1","checkId":"mesh-dns","status":"warn"}""", doc.RootElement.GetRawText());
     }
 
     // ---- end-to-end through the desktop adapter ----------------------------------------------------
@@ -159,10 +159,13 @@ public class DiagnosticsApiTests
 
         using var frame = JsonDocument.Parse(data);
         Assert.True(frame.RootElement.TryGetProperty("checkId", out var idEl) && idEl.GetString()!.Length > 0);
-        Assert.True(frame.RootElement.TryGetProperty("status", out _)); // {"checkId","status"} only — tiny by contract
+        Assert.True(frame.RootElement.TryGetProperty("status", out _));
+        Assert.True(frame.RootElement.TryGetProperty("runId", out var frameRunId) && frameRunId.GetString()!.Length > 0); // #459: the frame carries the run's identity…
 
         var run = await runTask; // the same run that produced the frames answers with its full report
         Assert.Equal(HttpStatusCode.OK, run.StatusCode);
+        using var report = JsonDocument.Parse(await run.Content.ReadAsStringAsync().WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(report.RootElement.GetProperty("runId").GetString(), frameRunId.GetString()); // …and it IS the report's runId
     }
 
     [Fact]

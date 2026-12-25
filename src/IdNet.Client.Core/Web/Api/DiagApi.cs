@@ -18,7 +18,8 @@ namespace IdNet.Client.Web.Api;
 /// global cap (~20 s), so no separate deadline is needed here; a second concurrent run gets 409 with the canonical tiny { error } body
 /// while the first keeps going untouched. GET /api/diag/last answers the most recent completed report or { "never": true }. Progress
 /// travels over the existing SSE channel: every terminal check status fires <c>app.ReportDiagProgress</c>, which EventStreams bridges as
-/// a "diag-progress" frame ({ checkId, status }) — best-effort, a vanished listener never disturbs the run. Auth is inherited from the
+/// a "diag-progress" frame ({ runId, checkId, status } — the run id is the report's, so the SPA can drop the late frames of a run whose
+/// report it already rendered, issue #459) — best-effort, a vanished listener never disturbs the run. Auth is inherited from the
 /// host adapter like every other registry route; Android dispatches the same entries through its in-process table.</summary>
 internal static class DiagApi
 {
@@ -157,7 +158,7 @@ internal static class DiagApi
     /// <summary>The run pipeline split out for tests: single-flight start → await to completion → report body; a rejected concurrent
     /// start maps to HTTP 409 exactly as the plan pins. Exceptions from the runner itself (engine bugs only — checks never fault it,
     /// their failures become Fail results) propagate so the host answers 500 rather than masking a broken suite.</summary>
-    internal static async Task<ApiResponse> RunAsync(DiagRunner runner, Func<DiagContext> buildContext, Action<string, DiagStatus>? onProgress)
+    internal static async Task<ApiResponse> RunAsync(DiagRunner runner, Func<DiagContext> buildContext, Action<DiagProgress>? onProgress)
     {
         var task = runner.TryStart(buildContext(), onProgress);
         if (task is null)

@@ -56,13 +56,16 @@ public sealed class DiagRunner
 
     /// <summary>Kicks off a full layer-ordered run and returns its task — await it for the complete report (POST /api/diag/run does
     /// exactly that). Returns null instead of starting when another run is still in flight: single-flight, surfaced as HTTP 409 by
-    /// the API. <paramref name="onProgress"/> fires once per check reaching a terminal status (Skip included, so blocked layers grey
-    /// out live); calls are serialized under one lock, so subscribers need no locking of their own, and exceptions from them are
-    /// swallowed — a vanished SSE listener must never kill the diagnosis it was watching.</summary>
-    public Task<DiagRunReport>? TryStart(DiagContext ctx, Action<string, DiagStatus>? onProgress = null, CancellationToken ct = default)
+    /// the API. The run id is minted here — inside the single-flight lock, so every <paramref name="onProgress"/> callback and the
+    /// report itself carry the SAME id (issue #459: the SPA stamps late frames with it and drops the ones of a run whose report it
+    /// already rendered). <paramref name="onProgress"/> fires once per check reaching a terminal status (Skip included, so blocked
+    /// layers grey out live); calls are serialized under one lock, so subscribers need no locking of their own, and exceptions from
+    /// them are swallowed — a vanished SSE listener must never kill the diagnosis it was watching.</summary>
+    public Task<DiagRunReport>? TryStart(DiagContext ctx, Action<DiagProgress>? onProgress = null, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(ctx);
         var tcs = new TaskCompletionSource<DiagRunReport>(TaskCreationOptions.RunContinuationsAsynchronously);
+        string runId;
         lock (_flightGate)
         {
             if (_inFlight is not null)
@@ -70,19 +73,20 @@ public sealed class DiagRunner
                 return null; // busy — the caller answers 409
             }
 
+            runId = Guid.NewGuid().ToString("N");
             _inFlight = tcs.Task;
         }
 
-        _ = PumpAsync(tcs, ctx, onProgress, ct);
+        _ = PumpAsync(tcs, ctx, runId, onProgress, ct);
         return tcs.Task;
     }
 
     /// <summary>Drives one run to its report and publishes it (cache + clear in-flight) exactly once, whatever happens inside.</summary>
-    private async Task PumpAsync(TaskCompletionSource<DiagRunReport> tcs, DiagContext ctx, Action<string, DiagStatus>? onProgress, CancellationToken ct)
+    private async Task PumpAsync(TaskCompletionSource<DiagRunReport> tcs, DiagContext ctx, string runId, Action<DiagProgress>? onProgress, CancellationToken ct)
     {
         try
         {
-            var report = await RunLayersAsync(ctx, onProgress, ct).ConfigureAwait(false);
+            var report = await RunLayersAsync(ctx, runId, onProgress, ct).ConfigureAwait(false);
             lock (_flightGate)
             {
                 _inFlight = null;
@@ -104,7 +108,7 @@ public sealed class DiagRunner
         }
     }
 
-    private async Task<DiagRunReport> RunLayersAsync(DiagContext ctx, Action<string, DiagStatus>? onProgress, CancellationToken ct)
+    private async Task<DiagRunReport> RunLayersAsync(DiagContext ctx, string runId, Action<DiagProgress>? onProgress, CancellationToken ct)
     {
         var startedUtc = DateTime.UtcNow;
         var runSw = Stopwatch.StartNew();
@@ -141,7 +145,7 @@ public sealed class DiagRunner
                     {
                         var skipped = Result(c, DiagStatus.Skip, $"skipped — blocked by failed gate '{blockedBy}'", null, 0);
                         blocked.Add(skipped);
-                        Report(onProgress, progressGate, skipped);
+                        Report(onProgress, progressGate, runId, skipped);
                     }
                 }
 
@@ -153,7 +157,7 @@ public sealed class DiagRunner
                 var r = await RunOneAsync(c, ctx, ct, budgetCts, runSw).ConfigureAwait(false);
                 lock (progressGate)
                 {
-                    Report(onProgress, progressGate, r);
+                    Report(onProgress, progressGate, runId, r);
                     if (r.Status == DiagStatus.Fail && c.Gate && blockedBy is null)
                     {
                         blockedBy = r.Id; // first failed gate wins; same-layer siblings already ran and are kept as-is
@@ -182,7 +186,7 @@ public sealed class DiagRunner
             layers.Add(new DiagLayerReport(layer, rows));
         }
 
-        return new DiagRunReport(Guid.NewGuid().ToString("N"), startedUtc, runSw.Elapsed.TotalMilliseconds, layers);
+        return new DiagRunReport(runId, startedUtc, runSw.Elapsed.TotalMilliseconds, layers);
     }
 
     /// <summary>Runs one check under its per-check timeout inside the run's global budget. Every check starts through
@@ -241,7 +245,7 @@ public sealed class DiagRunner
             ? Result(check, DiagStatus.Skip, $"skipped — the global time budget ({_globalCap.TotalSeconds:0.#} s) ran out while it was still running", null, sw.Elapsed.TotalMilliseconds)
             : new DiagCheckResult(check.Id, check.Layer, check.Title, DiagStatus.Fail, $"timed out after {_perCheckTimeout.TotalSeconds:0.#} s", null, sw.Elapsed.TotalMilliseconds);
 
-    private static void Report(Action<string, DiagStatus>? onProgress, object progressGate, DiagCheckResult r)
+    private static void Report(Action<DiagProgress>? onProgress, object progressGate, string runId, DiagCheckResult r)
     {
         if (onProgress is null)
         {
@@ -250,7 +254,7 @@ public sealed class DiagRunner
 
         try
         {
-            onProgress(r.Id, r.Status);
+            onProgress(new DiagProgress(runId, r.Id, r.Status));
         }
         catch
         {

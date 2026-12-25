@@ -71,8 +71,11 @@ export interface Store {
   // Diagnostics (plan diagnostics-doctor-page task 08): a "diag-progress" SSE frame marks a doctor run active wherever it was
   // started (this tab's button or the CLI), and diagLive accumulates each check's latest terminal status so the page flips rows
   // live while POST /api/diag/run is still in flight. The page clears both via "diag-idle" once a completed report lands.
+  // Issue #459: diagDoneRunId remembers the runId of the report this page has rendered — a progress frame of THAT run arrived
+  // after its answer (the host pushes frames fire-and-forget) and must not re-arm the running state.
   diagRunning: boolean;
   diagLive: Record<string, DiagStatus>; // checkId → latest progress status since the run start ("diag-idle" resets it)
+  diagDoneRunId: string | null; // the rendered report's runId — "diag-progress" frames carrying it are dropped (null: none rendered yet)
   diagRunRequested: boolean; // plan 72-state-to-action task 01: the hero's one-shot "start a doctor run" hand-off — DiagnosticsPage
   // consumes (clears) it in an effect when it becomes visible and calls its own run() right away
   // Route trace (spec #300): each SSE "trace-progress" frame records its step's latest status while POST /api/diag/trace
@@ -193,6 +196,7 @@ export function initStore(): Store {
     updateRev: 0,
     diagRunning: false,
     diagLive: {},
+    diagDoneRunId: null,
     diagRunRequested: false,
     traceLive: {},
   };
@@ -243,7 +247,10 @@ export type Action =
   | { type: "update-changed" }
   // SSE "diag-progress" frame (plan diagnostics-doctor-page task 08): one doctor check reached a terminal status — mark a run active
   // (even when this tab didn't start it) and remember the flip for live row coloring; "diag-idle" resets both once the report lands.
-  | { type: "diag-progress"; checkId: string; status: DiagStatus }
+  // The optional runId (issue #459) is the run's identity — a frame of the run whose report already rendered is dropped; a frame
+  // without it (an older host) keeps the pre-#459 handling.
+  | { type: "diag-progress"; checkId: string; status: DiagStatus; runId?: string }
+  | { type: "diag-done"; runId: string } // the page rendered a report — remember its runId so late frames of THAT run are dropped (#459)
   | { type: "diag-idle" }
   // SSE "trace-progress" frame (spec #300): one route-trace step changed status — the panel's live step list reads it;
   // "trace-reset" clears it when the panel starts a new trace.
@@ -400,8 +407,15 @@ export function reducer(s: Store, a: Action): Store {
     case "update-changed": // SSE "update" frame — the card's fetch effect refetches /api/update on the rev bump
       return { ...s, updateRev: s.updateRev + 1 };
 
-    case "diag-progress": // tiny {checkId,status} frame — merge the flip; any frame means SOME run is in flight until its report lands
+    case "diag-progress": {
+      // tiny {runId,checkId,status} frame — merge the flip; any frame means SOME run is in flight until its report lands.
+      // Issue #459: a frame of the run whose report this page already rendered is the late-arrival race (the host writes frames
+      // fire-and-forget behind a per-connection lock) — drop it instead of locking Run; a frame without runId keeps today's handling.
+      if (a.runId && a.runId === s.diagDoneRunId) return s;
       return { ...s, diagRunning: true, diagLive: { ...s.diagLive, [a.checkId]: a.status } };
+    }
+    case "diag-done": // the page rendered a report (its own POST or a poll) — remember its runId so late frames of THAT run are dropped (#459)
+      return s.diagDoneRunId === a.runId ? s : { ...s, diagDoneRunId: a.runId };
     case "diag-idle": // the page saw the completed report (its own POST or a poll of GET /api/diag/last) — clear the live overlay
       return s.diagRunning || Object.keys(s.diagLive).length ? { ...s, diagRunning: false, diagLive: {} } : s;
 

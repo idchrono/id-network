@@ -107,7 +107,7 @@ describe("diagnostics page", () => {
     const btn = root.querySelector("#diag-run") as HTMLButtonElement;
     expect(btn.disabled).toBe(false);
 
-    act(() => es.emit("diag-progress", { checkId: "server-tcp", status: "warn" })); // another initiator — this tab never POSTed
+    act(() => es.emit("diag-progress", { runId: "r2", checkId: "server-tcp", status: "warn" })); // another initiator — this tab never POSTed; its runId differs from the rendered r1, so the frame is a FOREIGN run's (#459)
     expect(btn.disabled).toBe(true); // …still flips to the running+spinner state
     expect(root.querySelector("#diag-run .spinner")).not.toBeNull();
 
@@ -115,6 +115,28 @@ describe("diagnostics page", () => {
     await act(async () => void (await new Promise((r) => setTimeout(r, 1400)))); // past the page's 1 s completion poll
     expect([...root.querySelectorAll(".diag-row .badge")].map((b) => b.textContent)).toEqual(["pass"]); // REPORT2 rendered
     expect((root.querySelector("#diag-run") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("a late progress frame of the page's own run leaves Run enabled", async () => {
+    // Issue #459: the host pushes progress frames fire-and-forget behind a per-connection lock, so the LAST frame of the page's
+    // own run can reach the browser AFTER the POST answer — on a frame without the run id it was taken for a foreign run and
+    // locked Run (plus its 60 s watcher) for a minute. The frame carries the run's id; the store drops it once the report is rendered.
+    const dyn = stubDiag({ last: { never: true } });
+    const { view, es } = await renderAuthed();
+    await openDiagnostics(view);
+    const root = view.container.querySelector("#page-diagnostics") as HTMLElement;
+    const btn = root.querySelector("#diag-run") as HTMLButtonElement;
+
+    act(() => btn.click()); // this tab's own run
+    await dyn.releaseRun(); // the POST answers REPORT2 (runId r2) → the report renders
+    await settle();
+    expect(btn.disabled).toBe(false);
+
+    act(() => es.emit("diag-progress", { runId: "r2", checkId: "server-tcp", status: "pass" })); // the run's LAST frame lands after the answer
+    expect((root.querySelector("#diag-run") as HTMLButtonElement).disabled).toBe(false); // Run stays enabled — no "running…", no spinner
+    expect(root.querySelector("#diag-run .spinner")).toBeNull();
+    expect(root.querySelector("#diag-run")!.textContent).not.toContain("running");
+    expect([...root.querySelectorAll(".diag-row .badge")].map((b) => b.textContent)).toEqual(["pass"]); // REPORT2 still stands, un-overlaid
   });
 });
 
