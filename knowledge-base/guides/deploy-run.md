@@ -4,7 +4,7 @@ title: Deploy and run
 description: 'End-to-end deployment: server install (INSTALL.md one-liner or install-service by hand), the GitHub Actions release (the official update feed — the only update source since spec #461; the one-time manifest-key and APK release keystore mint, spec #405), VPS hardening, client join, verification, revocation, transport and log-level choice, backups, update/rollback (the server updates itself from the web UI), and the one-time move to GitHub-only updates (#461).'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T16:46:23Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T21:50:13Z }
 sources:
   - id: spec-463
     resource: https://github.com/idchrono/id-network/issues/463
@@ -68,7 +68,7 @@ sources:
     title: 'Releases via GitHub Actions: the official client update feed moves to GitHub Releases, verified by a built-in project release key — the server is untouched; server updates stay manual from the release assets'
   - id: release-workflow
     resource: .github/workflows/release.yml
-    title: The tag-triggered release workflow — tag-shape guard (no 'v' prefix; the trigger also admits v[0-9]* tags, only so the guard can refuse them visibly — #426), a stable-only channel guard (releases are cut only from master — the tagged commit must lie on origin/master's first-parent chain; a tag on develop or any other commit is refused without publishing; ancestry would make a develop tag stable once the release PR merged), dotnet + vitest + scripts/tests harness gates (SDK from global.json, Node 24), the APK release keystore decoded from IDNET_ANDROID_KEYSTORE_B64 (missing → the run fails), ONE build.sh --release --android --sign-android pass (an empty committed IDNET_ANDROID_CERT_SHA256 fails it closed), the keystore deleted (if always), ReleaseManifest signing, gh release create release/* --latest (dotfiles stay out; every release is an ordinary/stable one); a red run publishes nothing and is re-run on the same tag
+    title: The tag-triggered release workflow — tag-shape guard (no 'v' prefix; the trigger also admits v[0-9]* tags, only so the guard can refuse them visibly — #426), a stable-only channel guard (releases are cut only from master — the tagged commit must lie on origin/master's first-parent chain; a tag on develop or any other commit is refused without publishing; ancestry would make a develop tag stable once the release PR merged), a pinned gh CLI install for the publish step (the fleet does not guarantee gh on PATH — a sha256-checked tarball into a runner-owned dir, skipped when gh is already present), dotnet + vitest + scripts/tests harness gates (SDK from global.json, Node 24), the APK release keystore decoded from IDNET_ANDROID_KEYSTORE_B64 (missing → the run fails), ONE build.sh --release --android --sign-android pass (an empty committed IDNET_ANDROID_CERT_SHA256 fails it closed), the keystore deleted (if always), ReleaseManifest signing, gh release create release/* --latest (dotfiles stay out; every release is an ordinary/stable one); a red run publishes nothing and is re-run on the same tag
   - id: ci-workflow
     resource: .github/workflows/ci.yml
     title: 'The verification workflow (pull requests, every push to develop, manual dispatch) — five parallel gates (dotnet-tests: android workload + NuGet-cached dotnet test; web-ui-tests: both vitest suites concurrently on Node 24; release-build: android workload + ONE build.sh --release pass over every release platform; script-tests: scripts/tests/run-all.sh + shellcheck --severity=warning over every tracked shell script; script-tests-windows: the install.ps1 harness) fanned into the verify aggregator, which the repository ruleset requires for merges into develop and master; SDK from global.json; per-job timeouts; NO manifest signing and NO release publishing'
@@ -341,7 +341,9 @@ delete the tag (`git push --delete origin <tag>`) and push the bare one.
 only from master; a tag on `develop`'s chain, or anywhere else, stops the run without publishing; first-parent, not
 ancestry, because the `develop` → `master` release PR makes every `develop` commit an ancestor of `master` — and the
 sync PR the reverse — so a plain-ancestry check would publish a `develop` tag, or a re-run of one, as stable) →
-`dotnet test tests/IdNet.Tests -c Release` + the two vitest suites +
+the pinned gh CLI step (a sha256-checked tarball of gh 2.108.0 installed into a runner-owned dir via `GITHUB_PATH`
+only when `PATH` lacks `gh` — the fleet does not guarantee it; it runs before the guards, so a bad install fails the
+run before the build starts) → `dotnet test tests/IdNet.Tests -c Release` + the two vitest suites +
 `scripts/tests/run-all.sh` (the release gate — the SDK from `global.json`, Node 24; `TMPDIR` is pinned to the
 runner-owned temp dir so the profile-store tests' 0700 chmod never lands on the root-owned `/tmp`) → the APK release
 keystore is decoded from `IDNET_ANDROID_KEYSTORE_B64` into `$RUNNER_TEMP/idnet-release.p12` under `umask 077` (an

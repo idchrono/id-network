@@ -48,6 +48,37 @@ jobs:
       - name: Pin npm cache to a runner-owned persistent directory
         run: echo "NPM_CONFIG_CACHE=${RUNNER_WORKSPACE}/.npm-cache" >> "$GITHUB_ENV"
 
+      # The publish step is the workflow's only gh consumer, and the self-hosted fleet does not guarantee the CLI on
+      # PATH — runner registrations drift and a fleet image can ship without it: the 2026.12.25.2110 run built every
+      # artifact and signed the manifest, then died at `gh release create` with `gh: command not found`. Bring the
+      # pinned CLI ourselves when PATH lacks it — the same fail-closed pinning as the wintun download (sha256 checked
+      # before use, bounded transfer); a host that already carries gh skips the step untouched, and the run stays red
+      # (publishing nothing) on a mismatched or unreachable download. Bump GH_VERSION with a recomputed GH_TARBALL_SHA256.
+      - name: Ensure the GitHub CLI for the publish step (pinned, sha256-checked)
+        run: |
+          set -euo pipefail
+          if command -v gh >/dev/null 2>&1; then
+            echo "gh already on PATH ($(gh --version | head -1)) — skipping the pinned install"
+            exit 0
+          fi
+          GH_VERSION=2.108.0
+          GH_TARBALL_SHA256=09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e
+          tmp="$(mktemp -d)"
+          curl -fsSL --connect-timeout 30 --max-time 300 -o "$tmp/gh.tar.gz" \
+            "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz"
+          actual="$(sha256sum "$tmp/gh.tar.gz" | cut -d' ' -f1)"
+          if [[ "$actual" != "$GH_TARBALL_SHA256" ]]; then
+            echo "::error::gh CLI tarball SHA-256 mismatch — expected $GH_TARBALL_SHA256, got $actual; refusing to install it"
+            rm -rf "$tmp"
+            exit 1
+          fi
+          tar -xzf "$tmp/gh.tar.gz" -C "$tmp"
+          mkdir -p "$RUNNER_TEMP/gh"
+          mv "$tmp"/gh_*_linux_amd64/bin/gh "$RUNNER_TEMP/gh/gh"
+          rm -rf "$tmp"
+          echo "$RUNNER_TEMP/gh" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/gh/gh" --version | head -1
+
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # full history for all branches + tags: the channel guard needs origin/master
