@@ -139,7 +139,7 @@ export default function App() {
     } catch {
       /* idle / unreachable: keep what we have */
     }
-  }, [api, d, getState]);
+  }, [api, d]); // getState is a stable store member, never read here — dropped from the deps (#559)
 
   const doConnect = useCallback(async () => {
     const p = getState().profiles[0]; // #351: the store holds the device's ONE profile — there is nothing to pick

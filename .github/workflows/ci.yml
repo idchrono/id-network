@@ -1,7 +1,7 @@
 name: ci
 
 # Verification for pull requests and for develop: the gates the release runs — the dotnet suite, the two vitest suites,
-# the scripts/tests harnesses and shellcheck over every shell script — plus ONE scripts/build.sh --release pass that
+# client-ui's eslint (#559), the scripts/tests harnesses and shellcheck over every shell script — plus ONE scripts/build.sh --release pass that
 # cross-compiles every release platform,
 # WITHOUT signing a manifest or publishing anything. Releases are cut only by release.yml (a version tag on a commit
 # merged into master/develop); this workflow proves a PR green before it merges and re-verifies develop after each merge.
@@ -103,6 +103,12 @@ jobs:
             echo "::error::web UI suite failed (client-ui exit $r1, server-ui exit $r2)"
             exit 1
           fi
+
+      # client-ui's eslint gate (#559): the lint debt stayed invisible while it lived outside CI and grew
+      # silently (prefer-const error + exhaustive-deps warning sat on develop). server-ui has no lint script,
+      # so only the client workspace is gated here.
+      - name: ESLint (client-ui)
+        run: npm run lint --workspace @idnet/client-ui
 
   release-build:
     runs-on: [self-hosted, linux, x64, idnet]
