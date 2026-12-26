@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using IdNet.Client;
 using IdNet.Client.App;
+using IdNet.Client.Storage;
 using IdNet.Client.Web;
 using IdNet.Core.Logging;
 using IdNet.Storage;
@@ -24,6 +25,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
 {
     private const string Token = "sink-test-token";
 
+    private readonly string _dir;
     private readonly string _profilesPath;
     private ClientWebServer? _web;
     private HttpClient? _http;
@@ -31,8 +33,8 @@ public class AppLogFileLoggingTests : IAsyncLifetime
 
     public AppLogFileLoggingTests()
     {
-        var tmp = Path.Combine(Path.GetTempPath(), "idnet-test-" + Guid.NewGuid().ToString("N"));
-        _profilesPath = tmp + "-profiles.json";
+        _dir = TestTempDir.Create("applog"); // #578: the state paths live in a self-owned subdir — the stores' chmod-on-save (#211) must never aim at the temp root itself (#504's trap)
+        _profilesPath = Path.Combine(_dir, "profiles.json");
     }
 
     public Task InitializeAsync() => Task.CompletedTask;
@@ -703,6 +705,24 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         Assert.Equal("unauthorized", err.RootElement.GetProperty("error").GetString()); // filters never bypass auth — it runs first.
     }
 
+    // ---- fixture hygiene (#578): the three state paths sit in a TestTempDir subdir, so a store save's chmod-on-save (#211) aims at the owned subdir, never at the temp root ----
+
+    [Fact]
+    public void Profile_Routing_And_Update_Settings_Saves_Land_In_The_Owned_TestTempDir_Subdir()
+    {
+        var profile = new Profile { Name = "applog", Host = "vps.example.com", NodeKeyHex = new string('a', 64) };
+        ProfileStore.Save([profile], profile.Id, _profilesPath); // EnsureDirectory(dirname) 0700 — the old root-level shape aimed that chmod at the temp root itself (#504's trap)
+        var app = EnsureApp();
+        Assert.Null(app.Routing.SetTransport("tcp")); // persists routing.json — null = no validation error, the save ran
+        app.UpdateSettings.SetAutoUpdate(true); // persists update-settings.json
+
+        foreach (var path in new[] { _profilesPath, _profilesPath + "-routing", _profilesPath + "-updates" })
+        {
+            Assert.Equal(_dir, Path.GetDirectoryName(path)); // all three sit inside the owned subdir — none directly under the temp root
+            Assert.True(File.Exists(path)); // and the save really landed: the chmod-on-save succeeded against the owned dir
+        }
+    }
+
     // ---- helpers -----------------------------------------------------------------------------------------------
 
     private async Task<string> BodyAsync(string path)
@@ -712,11 +732,16 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         return await res.Content.ReadAsStringAsync();
     }
 
+    /// <summary>The lazily-created app owning the fixture's three state paths (profiles/routing/update-settings) — shared by
+    /// the save-triggering hygiene test and the web-plane tests, so the paths exist in exactly one place.</summary>
+    private DesktopApp EnsureApp() =>
+        _app ??= TestClientApp.Create(_profilesPath, routingPath: _profilesPath + "-routing", updateSettingsPath: _profilesPath + "-updates"); // temp paths — keep the test off ~/.config/idnet
+
     private async Task<HttpResponseMessage> GetAsync(string path, bool authed = true)
     {
         if (_http is null)
         {
-            _app = TestClientApp.Create(_profilesPath, routingPath: _profilesPath + "-routing", updateSettingsPath: _profilesPath + "-updates"); // temp paths — keep the test off ~/.config/idnet
+            _app = EnsureApp();
             _web = new ClientWebServer(new WebOptions("127.0.0.1", 0, Token, _app));
             _web.Start();
             _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(5) };
