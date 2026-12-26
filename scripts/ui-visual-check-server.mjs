@@ -3,15 +3,27 @@
 //   npm run dev:demo --workspace @idnet/server-ui -- --port 5202 --strictPort
 //   node scripts/ui-visual-check-server.mjs
 // UI_DEMO_URL overrides the base URL (default http://localhost:5202), CHROME the browser binary.
+// Issue #567 — a "no visible change" acceptance criterion is mechanically checkable across runs:
+//   node scripts/ui-visual-check-server.mjs --compare [ref]     (default ref: origin/develop)
+// serves the current tree's demo AND <ref>'s own demo (throwaway worktree + npm ci + dev:demo on an
+// ephemeral port — both with the clock frozen, so the demo's live values render identically on both
+// sides) and pixel-diffs the two capture sets: exit 0 = no visible change, exit 1 = visible change
+// (per-capture report), exit 2 = mechanism error. UI_DEMO_URL is ignored in this mode (it serves its
+// own demos); its captures stay under .tmp/ui-compare/<run>/. UI_COMPARE_TOLERANCE (0-255 per
+// channel, default 0) relaxes the pixel delta; UI_SHOT_OUT redirects the capture dir (the compare
+// mode uses it for its two passes). The env knobs below (UI_TABS, UI_SHOT_SUFFIX,
+// UI_SERVER_UPDATE_CONFIRM) ride into both passes, so both sides capture the same set.
+// See scripts/ui-compare.mjs.
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseCompareArg, runCompareMode } from "./ui-compare.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const base = process.env.UI_DEMO_URL || "http://localhost:5202";
-const out = join(here, "..", ".tmp", "docs", "design", "155-server-control-center");
+const out = process.env.UI_SHOT_OUT || join(here, "..", ".tmp", "docs", "design", "155-server-control-center");
 const chrome = process.env.CHROME || "google-chrome";
 mkdirSync(out, { recursive: true });
 
@@ -167,6 +179,20 @@ async function withChrome(fn) {
     } finally {
         proc.kill("SIGKILL");
     }
+}
+
+// #567: `--compare [ref]` is self-contained — it serves the current tree's demo and <ref>'s own demo
+// (throwaway worktree, both clocks frozen) itself, captures both and pixel-diffs them: exit 0 no
+// visible change, 1 visible change, 2 mechanism error (see scripts/ui-compare.mjs). It runs BEFORE the
+// normal pass below, which needs a demo already running at UI_DEMO_URL — the compare mode ignores that.
+const compare = parseCompareArg(process.argv.slice(2));
+if (compare) {
+  process.exit(await runCompareMode({
+    ref: compare.ref,
+    workspace: "@idnet/server-ui",
+    scriptPath: fileURLToPath(import.meta.url),
+    tolerance: Number(process.env.UI_COMPARE_TOLERANCE || 0),
+  }));
 }
 
 await withChrome(async (send) => {

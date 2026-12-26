@@ -139,6 +139,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # ui-compare.test.sh (#567) drives a node driver over scripts/ui-compare.mjs — the job's harnesses
+      # were pure bash until then, and the self-hosted runner's job PATH carries no node (setup-node is
+      # per-job, as the web-ui-tests job shows). Pinned like that job's: Node 24, the development baseline.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
       - name: Shell harnesses (scripts/tests/*.test.sh)
         run: bash scripts/tests/run-all.sh
 

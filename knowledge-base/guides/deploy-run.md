@@ -4,7 +4,7 @@ title: Deploy and run
 description: 'End-to-end deployment: server install (INSTALL.md one-liner or install-service by hand), the GitHub Actions release (the official update feed — the only update source since spec #461; the one-time manifest-key and APK release keystore mint, spec #405), VPS hardening, client join, verification, revocation, transport and log-level choice, backups, update/rollback (the server updates itself from the web UI), and the one-time move to GitHub-only updates (#461).'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-26T04:12:00Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-26T04:39:15Z }
 sources:
   - id: spec-576
     resource: https://github.com/idchrono/id-network/issues/576
@@ -245,7 +245,9 @@ job, so both TFMs sit in the graph — and restore fails NETSDK1147 without it, 
 `release-build` (the android workload + the verification build),
 `script-tests` (`scripts/tests/run-all.sh` — every hermetic `scripts/tests/*.test.sh` harness: the `build.sh
 --release` layout, the GitHub Release install bootstraps, `open-firewall.sh`, the `.githooks/pre-commit` hook (#423);
-the server-rendered bootstrap and `update-server.sh` harnesses were deleted with their subjects in #461 — plus
+the server-rendered bootstrap and `update-server.sh` harnesses were deleted with their subjects in #461 — the job
+runs on Node 24 via `setup-node` since #567, when `ui-compare.test.sh` — the hermetic harness of the visual-check
+`--compare` machinery — made the harness set node-dependent; the runner's job PATH carries no node otherwise — plus
 `shellcheck --severity=warning` over `.githooks/pre-commit`, `install/*.sh`, `scripts/*.sh` and
 `scripts/tests/*.sh` (#425; the server-rendered templates under `src/IdNet.Server/Web/installers/` hold placeholders
 that are not valid shell until rendered, so they stay out of scope, and shellcheck ships with the runner host)
