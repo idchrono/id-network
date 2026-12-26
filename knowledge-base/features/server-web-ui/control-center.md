@@ -4,8 +4,11 @@ title: Server web UI Control Center
 description: 'The server admin SPA and its public join page after #155 (the public downloads page left with #461): every surface composed from @idnet/ui primitives, no page stylesheet, and a demo mode that reproduces the approved mock state by state.'
 tags: [server, web-ui, react, storybook, design-system]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-26T04:06:22Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-26T17:05:00Z }
 sources:
+  - id: spec-602
+    resource: https://github.com/idchrono/id-network/issues/602
+    title: 'ui-visual-check-server --compare always reports a visible change on the join captures — the join page renders location.href, port included, and the two demo instances bind different ephemeral ports'
   - id: spec-567
     resource: https://github.com/idchrono/id-network/issues/567
     title: 'Client UI: demo captures have no baseline — make the "no visible change" criterion mechanically checkable across runs'
@@ -138,7 +141,12 @@ or `npm test`).
   Since [#567](https://github.com/idchrono/id-network/issues/567) a "no visible change" acceptance criterion is checked
   mechanically: `node scripts/ui-visual-check-server.mjs --compare origin/develop` serves the current tree's demo and
   the ref's own demo (throwaway worktree, both clocks frozen — the demo's live values are a function of the seconds
-  since the plugin started, so two instances never render the same pixels), captures both and pixel-diffs them — exit 0
+  since the plugin started, so two instances never render the same pixels — and since [#602](https://github.com/idchrono/id-network/issues/602)
+  served **one at a time on ONE port**: the public join page renders `location.href`, port included, so two concurrent
+  instances on two ephemeral ports made the two join captures differ on every pass and a UI-neutral tree could never
+  exit 0; the current tree's demo binds an ephemeral port, is captured, stops, and the ref's demo takes that same port
+  with `--strictPort` — the rendered URL is byte-identical on both sides and a genuine join-page change still fails the
+  diff, nothing is masked), captures both and pixel-diffs them — exit 0
   `no visible change: N/N captures identical to <ref>`, exit 1 names every differing capture, exit 2 a mechanism error.
   The mode ignores `UI_DEMO_URL`, keeps its captures under `.tmp/ui-compare/<run>/`, and shares its machinery with the
   client twin in `scripts/ui-compare.mjs` (hermetic harness `scripts/tests/ui-compare.test.sh`).
