@@ -5,9 +5,10 @@
 // UI_DEMO_URL overrides the base URL (default http://localhost:5202), CHROME the browser binary.
 // Issue #567 — a "no visible change" acceptance criterion is mechanically checkable across runs:
 //   node scripts/ui-visual-check-server.mjs --compare [ref]     (default ref: origin/develop)
-// serves the current tree's demo AND <ref>'s own demo (throwaway worktree + npm ci + dev:demo on an
-// ephemeral port — both with the clock frozen, so the demo's live values render identically on both
-// sides) and pixel-diffs the two capture sets: exit 0 = no visible change, exit 1 = visible change
+// serves the current tree's demo AND <ref>'s own demo (throwaway worktree + npm ci + dev:demo — both
+// with the clock frozen, and served one at a time on ONE port since #602, so pages that render
+// location.href — the server's join captures — show the same URL on both sides) and pixel-diffs the
+// two capture sets: exit 0 = no visible change, exit 1 = visible change
 // (per-capture report), exit 2 = mechanism error. UI_DEMO_URL is ignored in this mode (it serves its
 // own demos); its captures stay under .tmp/ui-compare/<run>/. UI_COMPARE_TOLERANCE (0-255 per
 // channel, default 0) relaxes the pixel delta; UI_SHOT_OUT redirects the capture dir (the compare

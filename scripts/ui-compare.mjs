@@ -18,6 +18,14 @@
 // cancel out. UI_COMPARE_TOLERANCE (0-255 per channel, default 0) remains for the brittle-across-
 // machines case the issue anticipates.
 //
+// The two demos are also served ONE AT A TIME ON ONE PORT (#602): the server's public join page
+// renders `location.href` (`join.tsx`: the URL block, the deep link and the copy text), port
+// included, so two concurrent instances on two different ephemeral ports made the join captures
+// differ on every compare pass — a UI-neutral tree could never exit 0. The mode serves the current
+// tree's demo first (ephemeral port), captures it, stops it, then serves the ref's demo on that same
+// port (`--strictPort`) and captures it: the rendered URL is byte-identical on both sides, and a
+// genuine join-page change (copy text, layout) still fails the diff — nothing is masked.
+//
 // Exit codes of the mode:
 //   0 — every compared capture is pixel-identical ("no visible change");
 //   1 — a visible change (each differing capture named in the report);
@@ -213,13 +221,16 @@ FrozenDate.UTC = RealDate.UTC.bind(RealDate);
 globalThis.Date = FrozenDate;
 `;
 
-// Starts <workspace>'s demo server from `cwd` on an ephemeral port with the clock frozen, and
-// resolves once it answers. The demo's env switches (IDNET_UI_DEMO_*) ride the parent's env, so a
-// state knob applies to both sides of a compare pass alike. The server runs in its own process
-// group (`detached`), so stop() can kill npm AND its vite grandchild — killing only the npm
-// wrapper orphans the server, which then holds the port.
-async function startDemo({ cwd, workspace, preload }) {
-    const proc = spawn("npm", ["run", "dev:demo", "--workspace", workspace, "--", "--port", "0"], {
+// Starts <workspace>'s demo server from `cwd` with the clock frozen, and resolves once it answers.
+// Without `port` it binds an OS-assigned ephemeral port; with `port` it binds exactly that port
+// (`--strictPort` — the mode reuses one port for both demos in turn, #602, and a silent rebind would
+// put the two sides' `location.href`s back on different ports). The demo's env switches
+// (IDNET_UI_DEMO_*) ride the parent's env, so a state knob applies to both sides of a compare pass
+// alike. The server runs in its own process group (`detached`), so stop() can kill npm AND its vite
+// grandchild — killing only the npm wrapper orphans the server, which then holds the port.
+async function startDemo({ cwd, workspace, preload, port }) {
+    const portArgs = port ? ["--port", String(port), "--strictPort"] : ["--port", "0"];
+    const proc = spawn("npm", ["run", "dev:demo", "--workspace", workspace, "--", ...portArgs], {
         cwd,
         env: { ...process.env, NODE_OPTIONS: `--require ${preload}` },
         stdio: ["ignore", "pipe", "pipe"],
@@ -286,9 +297,6 @@ export async function runCompareMode({ ref, workspace, scriptPath, tolerance = 0
             cwd: worktree, stdio: "pipe", encoding: "utf8", timeout: 600_000,
         });
         if (ci.status !== 0) throw new Error(`npm ci in the ${ref} worktree failed:\n${tail(ci.stdout)}\n${tail(ci.stderr)}`);
-        demos.push(await startDemo({ cwd: repoRoot, workspace, preload }));
-        demos.push(await startDemo({ cwd: worktree, workspace, preload }));
-        const [currentDemo, refDemo] = demos;
         const capturePass = (demoBase, outDir) => {
             const child = spawnSync(process.execPath, [scriptPath], {
                 cwd: repoRoot,
@@ -297,8 +305,18 @@ export async function runCompareMode({ ref, workspace, scriptPath, tolerance = 0
             });
             if (child.status !== 0) throw new Error(`the capture pass against ${demoBase} failed (exit ${child.status ?? `signal ${child.signalCode}`})`);
         };
-        capturePass(currentDemo.base, currentCaptures);
-        capturePass(refDemo.base, refCaptures);
+        // #602: the two demos are served ONE AT A TIME ON ONE PORT — the server's join page renders
+        // `location.href`, port included, so two concurrent instances on two ephemeral ports made the
+        // join captures differ on every pass. The current tree's demo binds an ephemeral port, is
+        // captured, then stops; the ref's demo takes that same port (`--strictPort`) and is captured.
+        let demo = await startDemo({ cwd: repoRoot, workspace, preload });
+        demos.push(demo);
+        capturePass(demo.base, currentCaptures);
+        const port = new URL(demo.base).port;
+        demo.stop();
+        demo = await startDemo({ cwd: worktree, workspace, preload, port });
+        demos.push(demo);
+        capturePass(demo.base, refCaptures);
     } catch (err) {
         log.error(`compare mode failed: ${err.message}`);
         return 2;
