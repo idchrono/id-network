@@ -45,7 +45,9 @@ function Install-Idnet([string]$Join, [switch]$DryRun) {
     }
 
     try {
-        $raw = if ($response -is [string]) { $response } else { [string]$response.Content }
+        # Windows PowerShell 5.1: GitHub serves manifest.json as application/octet-stream, so .Content is a byte[] -
+        # [string] on it would yield a space-separated decimal byte string, not the JSON. Decode it as UTF-8 instead.
+        $raw = if ($response -is [string]) { $response } elseif ($response.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($response.Content) } else { [string]$response.Content }
         $manifest = $raw | ConvertFrom-Json
     }
     catch {
