@@ -4,8 +4,11 @@ title: OpenWrt client (idnet-client-openwrt)
 description: 'The OpenWrt router client on the shared Client.Core: the router joins the mesh as an ordinary member and full-tunnels its home LAN (MASQUERADE to its own overlay IP + a FORWARD leak guard for IPv4 and IPv6), dnsmasq upstream → session resolver → WAN resolvers, procd/UCI service lifecycle, a hybrid LuCI app (native overview/service, SPA iframe deep pages) over a CORS origin allowlist, musl self-contained publish (aarch64-only since #387) and the openwrt-arm64 release-manifest key (#380).'
 tags: [client, openwrt, router, luci, procd, uci, musl, gateway, leak-guard, dns]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T18:16:55Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-26T01:10:00Z }
 sources:
+  - id: spec-542
+    resource: https://github.com/idchrono/id-network/issues/542
+    title: 'OpenWrt: a v6-half guard install failure strands the IPv4 FORWARD block — throw PartialGuardInstallException and keep the arm like #449'
   - id: spec-464
     resource: https://github.com/idchrono/id-network/issues/464
     title: 'LuCI: Connect and Disconnect re-render the Overview into a detached node and add a 5 s poll per press — refresh the table in place'
@@ -194,7 +197,9 @@ with fw4 as a UCI **zone `idnet`** (`device 'idnet+'`) plus a `lan → idnet` fo
 - **FORWARD leak guard** — filter chains `IDNETFWD` (v4) and `IDNETFWD6` (v6), the `ILeakGuard` implementation:
   armed at the Connect desire only when the opt-in is enabled (issue #490: off by default — OpenWrt keeps
   `LeakGuardAlwaysOn` false, so the Connection settings Leak-guard toggle renders and the FORWARD guard is opt-in
-  like the desktops), released only by Disconnect or an off-tunnel target switch. See
+  like the desktops), released only by Disconnect or an off-tunnel target switch. A v6-half failure after the v4
+  FORWARD jump was published throws `PartialGuardInstallException` (#542 — the #449 wrap, so the arm is kept and
+  the Connected edge retries the v6 half); an IPv4 failure stays the plain exception. See
   [leak guard](../features/exit-routing/leak-guard.md#openwrt-the-forward-guard-380).
 - **Flow offload** — fw4 flow offloading bypasses netfilter hooks for offloaded flows, so while the guard is
   armed both UCI toggles (`firewall.@defaults[0].flow_offloading` / `flow_offloading_hw`) are set to 0,
