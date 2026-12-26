@@ -4,11 +4,14 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-12-24T05:23:58+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-26T00:30:00Z }
 sources:
+  - id: spec-575
+    resource: https://github.com/idchrono/id-network/issues/575
+    title: 'scripts/build.sh: fetch_wintun'"'"'s wget fallback has no timeouts — a stalled wintun.net download hangs the build until the 30-minute job timeout'
   - id: build-script
     resource: scripts/build.sh
-    title: 'build.sh — cross-builds the release artifacts; fetch_wintun downloads wintun.zip from wintun.net (curl --connect-timeout 30 --max-time 120, wget fallback), verifies the two pins and caches the DLL'
+    title: 'build.sh — cross-builds the release artifacts; fetch_wintun downloads wintun.zip from wintun.net (curl --connect-timeout 30 --max-time 120; the wget fallback bounded with --connect-timeout=30 --read-timeout=30 --tries=2, #575), verifies the two pins and caches the DLL'
   - id: issue-420
     resource: https://github.com/idchrono/id-network/issues/420
     title: 'Windows: an adapter absent at Disconnect keeps DNS on 127.0.0.1 forever — keep failed restores pending by GUID and retry them'
@@ -311,7 +314,10 @@ join page's "Open in idnet app" button works; `-Remove` unregisters.
   extracted `bin/amd64/wintun.dll`) after the copy — a mismatch aborts naming both hashes and leaves no cached DLL. The
   cache is reused only while it matches the DLL pin; a stale or unverified copy is deleted and re-fetched (a `note:` on
   stderr). Hashing uses `sha256sum`, else `shasum -a 256`; with neither on PATH the fetch **fails closed**. `scripts/build.sh`
-  bounds the `curl` download's whole transfer with `--max-time 120` after the 30 s `--connect-timeout`, so a stalled
+  bounds the `curl` download's whole transfer with `--max-time 120` after the 30 s `--connect-timeout`, and since
+  [#575](https://github.com/idchrono/id-network/issues/575) the `wget` fallback too —
+  `--connect-timeout=30 --read-timeout=30 --tries=2` (the read timeout kills an open-then-stalled connection, the
+  2026-12-25 incident mode that held `release-build` to its full 30-minute job timeout) — so a stalled
   `wintun.net` connection fails the fetch (and the release build) instead of hanging it. Bump both pins
   (build.sh and build.ps1) with any wintun version change.
 
