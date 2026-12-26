@@ -198,20 +198,24 @@ public sealed class DesiredConnectionSupervisorTests
     }
 
     /// <summary>#351: replacing the desired profile with a different device's import stops a pending retry: the desire
-    /// dies with its target (the replaced profile can no longer be the restore target) and no attempt fires after it.</summary>
+    /// dies with its target (the replaced profile can no longer be the restore target) and no attempt fires after it.
+    /// The 2 s schedule parks the next attempt a full two seconds out, so the snapshot and the import ride within
+    /// microseconds of the first failure settling with NO attempt in flight — the 40 ms schedule this replaces let a
+    /// full-suite-load delay land the import inside a retry's flight, and the no-post-replace-attempt assertion then
+    /// raced the count instead of pinning the replacement (#604, the same shape #589 fixed in the Disconnect sibling).</summary>
     [Fact]
     public async Task Replacing_The_Desired_Profile_Stops_A_Pending_Retry()
     {
-        using var fx = new Fixture(n => TimeSpan.FromMilliseconds(40));
+        using var fx = new Fixture(n => TimeSpan.FromSeconds(2)); // the parked-retry schedule: after the first failure settles the next attempt is 2 s out, so the import below lands with no attempt in flight whatever the load
 
         int transientFailures = 0;
         fx.App.Engine.ConnectFailed += i => { if (!i.Fatal) { Interlocked.Increment(ref transientFailures); } };
 
         var desired = fx.AddDeadProfile("wanted", FreeLoopbackPort());
         Assert.Null(fx.App.RequestConnect(desired)); // desire now names it…
-        await ControlClient.WaitUntilAsync(() => Volatile.Read(ref transientFailures) >= 1 && fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000);
+        await ControlClient.WaitUntilAsync(() => Volatile.Read(ref transientFailures) >= 1 && fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // first attempt failed; the next one is now parked a full 2 s out (or is being scheduled by this very wake-up — either way it cannot be in flight yet)
 
-        int attemptsAtReplace = fx.Platform.TunCreations;
+        int attemptsAtReplace = fx.Platform.TunCreations; // == 1: the user's attempt — the parked retry's deadline is 2 s out, and the snapshot-to-import span below is microseconds, so no attempt can fire inside it
         // …and the user imports a DIFFERENT device — #351 replaces the one profile: the desire keyed to the replaced
         // identity is cleared and the generation bump kills whatever is pending (the import runs OUTSIDE its profile lock
         // so no deadlock with the supervisor's nested read).
@@ -227,10 +231,11 @@ public sealed class DesiredConnectionSupervisorTests
             NodeKeyHex = new string('d', 64),
         }.ToJson());
         Assert.NotEqual(desired.Id, replaced.Id);
+        Assert.False(fx.App.ConnectionState.ConnectOnStart); // the desire is gone at the import itself: synchronously cleared, before any window below can race it
 
-        await Task.Delay(300); // past several backoff periods
+        await Task.Delay(2_500); // past the parked retry's 2 s deadline + headroom: a would-be retry had ample opportunity to fire if it were not stopped
         Assert.Equal(attemptsAtReplace, fx.Platform.TunCreations); // nothing fired AFTER the replacement (AC) — an in-place re-import would have kept the desire; this one replaced its target
-        Assert.False(fx.App.ConnectionState.ConnectOnStart);
+        Assert.False(fx.App.ConnectionState.ConnectOnStart); // and the desire never came back during the window — a superseded act must not resurrect it (#589's guard, product side)
     }
 
     /// <summary>#351: the retarget path is a different-device IMPORT — it replaces the one profile, clears the desire keyed
