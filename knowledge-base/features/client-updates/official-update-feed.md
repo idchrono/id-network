@@ -4,7 +4,7 @@ title: Official update feed (GitHub Releases)
 description: 'A release is built and published by GitHub Actions: pushing a version tag builds every release platform in one pass and publishes a GitHub Release whose signed manifest.json is the OFFICIAL UPDATE FEED — since spec #461 the ONLY update source: every client check and the server''s own self-update check fetch it and verify it against the built-in release key (UpdateFeeds.OfficialRoot + ReleasePublicKeyHex, the #210 signature rule fail-closed; no announcement, no per-server key). This page also holds the manifest shape and the #210 signature format (moved here from the retired downloads-endpoint page). The manifest carries absolute releases/download URLs (DownloadArtifact.Url); tools/IdNet.ReleaseManifest signs it in CI with the IDNET_RELEASE_SIGN_KEY secret; it lists the desktop/Android clients, the OpenWrt arm64 client and the Linux x64 server (spec #386), and the static GitHub install scripts under install/ + INSTALL.md read it. The repository must stay public.'
 tags: [client, server, updates, releases, ci, github-actions, security]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T09:57:36Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-26T07:40:00Z }
 sources:
   - id: spec-497
     resource: https://github.com/idchrono/id-network/issues/497
@@ -218,7 +218,8 @@ the same tag. The workflow never deploys to the VPS: the server installs a new r
 [Server updates card](../server-web-ui/server-self-update.md) (or `install/install-server.sh` in `INSTALL.md`).
 
 Pull requests (and every push to `develop`) are verified by a separate `.github/workflows/ci.yml`: the same dotnet,
-vitest and script-harness gates (plus the `install.ps1` harness on a Windows runner) and ONE
+vitest and script-harness gates (plus the `install.ps1` harness on a Windows runner, and client-ui's eslint gate —
+`npm run lint --workspace @idnet/client-ui`, which `release.yml` does not run, #559) and ONE
 `build.sh --release --android` pass over every platform, but **NO manifest signing, NO APK release signing (its APK
 is debug-signed — `ci.yml` holds no secrets) and NO release publishing**.
 
