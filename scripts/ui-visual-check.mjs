@@ -9,13 +9,24 @@
 //   UI_SHOT_SUFFIX=filter-all     write <view>-<size>-filter-all.png instead of overwriting the default captures
 // Issue #366: "routing-text" captures the Traffic rules panel in TEXT mode — the table|text pick persists per browser
 // (localStorage), so the capture seeds the pick before the app boots; the hash stays #/routing.
+// Issue #567 — a "no visible change" acceptance criterion is mechanically checkable across runs:
+//   node scripts/ui-visual-check.mjs --compare [ref]     (default ref: origin/develop)
+// serves the current tree's demo AND <ref>'s own demo (throwaway worktree + npm ci + dev:demo on an
+// ephemeral port — both with the clock frozen, so the demo's live stats render identically on both
+// sides) and pixel-diffs the two capture sets: exit 0 = no visible change, exit 1 = visible change
+// (per-capture report), exit 2 = mechanism error. UI_DEMO_URL is ignored in this mode (it serves its
+// own demos); its captures stay under .tmp/ui-compare/<run>/. UI_COMPARE_TOLERANCE (0-255 per
+// channel, default 0) relaxes the pixel delta; UI_SHOT_OUT redirects the capture dir (the compare
+// mode uses it for its two passes). See scripts/ui-compare.mjs.
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseCompareArg, runCompareMode } from "./ui-compare.mjs";
 
 const base = process.env.UI_DEMO_URL || "http://localhost:5201";
-const out = join(process.cwd(), ".tmp", "docs", "design", "146-control-center");
+const out = process.env.UI_SHOT_OUT || join(process.cwd(), ".tmp", "docs", "design", "146-control-center");
 const views = (process.env.UI_VIEWS || "connection,routing,devices,diagnostics").split(",").map((v) => v.trim()).filter(Boolean);
 // A view name may ride a sub-tab hash (spec #237 S3): "storage" captures Diagnostics → Storage at #/diagnostics/storage.
 const VIEW_HASH = { storage: "diagnostics/storage", "routing-text": "routing" };
@@ -85,6 +96,20 @@ async function capture(view, size) {
   } finally {
     chrome.kill("SIGKILL");
   }
+}
+
+// #567: `--compare [ref]` is self-contained — it serves the current tree's demo and <ref>'s own demo
+// (throwaway worktree, both clocks frozen) itself, captures both and pixel-diffs them: exit 0 no
+// visible change, 1 visible change, 2 mechanism error (see scripts/ui-compare.mjs). It runs BEFORE the
+// normal pass below, which needs a demo already running at UI_DEMO_URL — the compare mode ignores that.
+const compare = parseCompareArg(process.argv.slice(2));
+if (compare) {
+  process.exit(await runCompareMode({
+    ref: compare.ref,
+    workspace: "@idnet/client-ui",
+    scriptPath: fileURLToPath(import.meta.url),
+    tolerance: Number(process.env.UI_COMPARE_TOLERANCE || 0),
+  }));
 }
 
 for (const size of sizes) for (const view of views) await capture(view, size);
