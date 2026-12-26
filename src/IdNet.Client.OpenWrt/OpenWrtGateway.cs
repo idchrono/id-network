@@ -449,19 +449,42 @@ public static class OpenWrtGateway
 
     /// <summary>Arm (or re-converge) the FORWARD guard from <paramref name="policy"/> and disable fw4 flow offloading
     /// while it stands. Throws with the failing command's stderr when the v4 half fails; the v6 half is skipped when
-    /// ip6tables is absent (the host has no v6 stack to guard). Idempotent: a refresh is the #246-style atomic rotation
-    /// (the candidate is filled off-jump, the FORWARD jump swaps over in place, the retired chain drains) — never a
-    /// fail-open window — and leaves an already-disabled offload alone.</summary>
+    /// ip6tables is absent (the host has no v6 stack to guard). When the v6 half fails AFTER the v4 half was published,
+    /// a <see cref="PartialGuardInstallException"/> reports the partial install (#542, the same wrap #449 gave
+    /// <see cref="LeakGuard.Install"/>): the IPv4 FORWARD block stands, so the caller keeps the arm and the session's
+    /// Connected edge retries the v6 half (a clean pass disables the offload the partial install left enabled).
+    /// Idempotent: a refresh is the #246-style atomic rotation (the candidate is filled off-jump, the FORWARD jump swaps
+    /// over in place, the retired chain drains) — never a fail-open window — and leaves an already-disabled offload
+    /// alone.</summary>
     public static void InstallGuard(GuardPolicy policy)
     {
         ArgumentNullException.ThrowIfNull(policy);
-        NetConfig.RunAll(GuardCommands(policy, CaptureForward("iptables", "-t filter ")));
-        if (HasIp6Tables())
-        {
-            NetConfig.RunAll(GuardCommandsV6(policy, CaptureForward("ip6tables", "")));
-        }
-
+        InstallGuard(policy, CaptureForward, HasIp6Tables, NetConfig.RunAll);
         DisableOffload();
+    }
+
+    /// <summary>The seam form of <see cref="InstallGuard(GuardPolicy)"/>: the FORWARD dumps come from
+    /// <paramref name="captureForward"/>, the ip6tables availability from <paramref name="hasIp6Tables"/>, and both
+    /// rotations go through <paramref name="run"/>, so the v4-then-v6 ordering and the partial-install wrap (#542) are
+    /// provable off-host, root-free (house style, cf. LeakGuard.Install's seam form). The offload disable stays on the
+    /// public door — it is best-effort and outside the throw contract.</summary>
+    internal static void InstallGuard(GuardPolicy policy, Func<string, string, string?> captureForward, Func<bool> hasIp6Tables, Action<IReadOnlyList<NetCommand>> run)
+    {
+        run(GuardCommands(policy, captureForward("iptables", "-t filter ")));
+        if (hasIp6Tables())
+        {
+            try
+            {
+                run(GuardCommandsV6(policy, captureForward("ip6tables", "")));
+            }
+            catch (Exception ex)
+            {
+                // #542: the v4 FORWARD jump is already published — this is a PARTIAL install, not the plain
+                // "nothing stands" failure: the caller keeps the arm, reports the error to the doctor, and the
+                // session's Connected edge retries the v6 half. Same wrap LeakGuard.Install uses (#449).
+                throw new PartialGuardInstallException($"the IPv4 guard stands; the IPv6 half failed: {ex.Message}", ex);
+            }
+        }
     }
 
     /// <summary>Remove the FORWARD guard and restore the operator's flow-offload setting. Best-effort, never throws.

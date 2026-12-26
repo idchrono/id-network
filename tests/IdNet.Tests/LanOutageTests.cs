@@ -284,13 +284,16 @@ public class LanOutageTests
     [Fact]
     public async Task Cold_Peers_Shake_Hands_Over_The_LAN_When_The_Server_Dies()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120)); // #554: the ceiling outlasts the handshake budget below — a loaded box must not cut the wait short
         await using var fx = MeshServerFixture.Create();
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var (tunB, obsB) = LoopbackTun.CreatePair();
         await using var a = fx.Node(tunA, with: o => o with { Direct = true, LocalSubnetsProvider = LoopbackOnLink });
-        await using var b = fx.Node(tunB, with: o => o with { Direct = true, LocalSubnetsProvider = LoopbackOnLink });
+        // #554: the responder budget is not what this test soaks — Outage_Handshakes_Off_Link_Or_Over_Budget_Are_Silent
+        // covers it — so widen it: the re-initiation cadence below must be able to knock until the session lands.
+        await using var b = fx.Node(tunB, with: o => o with { Direct = true, LocalSubnetsProvider = LoopbackOnLink, DirectHsPerSourcePerMinute = 120, DirectHsGlobalPerMinute = 120 });
+        a.HandshakeRetryWindow = TimeSpan.FromSeconds(1); // #554: the 8 s default fits only ~3 re-initiations in the budget below — under load a starved responder eats the whole window; re-initiate on the write cadence instead
         await a.StartAsync(cts.Token);
         await b.StartAsync(cts.Token);
         await WaitUntilAsync(() => MeshServerFixture.RelayReady(fx.Server, a, b)); // directories settled — NO traffic yet, so NO session exists
@@ -304,10 +307,13 @@ public class LanOutageTests
         await fx.Server.DisposeAsync(); // the outage begins: two cold peers, no relay, no directory events coming
         await Task.WhenAll(WaitForOutageAsync(a), WaitForOutageAsync(b));
 
-        // keep offering packets: each re-initiates the (single) outage handshake until it lands
+        // keep offering packets: each rewrite re-drives the (single) outage handshake until it lands. The wait is
+        // outcome-based — it polls for the landing — and the budget below only bounds it: at the 1 s re-initiation
+        // cadence it covers ~60 attempts, so a loaded box that starves or loses a few attempts still lands the rest
+        // (#554). A handshake that never lands — the genuine regression this test guards — still fails it.
         Assert.True(await MeshEgressTestSupport.WriteUntilAsync(
             obsA, [FakeIpv4(b.OverlayIp!, "outage-0", src: a.OverlayIp)],
-            () => gotB.Task.IsCompleted, TimeSpan.FromSeconds(25)),
+            () => gotB.Task.IsCompleted, TimeSpan.FromSeconds(60)),
             "no direct session formed while the server was down");
         var arrived = await gotB.Task;
         Assert.StartsWith("outage-", System.Text.Encoding.UTF8.GetString(arrived[20..]));

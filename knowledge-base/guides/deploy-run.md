@@ -4,8 +4,14 @@ title: Deploy and run
 description: 'End-to-end deployment: server install (INSTALL.md one-liner or install-service by hand), the GitHub Actions release (the official update feed — the only update source since spec #461; the one-time manifest-key and APK release keystore mint, spec #405), VPS hardening, client join, verification, revocation, transport and log-level choice, backups, update/rollback (the server updates itself from the web UI), and the one-time move to GitHub-only updates (#461).'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-26T00:30:00Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-26T04:39:15Z }
 sources:
+  - id: spec-576
+    resource: https://github.com/idchrono/id-network/issues/576
+    title: 'CI docs: the runner documentation still described the retired single self-hosted runner — resync with the github-runner fleet'
+  - id: spec-559
+    resource: https://github.com/idchrono/id-network/issues/559
+    title: 'Client UI: `eslint src` fails on develop — prefer-const error and exhaustive-deps warning, and lint is not in CI'
   - id: spec-575
     resource: https://github.com/idchrono/id-network/issues/575
     title: 'scripts/build.sh: fetch_wintun'"'"'s wget fallback has no timeouts — a stalled wintun.net download hangs the build until the 30-minute job timeout'
@@ -77,7 +83,7 @@ sources:
     title: The tag-triggered release workflow — tag-shape guard (no 'v' prefix; the trigger also admits v[0-9]* tags, only so the guard can refuse them visibly — #426), a stable-only channel guard (releases are cut only from master — the tagged commit must lie on origin/master's first-parent chain; a tag on develop or any other commit is refused without publishing; ancestry would make a develop tag stable once the release PR merged), a pinned gh CLI install for the publish step (the fleet does not guarantee gh on PATH — a sha256-checked tarball into a runner-owned dir, skipped when gh is already present), dotnet + vitest + scripts/tests harness gates (SDK from global.json, Node 24), the APK release keystore decoded from IDNET_ANDROID_KEYSTORE_B64 (missing → the run fails), ONE build.sh --release --android --sign-android pass (an empty committed IDNET_ANDROID_CERT_SHA256 fails it closed), the keystore deleted (if always), ReleaseManifest signing, gh release create release/* --latest (dotfiles stay out; every release is an ordinary/stable one); a red run publishes nothing and is re-run on the same tag
   - id: ci-workflow
     resource: .github/workflows/ci.yml
-    title: 'The verification workflow (pull requests, every push to develop, manual dispatch) — five parallel gates (dotnet-tests: android workload + NuGet-cached dotnet test; web-ui-tests: both vitest suites concurrently on Node 24; release-build: android workload + ONE build.sh --release pass over every release platform; script-tests: scripts/tests/run-all.sh + shellcheck --severity=warning over every tracked shell script; script-tests-windows: the install.ps1 harness) fanned into the verify aggregator, which the repository ruleset requires for merges into develop and master; SDK from global.json; per-job timeouts; NO manifest signing and NO release publishing'
+    title: 'The verification workflow (pull requests, every push to develop, manual dispatch) — five parallel gates (dotnet-tests: android workload + NuGet-cached dotnet test; web-ui-tests: both vitest suites concurrently on Node 24 + client-ui''s eslint gate (#559); release-build: android workload + ONE build.sh --release pass over every release platform; script-tests: scripts/tests/run-all.sh + shellcheck --severity=warning over every tracked shell script; script-tests-windows: the install.ps1 harness) fanned into the verify aggregator, which the repository ruleset requires for merges into develop and master; SDK from global.json; per-job timeouts; NO manifest signing and NO release publishing'
   - id: sdk-pin
     resource: global.json
     title: The .NET SDK pin both workflows and local builds resolve — 10.0.100 with rollForward latestFeature (the newest installed 10.0.x, never the runner's preinstalled 11.x)
@@ -234,32 +240,40 @@ runs on manual dispatch: since [#395](https://github.com/idchrono/id-network/iss
 jobs — `dotnet-tests` (the android workload + the TMPDIR-pinned `dotnet test` behind a NuGet cache; #395 first shipped
 this gate without the workload, but the suite's restore graph walks `IdNet.Client.Core`'s android TFM — no RID in this
 job, so both TFMs sit in the graph — and restore fails NETSDK1147 without it, so the step is back), `web-ui-tests`
-(both vitest suites concurrently, Node 24), `release-build` (the android workload + the verification build),
+(both vitest suites concurrently, Node 24, then client-ui's eslint gate — `npm run lint --workspace
+@idnet/client-ui`, #559: the lint debt grew invisible while it lived outside CI; server-ui has no lint script),
+`release-build` (the android workload + the verification build),
 `script-tests` (`scripts/tests/run-all.sh` — every hermetic `scripts/tests/*.test.sh` harness: the `build.sh
 --release` layout, the GitHub Release install bootstraps, `open-firewall.sh`, the `.githooks/pre-commit` hook (#423);
-the server-rendered bootstrap and `update-server.sh` harnesses were deleted with their subjects in #461 — plus
+the server-rendered bootstrap and `update-server.sh` harnesses were deleted with their subjects in #461 — the job
+runs on Node 24 via `setup-node` since #567, when `ui-compare.test.sh` — the hermetic harness of the visual-check
+`--compare` machinery — made the harness set node-dependent; the runner's job PATH carries no node otherwise — plus
 `shellcheck --severity=warning` over `.githooks/pre-commit`, `install/*.sh`, `scripts/*.sh` and
 `scripts/tests/*.sh` (#425; the server-rendered templates under `src/IdNet.Server/Web/installers/` hold placeholders
 that are not valid shell until rendered, so they stay out of scope, and shellcheck ships with the runner host)
 and `script-tests-windows` (the `install.ps1` harness on a Windows runner) — fanned into the `verify` aggregator (it
 fails on any gate result other than success; a new gate only joins its `needs`). The four Linux test/build gates
 (`dotnet-tests`, `web-ui-tests`, `release-build`, `script-tests`) and the `verify` aggregator run on the repository's
-**self-hosted runner** `ubuntu-dev` through `runs-on: [self-hosted, linux, x64, idnet]`
-— the runner is registered at repository level, installed as the systemd service
-`actions.runner.idchrono-id-network.ubuntu-dev.service`, and carries the labels `self-hosted`, `Linux`, `X64`,
-`ubuntu-2604`, `docker`, `idnet` (workflows target the `idnet` label so the tasks only land on this host, never on
-another self-hosted runner added later). One runner instance serves one job at a time, so those jobs queue behind
-each other instead of running in parallel; `script-tests-windows` stays on GitHub-hosted `windows-latest` (no Windows
-self-hosted runner exists), while `verify` (a pure `jq` pass over `toJSON(needs)` — no checkout and none of the host's
-caches; `jq` ships with the host) runs on `idnet` too since it only starts after every gate finished. `release.yml`
-also runs on the `idnet` runner (`runs-on: [self-hosted, linux, x64, idnet]`): it only triggers on a tag push, never
-on an untrusted fork PR, and uses the host's persistent caches. Since
+**self-hosted runner fleet** through `runs-on: [self-hosted, linux, x64, idnet]` — the `idnet` label matches every
+runner of the fleet (`github-runner-1..4` at the time of writing, all online; the live source is the runners API,
+`gh api repos/idchrono/id-network/actions/runners`), each labelled `self-hosted`, `Linux`, `X64`, `idnet`. GitHub
+assigns each queued job to an idle runner, so the Linux gates run in parallel — wall-clock is bounded by the slowest
+gate while runners are idle, not the sum of the gates (the single-runner shape that queued the gates behind each
+other was retired on 2026-12-24, when its registration was deleted). `script-tests-windows` stays on GitHub-hosted
+`windows-latest` (no Windows self-hosted runner exists), while `verify` (a pure `jq` pass over `toJSON(needs)` — no
+checkout and none of the host's caches; `jq` ships with the host) runs on `idnet` too since it only starts after
+every gate finished. `release.yml` also runs on the `idnet` fleet (`runs-on: [self-hosted, linux, x64, idnet]`): it
+only triggers on a tag push, never on an untrusted fork PR, and uses the runner host's persistent caches.
+**The fleet image does not guarantee CLI tools on PATH** — `gh` was absent (the `2026.12.25.2110` release run built
+every artifact and signed the manifest, then died at `gh release create` with `gh: command not found`) — so a
+workflow that needs a tool installs its own pinned copy instead of assuming the host provides it: the pattern PR
+#574 established in `release.yml` (a sha256-checked gh tarball installed only when PATH lacks `gh`). Since
 the repository is public, the fork-PR approval policy is `all_external_contributors`: a workflow from a fork PR runs
-only after the maintainer approves it, never automatically on the host. **Caches on the self-hosted runner are the
-host's persistent directories, not the GitHub Actions cache**, so a run costs almost no dependency traffic: `dotnet-tests`
-has no `actions/cache` step for NuGet — `~/.nuget/packages` persists across jobs and `dotnet test` restores from the
-local global-packages folder, whereas the GitHub cache used to download its ~135 MB archive into that same folder on
-every run (and upload a fresh one whenever the key changed). `web-ui-tests` pins
+only after the maintainer approves it, never automatically on the host. **Caches live on each runner host's own
+persistent directories, not the GitHub Actions cache**, so a run on a warm host costs almost no dependency traffic:
+`dotnet-tests` has no `actions/cache` step for NuGet — `~/.nuget/packages` persists across jobs on the host and
+`dotnet test` restores from the local global-packages folder, whereas the GitHub cache used to download its ~135 MB
+archive into that same folder on every run (and upload a fresh one whenever the key changed). `web-ui-tests` pins
 `NPM_CONFIG_CACHE=$RUNNER_WORKSPACE/.npm-cache` (via `GITHUB_ENV`, runner-neutral instead of a hard-coded host path)
 and does **not** use `setup-node`'s `cache: npm`: the
 GitHub cache would fetch (and re-upload on a miss) a ~50 MB archive per run, while the local cache dir — populated by
@@ -271,8 +285,8 @@ cache by `/home/idchrono/.npm` (the cache version hashes the absolute cache path
 stalled the queued gates; the run was cancelled). Both android-workload steps run `dotnet workload list` first and
 call `dotnet workload install android` only when the workload is missing: the persistent SDK in `~/.dotnet` already
 carries it, and a bare install queries the workload feed for updates on every run. No workflow uses the GitHub Actions
-cache any more — `release.yml` runs on the same host and pins the same `$RUNNER_WORKSPACE/.npm-cache`; the node cache
-entries the earlier self-hosted runs created were deleted. The repository ruleset (`develop` +
+cache any more — `release.yml` runs on the same fleet and pins the same `$RUNNER_WORKSPACE/.npm-cache` per host; the
+node cache entries the earlier self-hosted runs created were deleted. The repository ruleset (`develop` +
 `master`, no bypass actors) requires `verify` from GitHub Actions for every merge — a repository setting, which the
 workflow cannot enforce itself — so every PR, the release's `develop` → `master` PR and the `master` → `develop` sync
 PR included, merges only once its CI run is green (repository auto-merge is off), and renaming the job blocks every
@@ -280,12 +294,13 @@ merge until the ruleset names the new check.
 The .NET SDK comes from the root `global.json` (10.0.100, `rollForward: latestFeature`), which `setup-dotnet` installs
 and the CLI honours — without it the runner's newest preinstalled SDK (11.x) silently built everything. Every job has
 a `timeout-minutes` ceiling; the `concurrency` group cancels superseded PR runs and never a `develop` run.
-Wall-clock is the sum of the self-hosted gates (the dotnet suite dominates, ~6 min), not the slowest of parallel jobs.
+Wall-clock is bounded by the slowest gate while the fleet's runners are idle (the dotnet suite dominates, ~6 min);
+with more gates queued than idle runners, the surplus waits for a runner to free up.
 `release-build` runs `scripts/build.sh --release --android`; its `fetch_wintun` download bounds the `curl` transfer with
 `--connect-timeout 30 --max-time 120` and the `wget` fallback with `--connect-timeout=30 --read-timeout=30 --tries=2`
 ([#575](https://github.com/idchrono/id-network/issues/575) — the unbounded fallback held the 2026-12-25 `release-build`
-to its full 30-minute job timeout on a stalled `wintun.net` response), so a stalled `wintun.net` response fails the gate
-instead of holding the single self-hosted runner (and the Linux gates queued behind it).
+to its full 30-minute job timeout on a stalled `wintun.net` response), so a stalled `wintun.net` response fails the
+gate instead of holding its runner (and the gates queued behind it when no idle runner is left).
 The workflow does not deploy to the VPS: a running server finds the release itself (its ~6 h check, or **check now**
 on the Maintenance page's **Server updates** card) and installs it on the admin's press
 ([server self-update](../features/server-web-ui/server-self-update.md)); a host that cannot self-update is updated
@@ -343,7 +358,7 @@ guard can refuse it visibly (#426) — before that, a `v…` tag started no run 
 fire. The run goes red with `release tag 'v…' must match YYYY.MM.DD.HHMM with no 'v' prefix` and publishes nothing;
 delete the tag (`git push --delete origin <tag>`) and push the bare one.
 
-`.github/workflows/release.yml` then runs on the tag on the `idnet` self-hosted runner (`[self-hosted, linux, x64, idnet]` — every platform cross-compiles from Linux via
+`.github/workflows/release.yml` then runs on the tag on the `idnet` runner fleet (`[self-hosted, linux, x64, idnet]` — every platform cross-compiles from Linux via
 `scripts/build.sh`): tag-shape guard (`^\d{4}\.\d{2}\.\d{2}\.\d{4}$`) → **channel guard** (`git rev-list
 --first-parent origin/master`: the tagged commit must lie on `origin/master`'s first-parent chain — releases are cut
 only from master; a tag on `develop`'s chain, or anywhere else, stops the run without publishing; first-parent, not

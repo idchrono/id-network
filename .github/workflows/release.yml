@@ -27,10 +27,10 @@ permissions:
 
 jobs:
   release:
-    # Runs on the repository's self-hosted runner labelled `idnet` ([self-hosted, linux, x64, idnet]) like ci.yml's
-    # Linux gates: every platform cross-compiles from Linux (scripts/build.sh), and the host's persistent SDK, NuGet
-    # and npm caches replace the GitHub Actions cache. The job only triggers on a tag push, never on an untrusted fork
-    # PR (which needs maintainer approval before it reaches the host at all).
+    # Runs on a self-hosted runner of the repository's `idnet` fleet ([self-hosted, linux, x64, idnet]) like ci.yml's
+    # Linux gates: every platform cross-compiles from Linux (scripts/build.sh), and the runner host's persistent SDK,
+    # NuGet and npm caches replace the GitHub Actions cache. The job only triggers on a tag push, never on an
+    # untrusted fork PR (which needs maintainer approval before it reaches the host at all).
     runs-on: [self-hosted, linux, x64, idnet]
     timeout-minutes: 60
     steps:

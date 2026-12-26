@@ -4,8 +4,11 @@ title: Server web UI Control Center
 description: 'The server admin SPA and its public join page after #155 (the public downloads page left with #461): every surface composed from @idnet/ui primitives, no page stylesheet, and a demo mode that reproduces the approved mock state by state.'
 tags: [server, web-ui, react, storybook, design-system]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-22T22:08:20+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-26T04:06:22Z }
 sources:
+  - id: spec-567
+    resource: https://github.com/idchrono/id-network/issues/567
+    title: 'Client UI: demo captures have no baseline — make the "no visible change" criterion mechanically checkable across runs'
   - id: spec-412
     resource: https://github.com/idchrono/id-network/issues/412
     title: 'Server: a corrupt backups.json stops startup; an unmounted backup dir loses its index — quarantine, re-index, report the dir unavailable (the Backups card shows the "backup directory unavailable" warn notice above its form when GET /api/backups carries directoryProblem; demo switch IDNET_UI_DEMO_BACKUPS=unavailable and the MaintenanceBackupsUnavailable composite)'
@@ -132,6 +135,13 @@ or `npm test`).
   captures the server access card's bind-failed notice instead of overwriting the default shots (#409); the captures
   and mock-vs-implementation sheets are written to
   `.tmp/docs/design/155-server-control-center/` — task scratch under the ignored `.tmp/`, never committed.
+  Since [#567](https://github.com/idchrono/id-network/issues/567) a "no visible change" acceptance criterion is checked
+  mechanically: `node scripts/ui-visual-check-server.mjs --compare origin/develop` serves the current tree's demo and
+  the ref's own demo (throwaway worktree, both clocks frozen — the demo's live values are a function of the seconds
+  since the plugin started, so two instances never render the same pixels), captures both and pixel-diffs them — exit 0
+  `no visible change: N/N captures identical to <ref>`, exit 1 names every differing capture, exit 2 a mechanism error.
+  The mode ignores `UI_DEMO_URL`, keeps its captures under `.tmp/ui-compare/<run>/`, and shares its machinery with the
+  client twin in `scripts/ui-compare.mjs` (hermetic harness `scripts/tests/ui-compare.test.sh`).
 - `page-style-guard.test.ts` fails if `style.css` returns, if the entry imports a non-kit stylesheet, if a public entry
   gains `<style>`, if a page imports its own CSS, or if a retired legacy class appears in a `className`.
 - `Server/Composites` in Storybook renders the six surfaces (Overview, Logs, Access, Maintenance, TokenGate, Join) from

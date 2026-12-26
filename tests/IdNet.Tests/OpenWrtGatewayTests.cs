@@ -260,6 +260,68 @@ public class OpenWrtGatewayTests
         Assert.All(cmds, c => Assert.True(c.Quiet)); // absent chains (either rotation name) read as success
     }
 
+    // ---- InstallGuard's partial-install wrap (#542) -------------------------------------------------------------
+
+    /// <summary>The seam runner of <see cref="OpenWrtGateway.InstallGuard(GuardPolicy, Func{string, string, string?}, Func{bool}, Action{IReadOnlyList{NetCommand}})"/>:
+    /// records every command in order and throws the NetConfig.RunAll failure shape (the command named, its stderr
+    /// carried) at the first command whose arguments contain <see cref="FailOnContains"/> — so a failure injected at
+    /// the Nth command is provable off-host, root-free (house style, cf. LeakGuardLinuxTests' FakeExec).</summary>
+    private sealed class FakeGuardRun
+    {
+        public List<NetCommand> Calls { get; } = [];
+        public string? FailOnContains { get; init; }
+
+        public void Run(IReadOnlyList<NetCommand> cmds)
+        {
+            foreach (var c in cmds)
+            {
+                Calls.Add(c);
+                if (FailOnContains is not null && c.Arguments.Contains(FailOnContains, StringComparison.Ordinal))
+                {
+                    throw new Exception($"`{c}` failed: scripted failure");
+                }
+            }
+        }
+    }
+
+    private static string? NoJumpDump(string tool, string table) => "-P FORWARD ACCEPT"; // first install on both families
+
+    [Fact] // #542 (AC1/AC3): a v6-half failure AFTER the v4 FORWARD jump was published is a PARTIAL install — the
+    // PartialGuardInstallException names the failing ip6tables command and carries the raw failure, and the v4 half
+    // really was issued first (the block stands, so the caller keeps the arm and the doctor reports the gap). On the
+    // pre-fix code the same failure threw a plain exception that read as "nothing was installed".
+    public void InstallGuard_V6_Half_Failure_After_The_V4_Publish_Throws_A_Partial_Install()
+    {
+        var run = new FakeGuardRun { FailOnContains = "-A IDNETFWD6 -j DROP" };
+
+        var ex = Assert.Throws<PartialGuardInstallException>(() =>
+            OpenWrtGateway.InstallGuard(Policy("idnet0", "192.168.1.0/24"), NoJumpDump, () => true, run.Run));
+
+        Assert.Contains("the IPv6 half failed", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("-A IDNETFWD6 -j DROP", ex.Message, StringComparison.Ordinal); // the failing command named
+        Assert.NotNull(ex.InnerException);                                             // the raw failure rides along
+        Assert.Contains("scripted failure", ex.InnerException!.Message, StringComparison.Ordinal);
+
+        // …and the v4 half really was published before the failure: the first install's FORWARD jump was issued
+        var jump = run.Calls.FindIndex(c => c.Tool == "iptables" && c.Arguments == "-t filter -I FORWARD -j IDNETFWD");
+        var failed = run.Calls.FindIndex(c => c.Tool == "ip6tables" && c.Arguments.Contains("-A IDNETFWD6 -j DROP", StringComparison.Ordinal));
+        Assert.True(jump >= 0, "the IPv4 FORWARD jump must have been issued before the v6 failure");
+        Assert.True(failed > jump, "the v6 failure lands after the v4 publish");
+    }
+
+    [Fact] // #542 (AC2): an IPv4 command failing is still the PLAIN exception — nothing stands, the caller drops the
+    // arm exactly as today; the partial type is reserved for the v6-half-after-v4-publish shape.
+    public void InstallGuard_V4_Half_Failure_Stays_A_Plain_Exception()
+    {
+        var run = new FakeGuardRun { FailOnContains = "-t filter -F IDNETFWD" };
+
+        var ex = Record.Exception(() =>
+            OpenWrtGateway.InstallGuard(Policy("idnet0", "192.168.1.0/24"), NoJumpDump, () => true, run.Run));
+
+        Assert.IsType<Exception>(ex); // the fake's plain failure shape — NOT the partial type
+        Assert.DoesNotContain(run.Calls, c => c.Tool == "ip6tables"); // the v6 half never ran
+    }
+
     // ---- flow offload ---------------------------------------------------------------------------------------------
 
     [Fact]

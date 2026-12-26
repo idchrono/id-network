@@ -480,6 +480,41 @@ public sealed class LeakGuardLifecycleTests
         Assert.Equal(2, fx.Platform.Installs);
     }
 
+    [Fact] // #533: the guard-lift latch let two Removes through — pre-#445 `LiftLeakGuardBlock` checked AND
+    // wrote `_guardBlockMayStand` UNLOCKED, so concurrent re-evaluation sources (the routing-Changed and the
+    // engine-StateChanged subscriptions, plus every retry of each) could all pass the `!_guardBlockMayStand`
+    // check before any wrote it false, and EACH call the seam's Remove — the intermittent 2≠1 failure of the
+    // settled-edge test above was one instance. A stress harness over this exact sequence confirmed it: 32
+    // concurrent re-evaluations against an OPEN latch produced 32 Removes pre-#445. Since #445 every lifecycle
+    // transition rides one `_guardLock`, so the latch check and the Remove are atomic — this storm pins the
+    // fixed behaviour: 32 threads demanding the lift at once admit EXACTLY one Remove, and the latch stays closed.
+    public void Concurrent_Reevaluate_Storm_Keeps_The_Guard_Lift_To_One_Remove()
+    {
+        using var fx = new Fixture(defaultExitBeforeStart: Gateway.Local, leakGuardEnabled: false);
+        fx.Platform.LeakGuardAlwaysOn = true; // the guard stands ON (the Android always-on shape) — with the opt-in never toggled there is no SetLeakGuard Changed at setup, so the latch stays OPEN over the "this device" target: the standing block is debris the storm must clear, exactly once
+        Assert.Equal(0, fx.Platform.Removes); // nothing lifted at setup — the storm below races a genuinely open latch
+
+        // 32 DEDICATED threads (not pool tasks — a gate-blocked pool starves and serialises them): every one
+        // demands the lift at once, exactly the shape the two event sources + their retries took pre-#445.
+        var threads = Enumerable.Range(0, 32).Select(_ => new Thread(() => fx.App.ReevaluateLeakGuard()) { IsBackground = true }).ToArray();
+        foreach (var t in threads)
+        {
+            t.Start();
+        }
+
+        foreach (var t in threads)
+        {
+            t.Join();
+        }
+
+        Assert.Equal(1, fx.Platform.Removes); // EXACTLY one Remove — `_guardLock` serialises the latch: 31 threads find it closed and stay silent
+        Assert.False(fx.LeakGuardFlag());
+
+        fx.App.ReevaluateLeakGuard(); // the latch stays CLOSED — quiet re-evaluations after the storm are silent
+        fx.App.ReevaluateLeakGuard();
+        Assert.Equal(1, fx.Platform.Removes);
+    }
+
     // ---- plan leak-guard-yields-this-device #172: convergence on the "this device" intent -------------------------
 
     [Fact]
