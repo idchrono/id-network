@@ -163,7 +163,7 @@ export function DeviceAddedCard({ resp, replaced = false }: { resp: AddClientRes
         return () => {
             if (timer !== null) clearInterval(timer); // closeModal() unmounts this card → replaces vanilla's global clear in :247
         };
-    }, []); // eslint-disable-line react-hooks/exhaustive-deps — mount-only timer; `countdown.expired` is read once like vanilla did at showLink time
+    }, []); // eslint-disable-line react-hooks/exhaustive-deps -- mount-only timer; `countdown.expired` is read once like vanilla did at showLink time
 
     // The one close gate for the button, Escape and the backdrop: the kit Modal funnels all three into onClose and
     // always calls the LATEST handler, so this reads the live countdown; cancel answers false and the link stays.

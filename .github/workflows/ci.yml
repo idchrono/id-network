@@ -104,11 +104,13 @@ jobs:
             exit 1
           fi
 
-      # client-ui's eslint gate (#559): the lint debt stayed invisible while it lived outside CI and grew
-      # silently (prefer-const error + exhaustive-deps warning sat on develop). server-ui has no lint script,
-      # so only the client workspace is gated here.
+      # The eslint gates (#559 client-ui, #587 server-ui): the lint debt stayed invisible while it lived outside
+      # CI and grew silently (prefer-const error + exhaustive-deps warnings sat on develop). Both workspaces gated.
       - name: ESLint (client-ui)
         run: npm run lint --workspace @idnet/client-ui
+
+      - name: ESLint (server-ui)
+        run: npm run lint --workspace @idnet/server-ui
 
   release-build:
     runs-on: [self-hosted, linux, x64, idnet]

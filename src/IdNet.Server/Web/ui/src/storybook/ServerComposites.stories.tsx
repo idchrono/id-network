@@ -21,7 +21,7 @@ type Story = StoryObj<typeof meta>;
 
 // Installs the fixture API before the provider boots and renders the page inside the same PageShell the app uses.
 function AdminSurface({ children, ...opts }: { children: ReactNode } & DemoApiOptions) {
-    const cleanup = useMemo(() => installDemoApi(opts), []); // eslint-disable-line react-hooks/exhaustive-deps — one install per story mount
+    const cleanup = useMemo(() => installDemoApi(opts), []); // eslint-disable-line react-hooks/exhaustive-deps -- one install per story mount
     useEffect(() => () => cleanup(), [cleanup]);
     return (
         <AdminProvider>
