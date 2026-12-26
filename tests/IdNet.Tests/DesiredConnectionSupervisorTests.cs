@@ -408,7 +408,13 @@ public sealed class DesiredConnectionSupervisorTests
     }
 
     /// <summary>#339 AC: intent still wins over backoff — a user Connect press during a growing backoff sequence restarts the pacing at
-    /// the first step (the desire generation bumps and the attempt counter goes with it), so the very next retry waits one step again.</summary>
+    /// the first step (the desire generation bumps and the attempt counter goes with it), so the very next retry waits one step again.
+    /// The pacing tail is observed ATOMICALLY with the outcome wait (#605): the wait's condition captures the tail it saw at the moment
+    /// the condition turns true, so the new generation's next retry — armed one full 150 ms step after its own failure — cannot enqueue
+    /// pace 2 between the wait's exit and the assert's read when the test thread is starved across that margin (the re-read race that
+    /// flaked this test under fleet load). The failure semantics are unchanged: a pacer that never resets on the press (the pre-#339
+    /// storm shape) never re-enqueues 1 and still times out, and a pacer that sticks at the first step still fails the pre-press climb
+    /// check below.</summary>
     [Fact]
     public async Task A_User_Connect_Inside_A_Backoff_Sequence_Resets_Pacing_To_The_First_Step()
     {
@@ -421,8 +427,15 @@ public sealed class DesiredConnectionSupervisorTests
         Assert.Equal([1, 2, 3], attempts.ToArray().Take(3).ToArray()); // pacing really climbed before the press
 
         Assert.Null(fx.App.RequestConnect(p)); // the user's press = fresh generation: any pending wait dies and the counter resets
-        await ControlClient.WaitUntilAsync(() => attempts.Count > 3 && attempts.ToArray()[^1] == 1, CancellationToken.None, 20_000);
-        Assert.Equal(1, attempts.ToArray()[^1]); // pacing restarted at the first step for the new generation (AC)
+        int tailAtReset = 0; // the pacing tail the wait's condition pinned at the moment it turned true (#605: no fixed re-read window can race the next enqueue)
+        await ControlClient.WaitUntilAsync(() =>
+        {
+            var seen = attempts.ToArray();
+            if (seen.Length <= 3 || seen[^1] != 1) { return false; }
+            tailAtReset = seen[^1];
+            return true;
+        }, CancellationToken.None, 20_000);
+        Assert.Equal(1, tailAtReset); // pacing restarted at the first step for the new generation (AC) — the value the wait itself observed, not a later re-read
     }
 
     /// <summary>#339: the supervisor's production curve doubles 2^(n−1) s up to the 300 s ceiling — a dead server is re-dialled at most
