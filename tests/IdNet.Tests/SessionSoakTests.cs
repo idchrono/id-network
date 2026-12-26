@@ -8,8 +8,9 @@ namespace IdNet.Tests;
 
 /// <summary>Plan per-client-keys #17: session soak. Two clients relay a sustained stream of near-MTU packets through the
 /// server — every datagram opened under the sender's session and re-sealed under the receiver's — while both rekey every
-/// few hundred milliseconds. Nothing may be lost, nothing may crash, and no control link may drop. Bounded well under a
-/// minute per transport.</summary>
+/// few hundred milliseconds. Nothing may be lost, nothing may crash, and no control link may drop. A healthy run stays
+/// well under a minute per transport; under load the waits are outcome-based with load-safe budgets rather than short
+/// fixed windows (#554), bounded overall by the cancellation ceiling.</summary>
 public class SessionSoakTests
 {
     private const int PacketsEachWay = 10_000; // per direction (~12 MB each way, a few seconds per transport)
@@ -53,7 +54,7 @@ public class SessionSoakTests
     [InlineData(DataTransport.Tcp)]
     public async Task Relayed_Load_Survives_Repeated_Rekeys_Without_Loss(DataTransport transport)
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(55));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(150)); // #554: the ceiling outlasts every wait below — a loaded box must not cancel the soak mid-stream
         await using var fx = MeshServerFixture.Create(); // ephemeral ports — fixed ones collide with live instances/parallel runs
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var (tunB, obsB) = LoopbackTun.CreatePair();
@@ -87,22 +88,23 @@ public class SessionSoakTests
         await b.StartAsync(cts.Token);
         if (transport == DataTransport.Udp)
         {
-            await WaitUntilAsync(() => fx.RelayReady(a, b), 8_000, () => "relay ready; diags:\n" + Diags());
+            await WaitUntilAsync(() => fx.RelayReady(a, b), 20_000, () => "relay ready; diags:\n" + Diags());
         }
         else
         {
             await WaitUntilAsync(() => a.DataLinkUp && b.DataLinkUp && a.GetPeers().Any(p => p.OverlayIp is not null) && b.GetPeers().Any(p => p.OverlayIp is not null),
-                8_000, () => "data-links up; diags:\n" + Diags());
+                20_000, () => "data-links up; diags:\n" + Diags());
         }
 
         var ipA = a.OverlayIp!;
         var ipB = b.OverlayIp!;
 
         // Warm up the end-to-end peer sessions both ways (the inner layer's handshake is not what this test soaks).
+        // #554: the budgets below are load-tolerant margins, not claims about speed — a loaded box gets more of them.
         obsA.Write(FakeIpv4(ipB, ipA, "warm-ab"));
-        await WaitUntilAsync(() => Count(gotB, "warm-ab") == 1, 8_000, () => "warm-up A->B; diags:\n" + Diags());
+        await WaitUntilAsync(() => Count(gotB, "warm-ab") == 1, 15_000, () => "warm-up A->B; diags:\n" + Diags());
         obsB.Write(FakeIpv4(ipA, ipB, "warm-ba"));
-        await WaitUntilAsync(() => Count(gotA, "warm-ba") == 1, 8_000, () => "warm-up B->A; diags:\n" + Diags());
+        await WaitUntilAsync(() => Count(gotA, "warm-ba") == 1, 15_000, () => "warm-up B->A; diags:\n" + Diags());
 
         var rekeysA = a.RekeyCount;
         var rekeysB = b.RekeyCount;
@@ -117,15 +119,22 @@ public class SessionSoakTests
             }
 
             // Pace to roughly the receive side's speed: lossless delivery is the claim, not overload behaviour.
+            // #554: the catch-up budget is a load-tolerant margin — under load the receive side may need much
+            // longer than 10 s to drain a backlog the thread pool is starving; a receiver that cannot keep up
+            // AT ALL still fails here.
             if (i % (Burst * 4) == 0)
             {
-                await WaitUntilAsync(() => Count(gotB, "ab-") >= i - 200 && Count(gotA, "ba-") >= i - 200, 10_000,
+                await WaitUntilAsync(() => Count(gotB, "ab-") >= i - 200 && Count(gotA, "ba-") >= i - 200, 60_000,
                     () => $"stream keeps up at {i} (A->B {Count(gotB, "ab-")}, B->A {Count(gotA, "ba-")}); diags:\n" + Diags());
                 await Task.Delay(5, cts.Token);
             }
         }
 
-        await WaitUntilAsync(() => Count(gotB, "ab-") >= PacketsEachWay && Count(gotA, "ba-") >= PacketsEachWay, 15_000,
+        // #554: drain the tail outcome-based — poll the live arrival counts until every tag has landed, with a
+        // load-safe budget instead of the old fixed 15 s window: under load the pipeline can stall for tens of
+        // seconds while the suite's parallel collections contend for the thread pool (the packets are DELAYED,
+        // not lost — a stalled stream that never lands still fails the soak when this budget expires).
+        await WaitUntilAsync(() => Count(gotB, "ab-") >= PacketsEachWay && Count(gotA, "ba-") >= PacketsEachWay, 90_000,
             () => $"all {PacketsEachWay} packets each way (A->B {Count(gotB, "ab-")}, B->A {Count(gotA, "ba-")}); diags:\n" + Diags());
         var elapsed = DateTime.UtcNow - started;
 
