@@ -21,6 +21,10 @@ import MaintenancePage from "./components/MaintenancePage";
 export default function App() {
     const a = useAdmin();
     const store = a.store;
+    // exhaustive-deps wants the root `a` for a member-function call (a.setAuthStatus), and `a`'s identity changes
+    // with every store dispatch (the provider's value memo lists `store`) — so pull the stable useCallback out
+    // instead: same reference, and the effect's re-run condition stays exactly what it was (store.authed only).
+    const { setAuthStatus } = a;
     // plan #60 task 04: the header element is the NavBar's portal target — its compact ☰ form (menu/menuInto)
     // lands inside <header> at the DOM position the old PageMenu had; the strip renders below the header.
     const [headerEl, setHeaderEl] = useState<HTMLElement | null>(null);
@@ -38,7 +42,7 @@ export default function App() {
             (s) => {
                 if (!alive) return;
                 probeFailedRef.current = false;
-                a.setAuthStatus(s); // whole answer (plan #83 item 1) — totpRequired for the gate/401 copy, version for the header, uptime for the dashboard tile
+                setAuthStatus(s); // whole answer (plan #83 item 1) — totpRequired for the gate/401 copy, version for the header, uptime for the dashboard tile
             },
             () => {
                 if (alive) probeFailedRef.current = true;
@@ -47,7 +51,7 @@ export default function App() {
         return () => {
             alive = false;
         };
-    }, [store.authed, a.setAuthStatus]);
+    }, [store.authed, setAuthStatus]);
 
     // app.js:273-286 — submit validates non-empty (the gate does), tries the token against /api/clients first; only a success
     // persists it. With totpRequired the session path replaces that probe: POST /api/auth/login {token,code} and persist ONLY the
