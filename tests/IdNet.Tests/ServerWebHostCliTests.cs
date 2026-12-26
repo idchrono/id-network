@@ -464,6 +464,46 @@ public sealed class ServerWebHostCliTests
         }
     }
 
+    // ---- SIGINT orderly shutdown (#523) ----------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Sigint_With_The_Web_Ui_Runs_The_Orderly_Shutdown_And_Exits_0()
+    {
+        if (!OperatingSystem.IsLinux()) { return; } // the signal is delivered with `kill` — the Linux path; the suite also runs elsewhere
+
+        var data = Directory.CreateTempSubdirectory("idnet-sigint-").FullName;
+        try
+        {
+            await using var run = await ServerRun.Start(["--data", data, "--tcp", "0", "--udp", "0", "--web-port", "0"],
+                ("IDNET_WEB_TOKEN", Token));
+
+            Assert.True(await run.WaitOut(l => l.Contains("web ui    : http://127.0.0.1:"), 45_000), run.Dump());
+            var port = BannerPort(run.OutSnapshot().First(l => l.Contains("web ui    : http://127.0.0.1:")));
+
+            // `kill -INT` — what `systemctl stop` sends under the unit's KillSignal=SIGINT — rides the pre-existing
+            // Console.CancelKeyPress → cts.Cancel() path (#438 left SIGINT/SIGQUIT there). The server logs no
+            // SIGINT-specific line, so the pin is the exit-0 plus the finally's shared `stopped.` line as the last output.
+            using (var killer = Process.Start("kill", ["-INT", run.Pid.ToString()])!)
+            {
+                await killer.WaitForExitAsync(); // the signal is delivered before the waits below
+            }
+
+            Assert.True(await run.WaitExit(15_000), run.Dump()); // same budget as the SIGTERM pair
+            Assert.Equal(0, run.ExitCode);
+            Assert.True(await run.WaitOut(l => l.Contains("stopped."), 10_000), run.Dump()); // the exit may precede the async drain — the ServerRun contract: WaitOut for the asserted lines before snapshotting
+
+            var output = run.OutSnapshot();
+            Assert.Equal("stopped.", output[^1]); // the orderly path ran to its end — `stopped.` is the LAST line of the run
+
+            using var probe = new TcpClient();
+            await Assert.ThrowsAsync<SocketException>(async () => await probe.ConnectAsync("127.0.0.1", port)); // the web port is gone with the process
+        }
+        finally
+        {
+            try { Directory.Delete(data, true); } catch { /* temp cleanup */ }
+        }
+    }
+
     // ---- helpers ------------------------------------------------------------------------------------------
 
     /// <summary>The TCP port of the banner's resolved URL (wildcard/IPv6 forms tolerated).</summary>
@@ -552,7 +592,7 @@ public sealed class ServerWebHostCliTests
 
         public int ExitCode => _proc.ExitCode;
 
-        public int Pid => _proc.Id; // the child's pid — the SIGTERM tests send `kill -TERM <pid>` to it
+        public int Pid => _proc.Id; // the child's pid — the SIGTERM and SIGINT tests send `kill -TERM`/`kill -INT <pid>` to it
 
         public bool HasExited => _proc.HasExited;
 
