@@ -112,7 +112,7 @@ public class SecurityServiceTests : IDisposable
         Assert.DoesNotContain(setup, raw);                                   // the literal secret is gone from the file
 
         Assert.False(new SecurityService(path).Enabled);
-        Assert.False(File.Exists(path + ".tmp")); // atomic tmp+move leaves no scratch behind
+        Assert.Empty(Directory.GetFiles(_dir, "*.tmp")); // #532: atomic tmp+move leaves no scratch — glob-pinned like #442, the writer's temp now carries a random suffix
     }
 
     [Fact]
