@@ -283,7 +283,7 @@ public class EmbeddedServerNodeTests : IDisposable
     }
 
     [Fact]
-    public void Key_File_Is_Born_0600_And_A_Planted_Loose_Tmp_Leaves_Nothing_Readable()
+    public void Key_File_Is_Born_0600_And_A_Planted_Loose_Tmp_Survives_Unadopted()
     {
         if (OperatingSystem.IsWindows())
         {
