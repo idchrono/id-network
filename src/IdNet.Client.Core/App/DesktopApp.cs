@@ -594,7 +594,18 @@ public sealed class DesktopApp
     /// <summary>Connect using the given profile. #351: the store holds ONE profile, so the stored profile is what
     /// every connect rides (the `active` id is the store's answer to "the profile", not a user selection). Returns an
     /// error message or null when connecting.</summary>
-    public string? RequestConnect(Profile p)
+    public string? RequestConnect(Profile p) => RequestConnect(p, expectedDesireGeneration: null);
+
+    /// <summary>The connect body with the desire-generation guard (#589): <paramref name="expectedDesireGeneration"/>
+    /// names the desire generation the caller acted on — the desired-state supervisor's retry passes the generation it
+    /// read under the gate. When the generation has moved by the time the dial is handed off (an explicit disconnect,
+    /// a #351 profile replacement or a fresh user Connect superseded this intent), the success branch neither re-marks
+    /// the desire nor bumps the generation: a superseded act must not resurrect the desire it came to retry — before
+    /// #589 the mark was unconditional, so a disconnect landing between the supervisor's final re-check and this
+    /// branch was overwritten and the supervisor kept retrying after the user said stop (the same shape as #414's
+    /// stop epoch, one layer up: the desire mark must refuse a stale actor). <c>null</c> = mark unconditionally —
+    /// every user-facing entry point, where the press itself IS the latest intent.</summary>
+    internal string? RequestConnect(Profile p, long? expectedDesireGeneration)
     {
         if (string.IsNullOrWhiteSpace(p.Host))
         {
@@ -638,8 +649,14 @@ public sealed class DesktopApp
             if (err is null)
             {
                 PersistSelection(p.Id);
-                ConnectionState.MarkConnected(p.Id); // plan client-desired-state-reconnect: record "wanted connected with THIS profile" — a synchronous write at REQUEST time, deliberately independent of Engine.SessionStarted, so a connect that passed validation but fails later during the handshake still leaves the desire standing (retry on the next restart)
-                BumpDesireGeneration();              // plan startup-connect-self-heal: this request IS the first attempt of a fresh generation — any pending retry for an older one is superseded intent and dies, backoff paces from its first second again. Interactive restore, manual Connect and service-mode --config all funnel through here, so ONE condition covers every entry point
+                lock (_desiredGate) // #589: the generation check, the mark and the bump are ONE critical section — no disconnect (or profile replacement) can interleave between them and have its bump overwritten by this act's mark
+                {
+                    if (expectedDesireGeneration is null || _desireGeneration == expectedDesireGeneration)
+                    {
+                        ConnectionState.MarkConnected(p.Id); // plan client-desired-state-reconnect: record "wanted connected with THIS profile" — a synchronous write at REQUEST time, deliberately independent of Engine.SessionStarted, so a connect that passed validation but fails later during the handshake still leaves the desire standing (retry on the next restart)
+                        BumpDesireGeneration();              // plan startup-connect-self-heal: this request IS the first attempt of a fresh generation — any pending retry for an older one is superseded intent and dies, backoff paces from its first second again. Interactive restore, manual Connect and service-mode --config all funnel through here, so ONE condition covers every entry point. A SUPERSEDED act (#589 — the generation moved between the supervisor's re-check and here) skips both: the desire stays cleared and no retry sequence resurrects behind the user's stop
+                    }
+                }
             }
 
             return err;
@@ -1398,16 +1415,16 @@ public sealed class DesktopApp
             if (genNow != genAtRead || ct.IsCancellationRequested) { return; }
 
             AppLog.Info($"desired connect retry {attemptNumber} after backoff — attempting");   // one line per supervisor attempt, stable wording for journal greps (the status line itself stays engine-owned: Engine.Status has no host-writable seam)
-            var err = RequestConnect(target);    // success branch bumps the generation + marks the desire again — a new failure sequence starts on its own events; validation refusals return an error string instead of throwing
+            var err = RequestConnect(target, genAtRead);    // the act carries the generation it acted on: if an explicit disconnect (or a profile replacement) superseded it between the re-check above and here, the success branch skips the desire mark instead of resurrecting it (#589). Success branch bumps the generation + marks the desire again — a new failure sequence starts on its own events; validation refusals return an error string instead of throwing
             if (err is null)
             {
                 // #339 (the retry storm): that success branch also zeroes _supervisorAttempts, but here the request was OURS — it only
                 // means the dial was handed to the engine, whose failure lands a moment later as a fresh ConnectFailed. Without re-claiming
                 // the number, every self-initiated retry paced from 1 s again and the loop ran the whole OS sequence (guard rebuild, TUN
                 // recreate, DNS) once per second for as long as the server stayed down. Restore the counter only when the generation we
-                // acted on is still current, i.e. the single bump came from this very request: user intent that moved in between owns its
-                // own fresh pacing and keeps the reset.
-                lock (_desiredGate) { if (_desireGeneration == genAtRead + 1) { _supervisorAttempts = attemptNumber; } }
+                // acted on is still current AND its desire still stands — i.e. the single bump came from this very request and no explicit
+                // stop cleared the desire behind it (#589): user intent that moved in between owns its own fresh pacing and keeps the reset.
+                lock (_desiredGate) { if (_desireGeneration == genAtRead + 1 && ConnectionState.ConnectOnStart) { _supervisorAttempts = attemptNumber; } }
             }
             else   // treated as fatal-stop for this generation per the plan's decision record: log once, stop pacing until a fresh user Connect. Self-correcting even in the "already connected or connecting" race — that session's own outcome re-emits events and re-arms us
             {
