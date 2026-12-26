@@ -56,7 +56,7 @@ public class SettingsStoreTests
     }
 
     [Fact]
-    public void Set_Persists_Atomically_And_Leaves_No_Tmp_Behind()
+    public void Set_Persists_Atomic_And_A_Planted_Stale_Tmp_Survives_Unadopted()
     {
         var path = TempPath();
         File.WriteAllText(path + ".tmp", "{ half a write from a crashed run ]"); // stale temp (#442): the save never adopts it — the *.tmp reclaimer owns the debris

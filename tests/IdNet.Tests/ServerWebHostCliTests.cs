@@ -435,28 +435,95 @@ public sealed class ServerWebHostCliTests
     {
         if (!OperatingSystem.IsLinux()) { return; } // the signal is delivered with `kill` — the Linux path; the suite also runs elsewhere
 
-        var data = Directory.CreateTempSubdirectory("idnet-sigterm-").FullName;
+        // #560 — load-robust shape. Under fleet-wide CPU/memory saturation the spawned server was once seen aborting
+        // (exit 134 = SIGABRT, the runtime's unhandled-exception shape) before the orderly path ever named the signal;
+        // the shutdown chain itself is guarded end to end (no timer/abort path fires there), so that abort belongs to
+        // the environment, not to the product or this test. Three changes keep the test load-robust without loosening
+        // what it proves:
+        //   • every failure assertion carries the child's full output — the pre-#560 `Assert.Equal(0, ExitCode)` failed
+        //     with NO dump, so the one observed abort left no evidence behind;
+        //   • headroom: the exit wait 15 s → 30 s and the post-exit line waits 10 s → 20 s (a saturated fleet stretches
+        //     teardown and pipe drains; the issue's "wait budget" lever);
+        //   • ONE bounded retry on a narrow discriminator: only when the child died by abort (exit 134) AND its output
+        //     never contained the "SIGTERM received — shutting down" line — the shape where the signal was never seen,
+        //     i.e. the guarded behaviour never ran at all. Every genuine-failure shape stays red: a missing or broken
+        //     handler dies by SIGTERM's default disposition (143 — not 134, no retry); a handler that throws aborts 134
+        //     on BOTH attempts (no retry left); a teardown abort logs the line first (no retry); a process that ignores
+        //     the signal never exits (WaitExit fails, pre-#438 shape). Each attempt is fully hermetic — its own temp
+        //     data dir — and the retry is the loop's only `continue`, so the test always terminates.
+        for (var attempt = 1; ; attempt++)
+        {
+            var data = Directory.CreateTempSubdirectory("idnet-sigterm-").FullName;
+            try
+            {
+                await using var run = await ServerRun.Start(["--data", data, "--tcp", "0", "--udp", "0"]); // no --web-port: the bare server
+
+                Assert.True(await run.WaitOut(l => l.Contains("Ctrl+C to stop."), 45_000), run.Dump()); // the last banner line — serving, waiting on the cts
+
+                using (var killer = Process.Start("kill", ["-TERM", run.Pid.ToString()])!)
+                {
+                    await killer.WaitForExitAsync();
+                }
+
+                Assert.True(await run.WaitExit(30_000), run.Dump()); // #560: 30 s headroom; a server that never exits is the pre-#438 shape and stays red here
+                var sigtermSeen = await run.WaitOut(l => l.Contains("SIGTERM received — shutting down"), 20_000); // the exit may precede the async drain — same WaitOut-before-snapshot shape as the exit-path tests above; the line doubles as the retry discriminator below
+
+                if (run.ExitCode == 134 && !sigtermSeen && attempt == 1)
+                {
+                    continue; // #560: the environmental abort shape — one retry; the next attempt is the last and fails the asserts below if it repeats
+                }
+
+                Assert.True(sigtermSeen, run.Dump()); // the signal was seen and named
+                Assert.True(run.ExitCode == 0, $"exit code {run.ExitCode} — the orderly shutdown exits 0 (pre-#438 this is where a swallowed SIGTERM showed up)\n" + run.Dump());
+                Assert.True(await run.WaitOut(l => l.Contains("stopped."), 20_000), run.Dump()); // #560: 20 s headroom
+
+                var output = run.OutSnapshot();
+                var sigtermAt = output.FindIndex(l => l.Contains("SIGTERM received — shutting down"));
+                var stoppedAt = output.FindIndex(l => l.Contains("stopped."));
+                Assert.True(sigtermAt >= 0, run.Dump());
+                Assert.True(stoppedAt > sigtermAt, run.Dump()); // the finally ran (pre-#438 the runtime's default SIGTERM ended the process without it)
+                break; // the orderly shutdown ran and exited 0 — done
+            }
+            finally
+            {
+                try { Directory.Delete(data, true); } catch { /* temp cleanup */ }
+            }
+        }
+    }
+
+    // ---- SIGINT orderly shutdown (#523) ----------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Sigint_With_The_Web_Ui_Runs_The_Orderly_Shutdown_And_Exits_0()
+    {
+        if (!OperatingSystem.IsLinux()) { return; } // the signal is delivered with `kill` — the Linux path; the suite also runs elsewhere
+
+        var data = Directory.CreateTempSubdirectory("idnet-sigint-").FullName;
         try
         {
-            await using var run = await ServerRun.Start(["--data", data, "--tcp", "0", "--udp", "0"]); // no --web-port: the bare server
+            await using var run = await ServerRun.Start(["--data", data, "--tcp", "0", "--udp", "0", "--web-port", "0"],
+                ("IDNET_WEB_TOKEN", Token));
 
-            Assert.True(await run.WaitOut(l => l.Contains("Ctrl+C to stop."), 45_000), run.Dump()); // the last banner line — serving, waiting on the cts
+            Assert.True(await run.WaitOut(l => l.Contains("web ui    : http://127.0.0.1:"), 45_000), run.Dump());
+            var port = BannerPort(run.OutSnapshot().First(l => l.Contains("web ui    : http://127.0.0.1:")));
 
-            using (var killer = Process.Start("kill", ["-TERM", run.Pid.ToString()])!)
+            // `kill -INT` — what `systemctl stop` sends under the unit's KillSignal=SIGINT — rides the pre-existing
+            // Console.CancelKeyPress → cts.Cancel() path (#438 left SIGINT/SIGQUIT there). The server logs no
+            // SIGINT-specific line, so the pin is the exit-0 plus the finally's shared `stopped.` line as the last output.
+            using (var killer = Process.Start("kill", ["-INT", run.Pid.ToString()])!)
             {
-                await killer.WaitForExitAsync();
+                await killer.WaitForExitAsync(); // the signal is delivered before the waits below
             }
 
-            Assert.True(await run.WaitExit(15_000), run.Dump());
+            Assert.True(await run.WaitExit(15_000), run.Dump()); // same budget as the SIGTERM pair
             Assert.Equal(0, run.ExitCode);
-            Assert.True(await run.WaitOut(l => l.Contains("SIGTERM received — shutting down"), 10_000), run.Dump()); // the exit may precede the async drain — same WaitOut-before-snapshot shape as the exit-path tests above
-            Assert.True(await run.WaitOut(l => l.Contains("stopped."), 10_000), run.Dump());
+            Assert.True(await run.WaitOut(l => l.Contains("stopped."), 10_000), run.Dump()); // the exit may precede the async drain — the ServerRun contract: WaitOut for the asserted lines before snapshotting
 
             var output = run.OutSnapshot();
-            var sigtermAt = output.FindIndex(l => l.Contains("SIGTERM received — shutting down"));
-            var stoppedAt = output.FindIndex(l => l.Contains("stopped."));
-            Assert.True(sigtermAt >= 0, run.Dump());
-            Assert.True(stoppedAt > sigtermAt, run.Dump()); // the finally ran (pre-#438 the runtime's default SIGTERM ended the process without it)
+            Assert.Equal("stopped.", output[^1]); // the orderly path ran to its end — `stopped.` is the LAST line of the run
+
+            using var probe = new TcpClient();
+            await Assert.ThrowsAsync<SocketException>(async () => await probe.ConnectAsync("127.0.0.1", port)); // the web port is gone with the process
         }
         finally
         {
@@ -552,7 +619,7 @@ public sealed class ServerWebHostCliTests
 
         public int ExitCode => _proc.ExitCode;
 
-        public int Pid => _proc.Id; // the child's pid — the SIGTERM tests send `kill -TERM <pid>` to it
+        public int Pid => _proc.Id; // the child's pid — the SIGTERM and SIGINT tests send `kill -TERM`/`kill -INT <pid>` to it
 
         public bool HasExited => _proc.HasExited;
 

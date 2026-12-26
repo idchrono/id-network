@@ -1,26 +1,26 @@
 name: ci
 
 # Verification for pull requests and for develop: the gates the release runs — the dotnet suite, the two vitest suites,
-# the scripts/tests harnesses and shellcheck over every shell script — plus ONE scripts/build.sh --release pass that
+# client-ui's eslint (#559), the scripts/tests harnesses and shellcheck over every shell script — plus ONE scripts/build.sh --release pass that
 # cross-compiles every release platform,
 # WITHOUT signing a manifest or publishing anything. Releases are cut only by release.yml (a version tag on a commit
 # merged into master/develop); this workflow proves a PR green before it merges and re-verifies develop after each merge.
 #
 # Spec #395: the gates run as separate jobs and the `verify` aggregator is the one pass/fail signal — the status check
-# to require in a branch ruleset — green only while every gate succeeded. With a single self-hosted runner the Linux
-# gates queue behind each other, so wall-clock is the SUM of those gates, not the slowest one (add a second runner
-# with the `idnet` label to restore parallelism).
+# to require in a branch ruleset — green only while every gate succeeded. The `idnet` label matches the repository's
+# fleet of self-hosted runners (the live source is the runners API: `gh api repos/idchrono/id-network/actions/runners`),
+# and GitHub assigns each queued job to an idle runner, so the Linux gates run in parallel — wall-clock is bounded by
+# the slowest gate while runners are idle, not the sum of the gates.
 #
-# Runner: every Linux job here — the four gates and the `verify` aggregator — runs on the repository's self-hosted
-# runner labelled `idnet` ([self-hosted, linux, x64, idnet]) instead of GitHub-hosted `ubuntu-latest`; only the
-# PowerShell gate stays on GitHub-hosted `windows-latest` because no Windows self-hosted runner exists (`release.yml`
-# uses the same self-hosted runner). One runner instance serves one job at a time, so those jobs queue behind each
-# other (the Windows gate on `windows-latest` still runs alongside them).
+# Runner: every Linux job here — the four gates and the `verify` aggregator — runs on a self-hosted runner of the
+# `idnet` fleet ([self-hosted, linux, x64, idnet]) instead of GitHub-hosted `ubuntu-latest`; only the PowerShell gate
+# stays on GitHub-hosted `windows-latest` because no Windows self-hosted runner exists (`release.yml` uses the same
+# fleet). The Windows gate runs alongside the Linux gates.
 #
-# Caches on the self-hosted runner are the host's own persistent directories, not the GitHub Actions cache: NuGet
-# restores from ~/.nuget/packages, npm from the runner-owned NPM_CONFIG_CACHE — no ~135 MB NuGet / ~50 MB npm cache
-# archive crosses the network per run (no workflow uses the GitHub Actions cache any more; release.yml uses the same
-# host caches).
+# Caches live on each runner host's own persistent directories, not the GitHub Actions cache: NuGet restores from
+# ~/.nuget/packages, npm from the runner-owned NPM_CONFIG_CACHE — no ~135 MB NuGet / ~50 MB npm cache archive
+# crosses the network per run (no workflow uses the GitHub Actions cache any more; release.yml uses the same host
+# caches). A host's first run still pays the dependency downloads; later runs on that host restore from its caches.
 #
 # The .NET SDK comes from global.json (setup-dotnet reads it, and the dotnet CLI honours it): without that pin the
 # runner's newest preinstalled SDK (11.x) silently built everything, not the 10.0 SDK the repository is developed on.
@@ -104,6 +104,12 @@ jobs:
             exit 1
           fi
 
+      # client-ui's eslint gate (#559): the lint debt stayed invisible while it lived outside CI and grew
+      # silently (prefer-const error + exhaustive-deps warning sat on develop). server-ui has no lint script,
+      # so only the client workspace is gated here.
+      - name: ESLint (client-ui)
+        run: npm run lint --workspace @idnet/client-ui
+
   release-build:
     runs-on: [self-hosted, linux, x64, idnet]
     timeout-minutes: 30
@@ -132,6 +138,13 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+
+      # ui-compare.test.sh (#567) drives a node driver over scripts/ui-compare.mjs — the job's harnesses
+      # were pure bash until then, and the self-hosted runner's job PATH carries no node (setup-node is
+      # per-job, as the web-ui-tests job shows). Pinned like that job's: Node 24, the development baseline.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
 
       - name: Shell harnesses (scripts/tests/*.test.sh)
         run: bash scripts/tests/run-all.sh

@@ -263,6 +263,67 @@ FAKE_ZIP_SRC="" RUN_PATH="$W/bin" run_win "$CASE"
 check "wintun: no hash tool fails closed" '[ $RC -ne 0 ] && grep -q "sha256sum" "$W/stderr" && grep -q "shasum" "$W/stderr"'
 check "wintun: no hash tool fails closed — no cache file, no Windows dotnet publish" '[ ! -e "$W/src/IdNet.Client.Windows/wintun.dll" ] && ! grep -q "idnet-client-win.exe" "$W/log"'
 
+# ---- W5/W6 (spec #575): the wget fallback — bounded invocation, verified install, and fail-closed --------------
+# PATH = only the sandbox bin: the stubs plus wrappers exec'ing the host tools build.sh needs, and never a real
+# `curl` — the `command -v curl` probe fails and the wget fallback runs. build.sh checks for unzip before it
+# downloads, so the wrapper set needs the host's unzip and a hash tool for the success path.
+make_wget_sandbox() { # make_win_sandbox with the curl stub removed, host-tool wrappers added, and a logging wget stub
+  make_win_sandbox
+  local W="$WORK/case$CASE"
+  rm -f "$W/bin/curl"
+  local tool path
+  for tool in dirname mktemp find grep cp rm mv cut tr cat sed sha256sum shasum unzip; do
+    path="$(command -v "$tool")" || continue
+    printf '#!/bin/sh\nexec "%s" "$@"\n' "$path" > "$W/bin/$tool"
+    chmod +x "$W/bin/$tool"
+  done
+  cat > "$W/bin/wget" <<'STUB'
+#!/bin/sh
+# Fake wget: logs every argument; `-O <file> <url>` writes $FAKE_ZIP_SRC (or junk bytes when unset) to <file>;
+# IDNET_FAKE_WGET_FAIL=1 exits 1 first — what a wget whose timeouts elapsed does. Never touches the network.
+echo "fake wget $*" >> "${FAKE_LOG:-/dev/null}"
+[ -n "${IDNET_FAKE_WGET_FAIL:-}" ] && exit 1
+out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -O) out="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [ -n "${FAKE_ZIP_SRC:-}" ]; then cat "$FAKE_ZIP_SRC" > "$out"; else printf 'not the wintun zip\n' > "$out"; fi
+STUB
+  chmod +x "$W/bin/wget"
+}
+
+# ---- W5: no curl on PATH, wget serves the fake verified zip -> the fallback installs the amd64 dll, with bounds ----
+if ! have_unzip; then
+  echo "SKIP  wintun: wget fallback installs the verified zip (unzip not found — build.sh requires it before the download)"
+elif have_python; then
+  make_wget_sandbox
+  W="$WORK/case$CASE"
+  make_fake_zip "$W"
+  pin_hashes "$CASE" "$(hash_of "$W/wintun.zip")" "$(hash_of "$W/amd64.dll")"
+  FAKE_ZIP_SRC="$W/wintun.zip" RUN_PATH="$W/bin" run_win "$CASE"
+  check "wintun: wget fallback (no curl on PATH) installs the amd64 dll" '[ $RC -eq 0 ] && cmp -s "$W/amd64.dll" "$W/src/IdNet.Client.Windows/wintun.dll"'
+  check "wintun: wget fallback carries the bounds — --connect-timeout=30 --read-timeout=30 --tries=2" 'grep -q "fake wget -q --connect-timeout=30 --read-timeout=30 --tries=2 " "$W/log"'
+  check "wintun: wget fallback — then the Windows client is published" 'grep -q "fake publish idnet-client-win.exe rid=win-x64" "$W/log"'
+else
+  echo "SKIP  wintun: wget fallback installs the verified zip (python3 not found — needed to build the fake zip)"
+fi
+
+# ---- W6: no curl on PATH, the wget stub exits non-zero -> the build fails closed with the download error ----------
+if ! have_unzip; then
+  echo "SKIP  wintun: wget failure fails closed (unzip not found — build.sh requires it before the download)"
+else
+  make_wget_sandbox
+  W="$WORK/case$CASE"
+  export IDNET_FAKE_WGET_FAIL=1   # run_win's env passes the exported variable through to the stub
+  FAKE_ZIP_SRC="" RUN_PATH="$W/bin" run_win "$CASE"
+  unset IDNET_FAKE_WGET_FAIL
+  check "wintun: wget failure fails closed with the download error" '[ $RC -ne 0 ] && grep -q "failed to download" "$W/stderr"'
+  check "wintun: wget failure — no cache file, no Windows dotnet publish" '[ ! -e "$W/src/IdNet.Client.Windows/wintun.dll" ] && ! grep -q "idnet-client-win.exe" "$W/log"'
+fi
+
 # ---- Android cases (spec #405): release signing, versionCode, the signer check, the debug fallback ------------------
 # A fake SDK under the sandbox (ANDROID_HOME) holds platforms/android-36 and a scripted build-tools/36.0.0/apksigner
 # whose `verify --print-certs` reports the release certificate (FAKE_CERT=release, default) or the SDK debug one

@@ -394,6 +394,7 @@ export default function demoPlugin(): Plugin {
   const broadcastState = () => streams.forEach((r) => frame(r, "state", s.st));
   let lastTrace: RouteTrace | null = null; // spec #300: only the last trace is kept — the report route renders it
   let traceRunning = false; // single flight, like the real tracer
+  let diagRunning = false; // issue #561: single flight, like the host's DiagRunner — a second concurrent POST /api/diag/run answers 409 while this stands
   let lastDiag: DiagRunReport | null = null; // issue #459: the doctor's last report — GET /api/diag/last answers it ({"never":true} before any run)
 
   const handler: Connect.NextHandleFunction = (req, res, next) => {
@@ -526,8 +527,12 @@ export default function demoPlugin(): Plugin {
     // the fixture report while the run is in flight, then answers the report itself. The LAST frame goes out 300 ms AFTER the
     // answer ON PURPOSE — a scripted reproduction of the race #459 fixed (the real host writes frames fire-and-forget behind a
     // per-connection lock, so a late frame can reach the browser after the POST answer; the SPA drops it because the frame
-    // carries the run id). GET /api/diag/last answers the last report, or {"never": true} before any run.
+    // carries the run id). Issue #561 — single flight like the host's DiagRunner: while a demo run is in flight a second
+    // concurrent POST answers 409 with DiagApi.RunAsync's busy wording, and the flight ends with the run's last frame.
+    // GET /api/diag/last answers the last report, or {"never": true} before any run.
     if (url.pathname === "/api/diag/run" && req.method === "POST") {
+      if (diagRunning) return send(res, [409, { error: "a diagnostics run is already in progress" }]); // the host's busy answer, verbatim
+      diagRunning = true;
       const report = demoDiagReport();
       const progress = (checkId: string, status: string) => streams.forEach((r) => frame(r, "diag-progress", { runId: report.runId, checkId, status }));
       const checks = report.layers.flatMap((l) => l.checks);
@@ -536,7 +541,10 @@ export default function demoPlugin(): Plugin {
       setTimeout(() => {
         lastDiag = report;
         send(res, [200, report]);
-        setTimeout(() => progress(last.id, last.status), 300); // the deliberately late frame — the drop under test (#459)
+        setTimeout(() => {
+          progress(last.id, last.status); // the deliberately late frame — the drop under test (#459)
+          diagRunning = false; // the flight ends with the run's last frame, like the host's runner completing
+        }, 300);
       }, 120 * checks.length + 150);
       return;
     }
