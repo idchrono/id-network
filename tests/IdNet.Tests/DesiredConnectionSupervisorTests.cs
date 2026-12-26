@@ -20,8 +20,8 @@ namespace IdNet.Tests;
 /// the desire keyed to it), re-targets naturally to a newer connect request because it reads current
 /// state at every wake-up, and dies silently with the process. Driven end-to-end through real DesktopApp + Engine instances: dead control
 /// ports for deterministic transient failures (refused dial), an in-process CoordinationServer that "comes back" on reserved ports for the
-/// self-heal-until-Connected proof, and a live server rejecting an unregistered identity for the fatal class. The injected ~ms/1 s backoff
-/// schedules keep every test off production's capped-30 s curve.</summary>
+/// self-heal-until-Connected proof, and a live server rejecting an unregistered identity for the fatal class. The injected ~ms-to-2 s
+/// backoff schedules keep every test off production's capped-30 s curve.</summary>
 [Collection("engine-session")] // runs real Engines that log to the process-wide AppLog — serialized with DnsWishIntegrationTests, which counts lines there (same reason as EngineConnectFailureTests)
 public sealed class DesiredConnectionSupervisorTests
 {
@@ -97,25 +97,80 @@ public sealed class DesiredConnectionSupervisorTests
         Assert.Equal(2, stopLines()); // exactly once PER generation: gen-1's rejection logged its line when it landed; this fresh connect's own rejection logs a second one for ITS generation — "one per desire" not "one ever" (AC)
     }
 
-    /// <summary>An explicit Disconnect during a backoff wait cancels immediately and synchronously: no retry fires after it, whatever events still arrive.</summary>
+    /// <summary>An explicit Disconnect during a backoff wait cancels immediately and synchronously: no retry fires after it, whatever events still arrive.
+    /// The 2 s schedule parks the next attempt a full two seconds out, so the snapshot and the press ride within microseconds of the first failure
+    /// settling with NO attempt in flight — the 40 ms schedule this replaces let a full-suite-load delay land the press inside a retry's flight (or
+    /// inside the supervisor's act, whose stale mark used to resurrect the desire — #589), and the no-post-Disconnect-attempt assertion then raced
+    /// the count instead of pinning the cancellation.</summary>
     [Fact]
     public async Task Explicit_Disconnect_During_A_Backoff_Wait_Cancels_The_Pending_Retry()
     {
-        using var fx = new Fixture(n => TimeSpan.FromMilliseconds(40)); // long enough that a pending retry is observable in flight; the assertion below does not depend on WHERE inside the window the disconnect lands (both interleavings end with no post-disconnect attempt)
+        using var fx = new Fixture(n => TimeSpan.FromSeconds(2)); // the parked-retry schedule: after the first failure settles the next attempt is 2 s out, so the press below lands with no attempt in flight whatever the load (the 40 ms schedule it replaces flaked under full-suite load — #589)
 
         int transientFailures = 0, fatalFailures = 0;
         fx.App.Engine.ConnectFailed += i => { if (!i.Fatal) { Interlocked.Increment(ref transientFailures); } else { Interlocked.Increment(ref fatalFailures); } };
 
         var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort()); // a refused dial — the transient class
         Assert.Null(fx.App.RequestConnect(p));
-        await ControlClient.WaitUntilAsync(() => Volatile.Read(ref transientFailures) >= 1 && fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // first attempt failed; a retry is now pending (or being scheduled by this very wake-up)
+        await ControlClient.WaitUntilAsync(() => Volatile.Read(ref transientFailures) >= 1 && fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // first attempt failed; the next one is now parked a full 2 s out (or is being scheduled by this very wake-up — either way it cannot be in flight yet)
 
-        int attemptsAtDisconnect = fx.Platform.TunCreations;
+        int attemptsAtDisconnect = fx.Platform.TunCreations; // == 1: the user's attempt — the parked retry's deadline is 2 s out, and the snapshot-to-press span below is microseconds, so no attempt can fire inside it
         fx.App.RequestDisconnect(); // the user's explicit "no longer wanted" — synchronous desire clear + generation bump kills whatever is pending
+        Assert.False(fx.App.ConnectionState.ConnectOnStart); // the desire is gone at the press itself: next start stays idle
 
-        await Task.Delay(300); // 7× the backoff: a would-be retry had ample opportunity to fire if it were not cancelled
+        await Task.Delay(2_500); // past the parked retry's 2 s deadline + headroom: a would-be retry had ample opportunity to fire if it were not cancelled
         Assert.Equal(attemptsAtDisconnect, fx.Platform.TunCreations); // no attempt fired AFTER the disconnect (AC) — and none can from here on until a new user Connect
-        Assert.False(fx.App.ConnectionState.ConnectOnStart); // the desire is gone too: next start stays idle
+        Assert.False(fx.App.ConnectionState.ConnectOnStart); // and the desire never came back during the window — a superseded act must not resurrect it (#589)
+    }
+
+    /// <summary>#589: the supervisor's act carries the desire generation it acted on. When a superseding intent
+    /// (#351 import of a different device here — synchronous, no engine teardown to race; the explicit-Disconnect
+    /// shape of the same guard is pinned end-to-end in the test above) bumped the generation before the act's own
+    /// RequestConnect ran, the act's success branch must NOT re-mark the cleared desire — before #589 the mark was
+    /// unconditional, so a stop landing between the act's final generation re-check and the mark was overwritten and
+    /// the supervisor kept retrying after the user said stop (the product race behind this issue's count flake:
+    /// attempts kept landing after the disconnect). The act's own in-flight attempt is harmless — it dies against the
+    /// dead port and nothing re-arms behind it.</summary>
+    [Fact]
+    public async Task A_Superseded_Act_Does_Not_Resurrect_A_Replaced_Desire()
+    {
+        using var fx = new Fixture(n => TimeSpan.FromMilliseconds(40)); // the retry cadence a resurrected desire would pace on — the window below catches several of those periods
+
+        int transientFailures = 0;
+        fx.App.Engine.ConnectFailed += i => { if (!i.Fatal) { Interlocked.Increment(ref transientFailures); } };
+
+        var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
+        Assert.Null(fx.App.RequestConnect(p)); // generation 1 — the desire marks
+        await ControlClient.WaitUntilAsync(() => Volatile.Read(ref transientFailures) >= 1 && fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000);
+
+        // #351: a different-device import REPLACES the profile — the desire dies with it and the generation bumps,
+        // synchronously and with no engine involvement (an explicit Disconnect's async teardown would race the
+        // stale-actor call below at the engine's stop epoch, which is not what this pin is about).
+        var replaced = fx.App.ImportConfig(new ClientConfig
+        {
+            Server = "127.0.0.1",
+            TcpPort = FreeLoopbackPort(),
+            UdpPort = FreeLoopbackPort(),
+            ServerPubHex = ControlClient.ServerPubHexPlaceholder,
+            Name = "laptop",
+            Network = "default",
+            ClientId = "c-laptop",
+            NodeKeyHex = new string('d', 64),
+        }.ToJson());
+        Assert.NotEqual(p.Id, replaced.Id);
+        Assert.False(fx.App.ConnectionState.ConnectOnStart); // the replaced desire is gone; the generation is now 2
+
+        // The act's request carries the generation it acted on (1) — now stale. Its dial still rides (the engine is
+        // Idle and nothing supersedes it), but the success branch must not re-mark the desire for a superseded intent.
+        Assert.Null(fx.App.RequestConnect(p, expectedDesireGeneration: 1));
+        Assert.False(fx.App.ConnectionState.ConnectOnStart); // the guard skipped the mark — synchronously, at the call itself
+
+        await ControlClient.WaitUntilAsync(() => Volatile.Read(ref transientFailures) >= 2 && fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the act's own attempt died on the dead port and settled
+
+        int tunCreations = fx.Platform.TunCreations;
+        await Task.Delay(300); // 7× the backoff: a resurrected desire would pace several retries by now
+        Assert.Equal(tunCreations, fx.Platform.TunCreations); // no attempt followed the act — the replaced desire stays dead (AC)
+        Assert.False(fx.App.ConnectionState.ConnectOnStart); // the desire never came back
     }
 
     /// <summary>Process teardown cancels the supervisor before its next backoff fires: ClientHost's exact order (Engine.Shutdown, then app.Dispose) leaves no live task and no attempt after it.</summary>
