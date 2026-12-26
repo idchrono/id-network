@@ -4,8 +4,11 @@ title: Deploy and run
 description: 'End-to-end deployment: server install (INSTALL.md one-liner or install-service by hand), the GitHub Actions release (the official update feed — the only update source since spec #461; the one-time manifest-key and APK release keystore mint, spec #405), VPS hardening, client join, verification, revocation, transport and log-level choice, backups, update/rollback (the server updates itself from the web UI), and the one-time move to GitHub-only updates (#461).'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T21:50:13Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-26T00:30:00Z }
 sources:
+  - id: spec-575
+    resource: https://github.com/idchrono/id-network/issues/575
+    title: 'scripts/build.sh: fetch_wintun'"'"'s wget fallback has no timeouts — a stalled wintun.net download hangs the build until the 30-minute job timeout'
   - id: spec-504
     resource: https://github.com/idchrono/id-network/issues/504
     title: 'Tests: temp-file classes fail without a TMPDIR pin — state files sit directly in the root-owned /tmp — give each test its own owned subdir'
@@ -279,8 +282,10 @@ and the CLI honours — without it the runner's newest preinstalled SDK (11.x) s
 a `timeout-minutes` ceiling; the `concurrency` group cancels superseded PR runs and never a `develop` run.
 Wall-clock is the sum of the self-hosted gates (the dotnet suite dominates, ~6 min), not the slowest of parallel jobs.
 `release-build` runs `scripts/build.sh --release --android`; its `fetch_wintun` download bounds the `curl` transfer with
-`--connect-timeout 30 --max-time 120`, so a stalled `wintun.net` response fails the gate instead of holding the single
-self-hosted runner (and the Linux gates queued behind it).
+`--connect-timeout 30 --max-time 120` and the `wget` fallback with `--connect-timeout=30 --read-timeout=30 --tries=2`
+([#575](https://github.com/idchrono/id-network/issues/575) — the unbounded fallback held the 2026-12-25 `release-build`
+to its full 30-minute job timeout on a stalled `wintun.net` response), so a stalled `wintun.net` response fails the gate
+instead of holding the single self-hosted runner (and the Linux gates queued behind it).
 The workflow does not deploy to the VPS: a running server finds the release itself (its ~6 h check, or **check now**
 on the Maintenance page's **Server updates** card) and installs it on the admin's press
 ([server self-update](../features/server-web-ui/server-self-update.md)); a host that cannot self-update is updated
