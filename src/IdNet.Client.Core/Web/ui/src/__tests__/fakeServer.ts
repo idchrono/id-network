@@ -252,7 +252,7 @@ function checkAnswer(req: { rules?: CheckRow[]; default?: string; app?: string; 
  *  the table-backed implementation). Returns a getter for the stored routing document. */
 export function persistRoutingPuts(fetchMock: ReturnType<typeof stubServer>, initial: Record<string, unknown>): () => Record<string, unknown> {
   const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
-  let current = clone(initial);
+  const current = clone(initial);
   let minted = 0;
   const passthrough = fetchMock.getMockImplementation()!;
   fetchMock.mockImplementation(async (path: string, init?: RequestInit) => {
