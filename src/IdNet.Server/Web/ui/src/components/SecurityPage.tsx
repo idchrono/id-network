@@ -38,7 +38,7 @@ export default function SecurityPage({ onStatus }: { onStatus?: (s: SecurityStat
 
     useEffect(() => {
         load();
-    }, []); // eslint-disable-line react-hooks/exhaustive-deps — mount-only load, the admin page pattern
+    }, []); // eslint-disable-line react-hooks/exhaustive-deps -- mount-only load, the admin page pattern
 
     // Plan #155: the Access page's state strip mirrors this page's status without a second GET.
     useEffect(() => {

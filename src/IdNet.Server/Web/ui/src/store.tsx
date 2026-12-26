@@ -387,6 +387,7 @@ export function AdminProvider({ children }: { children: ReactNode }) {
 
     // app.js:769 — the init line. Runs once after mount with whatever localStorage handed us.
     useEffect(() => {
+        const retry = sseRetryRef.current; // the ref object is never reassigned (only its fields mutated), so the cleanup reads the very state it captured
         if (tokenRef.current) {
             dispatch({ type: "show-app" }); // showApp(): flip views, then pull everything
             void loadAllRef.current();
@@ -394,10 +395,10 @@ export function AdminProvider({ children }: { children: ReactNode }) {
             showGate("");
         }
         return () => {
-            if (sseRetryRef.current.timer !== null) clearTimeout(sseRetryRef.current.timer);
+            if (retry.timer !== null) clearTimeout(retry.timer);
             if (esRef.current) esRef.current.close(); // teardown only; no setConn on unmount
         };
-        // eslint-disable-next-line react-hooks/exhaustive-deps — mount-only bootstrap, like the vanilla script body
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- mount-only bootstrap, like the vanilla script body
     }, []);
 
     const value: Admin = useMemo(

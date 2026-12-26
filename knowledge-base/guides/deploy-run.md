@@ -4,8 +4,11 @@ title: Deploy and run
 description: 'End-to-end deployment: server install (INSTALL.md one-liner or install-service by hand), the GitHub Actions release (the official update feed — the only update source since spec #461; the one-time manifest-key and APK release keystore mint, spec #405), VPS hardening, client join, verification, revocation, transport and log-level choice, backups, update/rollback (the server updates itself from the web UI), and the one-time move to GitHub-only updates (#461).'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-26T04:39:15Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-26T09:47:19Z }
 sources:
+  - id: spec-587
+    resource: https://github.com/idchrono/id-network/issues/587
+    title: 'Server UI: eslint is not gated anywhere — the workspace has no lint script, so its lint debt stays invisible and grows'
   - id: spec-576
     resource: https://github.com/idchrono/id-network/issues/576
     title: 'CI docs: the runner documentation still described the retired single self-hosted runner — resync with the github-runner fleet'
@@ -14,7 +17,7 @@ sources:
     title: 'Client UI: `eslint src` fails on develop — prefer-const error and exhaustive-deps warning, and lint is not in CI'
   - id: spec-575
     resource: https://github.com/idchrono/id-network/issues/575
-    title: 'scripts/build.sh: fetch_wintun'"'"'s wget fallback has no timeouts — a stalled wintun.net download hangs the build until the 30-minute job timeout'
+    title: 'scripts/build.sh: fetch_wintun''s wget fallback has no timeouts — a stalled wintun.net download hangs the build until the 30-minute job timeout'
   - id: spec-504
     resource: https://github.com/idchrono/id-network/issues/504
     title: 'Tests: temp-file classes fail without a TMPDIR pin — state files sit directly in the root-owned /tmp — give each test its own owned subdir'
@@ -83,7 +86,7 @@ sources:
     title: The tag-triggered release workflow — tag-shape guard (no 'v' prefix; the trigger also admits v[0-9]* tags, only so the guard can refuse them visibly — #426), a stable-only channel guard (releases are cut only from master — the tagged commit must lie on origin/master's first-parent chain; a tag on develop or any other commit is refused without publishing; ancestry would make a develop tag stable once the release PR merged), a pinned gh CLI install for the publish step (the fleet does not guarantee gh on PATH — a sha256-checked tarball into a runner-owned dir, skipped when gh is already present), dotnet + vitest + scripts/tests harness gates (SDK from global.json, Node 24), the APK release keystore decoded from IDNET_ANDROID_KEYSTORE_B64 (missing → the run fails), ONE build.sh --release --android --sign-android pass (an empty committed IDNET_ANDROID_CERT_SHA256 fails it closed), the keystore deleted (if always), ReleaseManifest signing, gh release create release/* --latest (dotfiles stay out; every release is an ordinary/stable one); a red run publishes nothing and is re-run on the same tag
   - id: ci-workflow
     resource: .github/workflows/ci.yml
-    title: 'The verification workflow (pull requests, every push to develop, manual dispatch) — five parallel gates (dotnet-tests: android workload + NuGet-cached dotnet test; web-ui-tests: both vitest suites concurrently on Node 24 + client-ui''s eslint gate (#559); release-build: android workload + ONE build.sh --release pass over every release platform; script-tests: scripts/tests/run-all.sh + shellcheck --severity=warning over every tracked shell script; script-tests-windows: the install.ps1 harness) fanned into the verify aggregator, which the repository ruleset requires for merges into develop and master; SDK from global.json; per-job timeouts; NO manifest signing and NO release publishing'
+    title: 'The verification workflow (pull requests, every push to develop, manual dispatch) — five parallel gates (dotnet-tests: android workload + NuGet-cached dotnet test; web-ui-tests: both vitest suites concurrently on Node 24 + both eslint gates (#559 client-ui, #587 server-ui); release-build: android workload + ONE build.sh --release pass over every release platform; script-tests: scripts/tests/run-all.sh + shellcheck --severity=warning over every tracked shell script; script-tests-windows: the install.ps1 harness) fanned into the verify aggregator, which the repository ruleset requires for merges into develop and master; SDK from global.json; per-job timeouts; NO manifest signing and NO release publishing'
   - id: sdk-pin
     resource: global.json
     title: The .NET SDK pin both workflows and local builds resolve — 10.0.100 with rollForward latestFeature (the newest installed 10.0.x, never the runner's preinstalled 11.x)
@@ -240,8 +243,9 @@ runs on manual dispatch: since [#395](https://github.com/idchrono/id-network/iss
 jobs — `dotnet-tests` (the android workload + the TMPDIR-pinned `dotnet test` behind a NuGet cache; #395 first shipped
 this gate without the workload, but the suite's restore graph walks `IdNet.Client.Core`'s android TFM — no RID in this
 job, so both TFMs sit in the graph — and restore fails NETSDK1147 without it, so the step is back), `web-ui-tests`
-(both vitest suites concurrently, Node 24, then client-ui's eslint gate — `npm run lint --workspace
-@idnet/client-ui`, #559: the lint debt grew invisible while it lived outside CI; server-ui has no lint script),
+(both vitest suites concurrently, Node 24, then the two eslint gates — `npm run lint --workspace
+@idnet/client-ui` (#559) and `npm run lint --workspace @idnet/server-ui` (#587): the lint debt grew invisible while
+it lived outside CI),
 `release-build` (the android workload + the verification build),
 `script-tests` (`scripts/tests/run-all.sh` — every hermetic `scripts/tests/*.test.sh` harness: the `build.sh
 --release` layout, the GitHub Release install bootstraps, `open-firewall.sh`, the `.githooks/pre-commit` hook (#423);

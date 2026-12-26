@@ -44,7 +44,9 @@ function useSection<T>(load: (api: ApiFn) => Promise<T>): { data: T | null; reas
         return () => {
             live = false;
         };
-    }, [api, rev]);
+        // `load` is the caller-supplied section getter — every caller passes a module-level import (stable), so
+        // listing it keeps the re-run condition what it was; a future caller passing a fresh closure re-probes, which is the honest reading.
+    }, [api, rev, load]);
     return { data, reason, reload: () => setRev((r) => r + 1), replace: (d: T) => { setData(d); setReason(null); } };
 }
 

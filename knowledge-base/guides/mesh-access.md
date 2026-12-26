@@ -1,10 +1,10 @@
 ---
 type: Usage
 title: Accessing mesh peers (SSH/RDP)
-description: How members reach each other directly — DNS names, overlay IPs (incl. the server's own admin UI on its overlay IP), split vs full-tunnel behavior. Every port to every peer is open: the sender-side allow/block rule layer and the port-forward relay left end-to-end with #361.
+description: 'How members reach each other directly — DNS names, overlay IPs (incl. the server''s own admin UI on its overlay IP), split vs full-tunnel behavior. Every port to every peer is open: the sender-side allow/block rule layer and the port-forward relay left end-to-end with #361.'
 tags: [usage, ssh, dns]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-25T05:18:24Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-26T09:31:23Z }
 sources:
   - id: issue-361
     resource: https://github.com/idchrono/id-network/issues/361
