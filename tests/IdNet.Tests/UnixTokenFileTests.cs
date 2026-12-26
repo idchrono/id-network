@@ -209,7 +209,7 @@ public class UnixTokenFileTests : IAsyncLifetime
     }
 
     [Fact]
-    public void WriteTokenFile_Is_Atomic_0600_And_A_Planted_Loose_Tmp_Leaves_Nothing()
+    public void WriteTokenFile_Is_Atomic_0600_And_A_Planted_Loose_Tmp_Survives_Unadopted()
     {
         if (OperatingSystem.IsWindows())
         {
