@@ -4,7 +4,7 @@ Workflow skills (`commit`, `find-a-way`, `implement`, `knowledge-base`, `to-plan
 
 # Code style
 
-Style is defined in `.editorconfig`: spaces only (no tabs), 4-space indent for C#, braces required on single-line `if`/`while`/`for` bodies (`IDE0011 = error`). The pre-commit hook at `.githooks/pre-commit` runs `dotnet format IdNet.slnx whitespace style` and re-stages the files it fixed. A commit with a partially staged `.cs` or build/style file is refused — stage the whole file or move the unstaged part aside (never with `git stash`). Enable it per clone with `git config core.hooksPath .githooks`.
+Style is defined in `.editorconfig`: spaces only (no tabs), 4-space indent for C#, braces required on single-line `if`/`while`/`for` bodies (`IDE0011 = error`). The pre-commit hook at `.githooks/pre-commit` runs two separate `dotnet format` passes — `dotnet format IdNet.slnx whitespace` and then `dotnet format IdNet.slnx style` — and re-stages the files it fixed. A commit with a partially staged `.cs` or build/style file is refused — stage the whole file or move the unstaged part aside (never with `git stash`). Enable it per clone with `git config core.hooksPath .githooks`.
 
 # Change risk
 

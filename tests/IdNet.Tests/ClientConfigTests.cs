@@ -73,7 +73,7 @@ public class ClientConfigTests
             var loaded = KeyPair.Load(path);
             Assert.Equal(kp.Private.ToHex(), loaded.Private.ToHex());
             Assert.Equal(kp.Public.ToHex(), loaded.Public.ToHex());
-            Assert.False(File.Exists(path + ".tmp"), "the tmp file must be renamed away, not left behind");
+            Assert.Empty(Directory.GetFiles(dir, "*.tmp")); // #532: the writer's temp carries a random suffix (#442), so the "no temp left behind" property is pinned by the glob, not the old fixed `<path>.tmp` name
             kp.Save(path); // overwrite path (re-save on an existing file)
             Assert.Equal(Identity.Display(kp.Id), Identity.Display(KeyPair.Load(path).Id));
         }
