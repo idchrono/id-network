@@ -1,6 +1,6 @@
 # Workflow skills
 
-Workflow skills (`commit`, `find-a-way`, `implement`, `knowledge-base`, `to-plan`, `to-pull-request`) are served by the **`dsh-skills-core`** plugin; this repo deliberately carries no copy of them under `.agents/skills/`. The skills read the project facts they need from this file.
+Workflow skills (`commit`, `find-a-way`, `implement`, `knowledge-base`, `review`, `sweep`, `to-pull-request`, `to-spec`, `why`) come from the **`id-skills`** set (`github.com/idchrono/id-skills`), which the harness loads from its skills config; this repo deliberately carries no copy of them under `.agents/skills/`. The skills read the project facts they need from this file.
 
 # Code style
 
@@ -45,4 +45,4 @@ All project documentation lives in **`knowledge-base/`** — one file per concep
 
 Features, tasks and bugs are GitHub issues in **`idchrono/id-network`** (public), tracked on the board [Project #1 `id-network`](https://github.com/users/idchrono/projects/1) (user-owned, `owner_type: user`, `project_number: 1`). There is no `plans/` directory — never create one.
 
-- Managed only by the `to-plan` / `implement` / `commit` / `to-pull-request` skills through the **`gh` CLI** (no GitHub MCP server), logged in as `idchrono` with a classic token holding scopes `repo, project, read:org` (`gh auth status`; user env `GH_TOKEN` or `gh auth login`).
+- Managed only by the `to-spec` / `implement` / `commit` / `to-pull-request` / `sweep` skills through the **`gh` CLI** (no GitHub MCP server), logged in as `idchrono` with a classic token holding scopes `repo, project, read:org` (`gh auth status`; user env `GH_TOKEN` or `gh auth login`).
