@@ -4,11 +4,11 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-26T00:30:00Z }
+generated: { by: agent/qwen4-35b-a3b, at: 2026-12-26T09:31:23Z }
 sources:
   - id: spec-575
     resource: https://github.com/idchrono/id-network/issues/575
-    title: 'scripts/build.sh: fetch_wintun'"'"'s wget fallback has no timeouts — a stalled wintun.net download hangs the build until the 30-minute job timeout'
+    title: 'scripts/build.sh: fetch_wintun''s wget fallback has no timeouts — a stalled wintun.net download hangs the build until the 30-minute job timeout'
   - id: build-script
     resource: scripts/build.sh
     title: 'build.sh — cross-builds the release artifacts; fetch_wintun downloads wintun.zip from wintun.net (curl --connect-timeout 30 --max-time 120; the wget fallback bounded with --connect-timeout=30 --read-timeout=30 --tries=2, #575), verifies the two pins and caches the DLL'

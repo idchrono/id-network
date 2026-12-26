@@ -17,7 +17,7 @@ sources:
     title: 'Client UI: `eslint src` fails on develop — prefer-const error and exhaustive-deps warning, and lint is not in CI'
   - id: spec-575
     resource: https://github.com/idchrono/id-network/issues/575
-    title: 'scripts/build.sh: fetch_wintun'"'"'s wget fallback has no timeouts — a stalled wintun.net download hangs the build until the 30-minute job timeout'
+    title: 'scripts/build.sh: fetch_wintun''s wget fallback has no timeouts — a stalled wintun.net download hangs the build until the 30-minute job timeout'
   - id: spec-504
     resource: https://github.com/idchrono/id-network/issues/504
     title: 'Tests: temp-file classes fail without a TMPDIR pin — state files sit directly in the root-owned /tmp — give each test its own owned subdir'
