@@ -127,6 +127,9 @@ public class LoopFaultToleranceTests
         Assert.True(b.TryOpenDatagram(relayed.Buffer, out var env), "the relayed datagram opens under B's session");
         Assert.Equal(kpA.Id, env.SrcId);
         Assert.Equal("after-the-fault", System.Text.Encoding.UTF8.GetString(env.Body.Span));
+        // The server bumps the relay counter as the frame leaves for B, so reading it the instant B receives the
+        // frame can still see 0 under load — settle on it before demanding the exact count (CI flake: Expected 1, Actual 0).
+        await ControlClient.WaitUntilAsync(() => server.UdpRelayedCount >= 1, cts.Token, 10_000);
         Assert.Equal(1, server.UdpRelayedCount); // exactly this one frame was relayed — the faulted one was dropped, not half-processed
     }
 

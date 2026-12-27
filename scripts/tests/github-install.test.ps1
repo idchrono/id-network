@@ -6,7 +6,8 @@
 #
 # Runs install.ps1 in a child PowerShell process per case with stubbed Invoke-WebRequest, Get-FileHash, admin check and
 # artifact invocation. The assertions cover: selecting win-x64 from the official manifest, forwarding --join (from
-# IDNET_JOIN) and --dry-run, refusing non-elevated runs, missing entries, malformed/unfetchable manifests, non-https
+# IDNET_JOIN) and --dry-run, refusing non-elevated runs, missing entries, malformed/unfetchable manifests (including
+# the byte[] body Windows PowerShell 5.1 gets for an application/octet-stream manifest, spec #571), non-https
 # URLs and SHA-256 mismatches before execution, and the `irm | iex` contract of spec #462: a refusal keeps the host
 # alive with $LASTEXITCODE set, and a successful run leaves the session clean (no leftover functions, default
 # $ErrorActionPreference). Prints PASS/FAIL per check; exits non-zero on failure. Requires PowerShell 7+ (pwsh).
@@ -102,6 +103,11 @@ function Invoke-WebRequest {
     param([string]$Uri, [string]$OutFile, [switch]$UseBasicParsing)
     if (-not $OutFile) {
         if ($env:FAKE_MANIFEST_MODE -eq 'fail') { throw 'simulated manifest fetch failure' }
+        if ($env:FAKE_MANIFEST_MODE -eq 'bytes') {
+            # Windows PowerShell 5.1 reality (spec #571): GitHub serves the manifest as application/octet-stream,
+            # so Invoke-WebRequest's .Content is a byte[] of the JSON, not a string.
+            return [pscustomobject]@{ Content = [System.IO.File]::ReadAllBytes($env:FAKE_MANIFEST) }
+        }
         return [pscustomobject]@{ Content = [System.IO.File]::ReadAllText($env:FAKE_MANIFEST) }
     }
     if ($env:FAKE_WEB_LOG) { [System.IO.File]::AppendAllText($env:FAKE_WEB_LOG, $Uri + "`n") }
@@ -248,6 +254,17 @@ try {
     Check 'install.ps1: a malformed manifest aborts before artifact execution' (
         $script:Rc -ne 0 -and (Read-Log $script:WebLog).Trim() -eq '' -and (Read-Log $script:InvokeLog).Trim() -eq '' -and
         (Has-Text $script:Output 'malformed') -and (Has-Text $script:Output $releasesUrl))
+
+    # 7b. a byte[] manifest body - what Windows PowerShell 5.1 receives when GitHub serves the manifest as
+    #     application/octet-stream (spec #571): the script must decode it (not cast it to a decimal byte string),
+    #     parse it and proceed to the artifact invocation instead of throwing 'malformed release manifest'.
+    New-Case
+    $env:FAKE_MANIFEST_MODE = 'bytes'
+    Invoke-Case -DryRun
+    Check 'install.ps1: a byte[] manifest (PS 5.1 octet-stream) parses and proceeds to install-service --dry-run' (
+        $script:Rc -eq 0 -and (Read-Log $script:InvokeLog).Trim() -eq 'install-service --dry-run' -and
+        (Has-Text $script:Output "installing idnet v$version for win-x64 from GitHub Releases") -and
+        -not (Has-Text $script:Output 'malformed'))
 
     # 8. non-https artifact URL is refused before download
     New-Case
