@@ -23,7 +23,7 @@ namespace IdNet.Tests;
 /// session re-converges with the live TUN interface name the arm could not know; a live target switch off the tunnel
 /// path lifts it. (Task 08 notes the manual live-OS counterparts.)
 /// </summary>
-[Collection("engine-session")] // #319: the start-lift test asserts process-wide AppLog lines — serialized with the other AppLog-reading classes so no concurrent Engine can log into the read window
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public sealed class LeakGuardLifecycleTests
 {
     /// <summary>One DesktopApp per test on isolated files, with the supervisor's backoff parked far out: this class

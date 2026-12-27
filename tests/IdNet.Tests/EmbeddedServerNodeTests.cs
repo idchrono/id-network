@@ -434,7 +434,7 @@ public class EmbeddedServerNodeTests : IDisposable
 
         // (#433) Past the 1 s + 2 s first backoff rungs a retried join would have dialled by now — the terminal tun
         // failure never retries: zero connections taken since the count restarted.
-        await Task.Delay(TimeSpan.FromSeconds(3), cts.Token);
+        await Task.Delay(TimeSpan.FromSeconds(3), cts.Token);  // a documented margin beat
         Assert.Equal(0, Volatile.Read(ref admitted));
 
         // … and the server itself is untouched: a real (admitted) registration still answers on the same fixture.

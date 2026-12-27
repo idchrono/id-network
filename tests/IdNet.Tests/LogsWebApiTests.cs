@@ -103,15 +103,10 @@ public class LogsWebApiTests : IAsyncLifetime
 
     private SqliteLogStore? _seed; // lazily opened on first seeding call so tests that never seed never create the DB file.
 
-    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 5_000)
-    {
-        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (!condition())
-        {
-            Assert.True(DateTime.UtcNow < deadline, "the sink flush never landed within the wait window");
-            await Task.Delay(10);
-        }
-    }
+    /// <summary>Spec #617: rides the shared <see cref="Wait"/> helper — the old magic-ms deadline (and its
+    /// sink-flush failure message) becomes a <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat.</summary>
+    private static Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 5_000)
+        => Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs));
 
     private static string[] Messages(System.Text.Json.JsonDocument doc) =>
         doc.RootElement.GetProperty("entries").EnumerateArray().Select(e => e.GetProperty("message").GetString()!).ToArray();

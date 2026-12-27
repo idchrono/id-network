@@ -8,8 +8,8 @@ namespace IdNet.Tests;
 /// enable/disable/remove/default/test. Driven through the real
 /// entry point with Console captured (the <c>CliHelpTests</c> pattern), always against a redirected temp store — a
 /// missing store seeds the one LAN row in memory and writes nothing until the first accepted edit. Serialized in
-/// engine-session: this captures the process-wide Console.</summary>
-[Collection("engine-session")]
+/// engine-shared: this captures the process-wide Console.</summary>
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public class CliRulesTests : IDisposable
 {
     private const string Binary = "idnet-client-test";

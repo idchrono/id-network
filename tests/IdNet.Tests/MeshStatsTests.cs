@@ -25,19 +25,11 @@ public class MeshStatsTests
         return pkt;
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 5_000)
-    {
-        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (!condition())
-        {
-            if (DateTime.UtcNow > deadline)
-            {
-                throw new TimeoutException("condition not met in time");
-            }
-
-            await Task.Delay(20);
-        }
-    }
+    /// <summary>Spec #617: the old hand-rolled sampling loop now rides the shared <see cref="Wait"/> helper —
+    /// the magic-ms deadline becomes a <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat
+    /// (plus the load floor, so the ceiling only ever widens).</summary>
+    private static Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 5_000)
+        => Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs));
 
     [Fact]
     public async Task Tun_Counters_Track_Traffic_In_Both_Directions()

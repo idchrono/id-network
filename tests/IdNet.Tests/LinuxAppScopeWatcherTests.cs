@@ -362,7 +362,7 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
     }
 
     [Fact]
-    public void Started_Watcher_Polls_New_And_Vanished_Scopes_And_Stop_Flushes()
+    public async Task Started_Watcher_Polls_New_And_Vanished_Scopes_And_Stop_Flushes()
     {
         Mk(Firefox);
         Tunnel("firefox");
@@ -374,9 +374,9 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
         Assert.Equal([Firefox], w.Installed); // Start applies synchronously
 
         Mk(Terminal);
-        WaitUntil(() => w.Installed.Count == 2);
+        await Wait.UntilAsync(() => w.Installed.Count == 2, TimingBudget.Beat(500)); // the old 10 s WaitUntil deadline as a ratio of the sampling beat
         Directory.Delete(Abs(Firefox));
-        WaitUntil(() => w.Installed.Count == 1);
+        await Wait.UntilAsync(() => w.Installed.Count == 1, TimingBudget.Beat(500));
         Assert.Equal([Terminal], w.Installed);
 
         w.Stop();
@@ -475,14 +475,4 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
     private string Abs(string rel) => Path.Combine([_root, .. rel.Split('/')]);
 
     private void Mk(string rel) => Directory.CreateDirectory(Abs(rel));
-
-    private static void WaitUntil(Func<bool> condition)
-    {
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
-        while (!condition())
-        {
-            Assert.True(DateTime.UtcNow < deadline, "condition not reached within 10 s");
-            Thread.Sleep(10);
-        }
-    }
 }

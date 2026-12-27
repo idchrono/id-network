@@ -21,7 +21,7 @@ namespace IdNet.Tests;
 /// fires its frame instead of returning silently). The state the frames carry reads idle with leakGuard false — the
 /// badge clears, and with the task-01 seam it is the VERIFIED truth, never a silent success.
 /// </summary>
-[Collection("engine-session")]
+[Collection("engine-session")] // runs a real Engine/DesktopApp but shares no process-wide static (spec #617 inventory) — the engine-only lane
 public sealed class DisconnectStateFrameTests
 {
     /// <summary>One DesktopApp per test on isolated files, the supervisor's backoff parked far out: these tests pin

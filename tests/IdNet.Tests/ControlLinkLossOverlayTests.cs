@@ -19,7 +19,7 @@ namespace IdNet.Tests;
 /// own log already knew the link was gone. Driven through a real DesktopApp + Engine + in-process server that is killed and comes back
 /// on the same ports, like the container repro: the loss must overlay <c>status</c> with the attempt number and really emit a frame,
 /// every later redial must re-render it, and the restore must clear the overlay with its own re-baselining frame.</summary>
-[Collection("engine-session")] // real Engines on the process-wide AppLog, same serialization discipline as the supervisor suite
+[Collection("engine-session")] // runs a real Engine/DesktopApp but shares no process-wide static (spec #617 inventory) — the engine-only lane
 public sealed class ControlLinkLossOverlayTests
 {
     /// <summary>AC: link lost in a live session ⇒ the next <c>GET /api/state</c> says "control link lost — reconnecting (attempt 1)…",
@@ -35,7 +35,7 @@ public sealed class ControlLinkLossOverlayTests
         try
         {
             Assert.Null(fx.App.RequestConnect(p));
-            await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Connected, CancellationToken.None, 30_000);
+            await Wait.UntilAsync(() => fx.App.Engine.State == TunnelState.Connected, TimingBudget.Beat(1500));
             Assert.StartsWith("connected — ", fx.Status()); // the honest line BEFORE the flap
 
             int frames = 0;
@@ -44,20 +44,20 @@ public sealed class ControlLinkLossOverlayTests
             await server.DisposeAsync(); // THE incident: the server dies inside the live session (clean EOF on the control socket)
             server = null;
 
-            await ControlClient.WaitUntilAsync(() => fx.Status().Contains("control link lost — reconnecting (attempt 1)", StringComparison.Ordinal), CancellationToken.None, 20_000);
+            await Wait.UntilAsync(() => fx.Status().Contains("control link lost — reconnecting (attempt 1)", StringComparison.Ordinal), TimingBudget.Beat(1000));
             Assert.Equal("connected", JsonSerializer.SerializeToElement(fx.App.GetState()).GetProperty("state").GetString()); // the session itself still stands — that is exactly why the overlay, not a state change, is the honest answer
             Assert.True(frames >= 1, $"the loss emitted no state frame (frames: {frames}) — the frozen hero is the bug this fixes");
 
             int framesAtFirstAttempt = frames;
             // The card opens at attempt 1 right at the loss; the loop announces its first dial only when it starts it (after the 1 s wait).
-            await ControlClient.WaitUntilAsync(() => fx.App.Engine.ControlLinkReconnectAttempt == 1, CancellationToken.None, 20_000);
+            await Wait.UntilAsync(() => fx.App.Engine.ControlLinkReconnectAttempt == 1, TimingBudget.Beat(1000));
 
-            await ControlClient.WaitUntilAsync(() => fx.Status().Contains("attempt 2)", StringComparison.Ordinal), CancellationToken.None, 20_000); // the second redial of the still-dead port (1 s, then 2 s backoff)
+            await Wait.UntilAsync(() => fx.Status().Contains("attempt 2)", StringComparison.Ordinal), TimingBudget.Beat(1000)); // the second redial of the still-dead port (1 s, then 2 s backoff)
             Assert.True(frames > framesAtFirstAttempt, "a later redial did not re-render the card");
             Assert.Equal(2, fx.App.Engine.ControlLinkReconnectAttempt); // AC: each ReconnectAttempt raises the visible attempt number
 
             server = MeshServerFixture.Create(networks, clients, serverKey, tcp, udp); // the environment heals; the standing redial ladder walks into it
-            await ControlClient.WaitUntilAsync(() => fx.App.Engine.ControlLinkReconnectAttempt == 0 && fx.Status().StartsWith("connected — ", StringComparison.Ordinal), CancellationToken.None, 30_000);
+            await Wait.UntilAsync(() => fx.App.Engine.ControlLinkReconnectAttempt == 0 && fx.Status().StartsWith("connected — ", StringComparison.Ordinal), TimingBudget.Beat(1500));
             Assert.Equal("connected", JsonSerializer.SerializeToElement(fx.App.GetState()).GetProperty("state").GetString()); // the silent return the user approved: no stuck overlay, the hero tells the truth again
             Assert.True(frames > framesAtFirstAttempt, "the restore emitted no re-baselining state frame");
         }
@@ -82,16 +82,16 @@ public sealed class ControlLinkLossOverlayTests
         try
         {
             Assert.Null(fx.App.RequestConnect(p));
-            await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Connected, CancellationToken.None, 30_000);
+            await Wait.UntilAsync(() => fx.App.Engine.State == TunnelState.Connected, TimingBudget.Beat(1500));
 
             await server.DisposeAsync(); // flap one runs deep enough that the loop's own counter climbs past 1
-            await ControlClient.WaitUntilAsync(() => fx.App.Engine.ControlLinkReconnectAttempt >= 2, CancellationToken.None, 20_000);
+            await Wait.UntilAsync(() => fx.App.Engine.ControlLinkReconnectAttempt >= 2, TimingBudget.Beat(1000));
 
             server = MeshServerFixture.Create(networks, clients, serverKey, tcp, udp); // it recovers — the loop's counter is NOT reset by a restore
-            await ControlClient.WaitUntilAsync(() => fx.App.Engine.ControlLinkReconnectAttempt == 0, CancellationToken.None, 30_000);
+            await Wait.UntilAsync(() => fx.App.Engine.ControlLinkReconnectAttempt == 0, TimingBudget.Beat(1500));
 
             await server.DisposeAsync(); // flap two: the loop resumes its lifetime numbering, the card must restart at 1
-            await ControlClient.WaitUntilAsync(() => fx.Status().Contains("control link lost — reconnecting (attempt 1)", StringComparison.Ordinal), CancellationToken.None, 20_000);
+            await Wait.UntilAsync(() => fx.Status().Contains("control link lost — reconnecting (attempt 1)", StringComparison.Ordinal), TimingBudget.Beat(1000));
             Assert.DoesNotContain("attempt 3", fx.Status()); // …and it is never the loop's lifetime number shown to a human
         }
         finally
@@ -115,18 +115,18 @@ public sealed class ControlLinkLossOverlayTests
         try
         {
             Assert.Null(fx.App.RequestConnect(p));
-            await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Connected, CancellationToken.None, 30_000);
+            await Wait.UntilAsync(() => fx.App.Engine.State == TunnelState.Connected, TimingBudget.Beat(1500));
 
             await server.DisposeAsync(); // the flap: the card starts lying… correctly
             server = null;
-            await ControlClient.WaitUntilAsync(() => fx.Status().Contains("control link lost — reconnecting (attempt 1)", StringComparison.Ordinal), CancellationToken.None, 20_000);
+            await Wait.UntilAsync(() => fx.Status().Contains("control link lost — reconnecting (attempt 1)", StringComparison.Ordinal), TimingBudget.Beat(1000));
 
             fx.App.RequestDisconnect(); // the user acts on the honest card: Disconnect WHILE the link is down — no LinkRestored will ever fire for this session
-            await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 30_000);
+            await Wait.UntilAsync(() => fx.App.Engine.State == TunnelState.Idle, TimingBudget.Beat(1500));
 
             server = MeshServerFixture.Create(networks, clients, serverKey, tcp, udp); // the environment heals; a fresh session is expected to be exactly as healthy as the first
             Assert.Null(fx.App.RequestConnect(p));
-            await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Connected, CancellationToken.None, 30_000);
+            await Wait.UntilAsync(() => fx.App.Engine.State == TunnelState.Connected, TimingBudget.Beat(1500));
 
             Assert.DoesNotContain("control link lost", fx.Status()); // …the fresh session must NOT inherit the old outage
             Assert.StartsWith("connected — ", fx.Status());

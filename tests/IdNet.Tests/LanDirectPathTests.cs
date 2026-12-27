@@ -27,19 +27,11 @@ public class LanDirectPathTests
         return pkt;
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 12_000)
-    {
-        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (!condition())
-        {
-            if (DateTime.UtcNow > deadline)
-            {
-                throw new TimeoutException("condition not met in time");
-            }
-
-            await Task.Delay(20);
-        }
-    }
+    /// <summary>Spec #617: the old hand-rolled sampling loop now rides the shared <see cref="Wait"/> helper —
+    /// the magic-ms deadline becomes a <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat
+    /// (plus the load floor, so the ceiling only ever widens).</summary>
+    private static Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 12_000)
+        => Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs));
 
     /// <summary>Push frames until the RECEIVING node pins the sender: every frame is dual-copied, but only the copy whose
     /// AEAD opens first pins — on a same-host relay race that can be either, so keep sending (each fresh frame is a fresh
@@ -204,7 +196,7 @@ public class LanDirectPathTests
 
         var directAtLeave = a.DirectFramesSent;
         obsA.Write(FakeIpv4(b.OverlayIp!, "lan-after-left", src: a.OverlayIp)); // no peer left: counted no-peer drop, and above all NO direct send
-        await Task.Delay(300);
+        await Task.Delay(300);  // a documented margin beat
         Assert.Equal(directAtLeave, a.DirectFramesSent);
         Assert.Null(a.TestPeerDirectEp(b.NodeIdHex));
     }
@@ -237,7 +229,7 @@ public class LanDirectPathTests
         var relayBefore = a.UdpFramesSent;
         var directBefore = a.DirectFramesSent;
         obsA.Write(FakeIpv4(b.OverlayIp!, "lan-reprobe", src: a.OverlayIp));
-        await Task.Delay(300);
+        await Task.Delay(300);  // a documented margin beat
         Assert.True(a.UdpFramesSent > relayBefore); // relay copy: the session is live, frames keep flowing
         Assert.True(a.DirectFramesSent >= directBefore); // 127.0.0.2 is loopback on Linux — an attempt against the new list is allowed, a pin without authentication is not
         Assert.Null(a.TestPeerDirectEp(b.NodeIdHex)); // an unauthenticated attempt never pins

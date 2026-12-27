@@ -11,7 +11,7 @@ namespace IdNet.Tests;
 /// proof flag, the LuCI CORS allowlist, the procd self-update restart plan, and the procd/UCI service install/uninstall
 /// — all against temp paths and a recording runner, so no procd, no root and no real router are ever touched. The
 /// real-host cases (reboot, fw4 reload, LuCI on device) stay on the manual-checks list.</summary>
-[Collection("config-paths")] // the offload-leftovers pin swaps the process-wide ConfigPaths.OverrideDirectory — serialized with every other collection
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public class OpenWrtPlatformTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("idnet-openwrt-").FullName;

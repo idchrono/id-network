@@ -20,7 +20,7 @@ namespace IdNet.Tests;
 /// no relay and logs no "port-forward:" line). The API-side half — the retired routes answering the host's
 /// unknown-route answer — is pinned in DesktopWebApiTests; the stores and the PortForwarder relay type themselves
 /// no longer exist, so there is nothing left to load, start or stop.</summary>
-[Collection("engine-session")] // the connected-session test below counts the process-wide AppLog's lines
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public sealed class LegacyRuleFilesTests
 {
     // A 20-byte IPv4 header (IHL=5) with the destination at offset 16; payload starts at byte 20.
@@ -49,19 +49,11 @@ public sealed class LegacyRuleFilesTests
         return pkt;
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 10_000)
-    {
-        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (!condition())
-        {
-            if (DateTime.UtcNow > deadline)
-            {
-                throw new TimeoutException("condition not met in time");
-            }
-
-            await Task.Delay(20);
-        }
-    }
+    /// <summary>Spec #617: the old hand-rolled sampling loop now rides the shared <see cref="Wait"/> helper —
+    /// the magic-ms deadline becomes a <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat
+    /// (plus the load floor, so the ceiling only ever widens).</summary>
+    private static Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 10_000)
+        => Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs));
 
     // ---- AC 5: a packet addressed to a peer is always sent ------------------------------------------------
 

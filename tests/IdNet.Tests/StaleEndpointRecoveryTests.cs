@@ -20,17 +20,18 @@ public class StaleEndpointRecoveryTests
         return pkt;
     }
 
+    /// <summary>Spec #617: rides the shared <see cref="Wait"/> helper — the magic-ms deadline becomes a
+    /// <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat; a cancelled wait still reads as the
+    /// <see cref="TimeoutException"/> this helper's callers have always seen.</summary>
     private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken ct, int timeoutMs = 20_000)
     {
-        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (!condition())
+        try
         {
-            if (DateTime.UtcNow > deadline || ct.IsCancellationRequested)
-            {
-                throw new TimeoutException("condition not met in time");
-            }
-
-            await Task.Delay(20, ct);
+            await Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs), ct);
+        }
+        catch (OperationCanceledException)
+        {
+            throw new TimeoutException("condition not met in time");
         }
     }
 

@@ -96,7 +96,7 @@ public class ExitNatTeardownCommandTests
 /// re-runs the (idempotent) setup — "toggling off tears down, on re-converges" — and a full-tunnel session never
 /// touches the exit NAT. Real DesktopApp/Engine over the mesh fixture with a fake platform (the ExitRoleStateTests
 /// template).</summary>
-[Collection("engine-session")] // real Engines against a live CoordinationServer — serialized with the other engine classes
+[Collection("engine-session")] // runs a real Engine/DesktopApp but shares no process-wide static (spec #617 inventory) — the engine-only lane
 public sealed class ExitNatSessionTeardownTests
 {
     [Fact]

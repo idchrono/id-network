@@ -17,9 +17,9 @@ namespace IdNet.Tests;
 /// debris table) always made while the code called cleanup-routing only from the one-shot subcommand. A real
 /// <see cref="ClientHost.RunAsync"/> service run (web off, stop-request seam) against a recording platform proves the drain
 /// happens exactly once and before the connect attempt reaches the kernel (CreateTun), and that the host still shuts down
-/// cleanly. The host logs through the process-wide AppLog — serialized with the engine-session collection like every
+/// cleanly. The host logs through the process-wide AppLog — serialized with the engine-shared collection like every
 /// AppLog-touching class.</summary>
-[Collection("engine-session")]
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public sealed class ServiceStartRoutingDrainTests : IDisposable
 {
     private const string Binary = "idnet-client-test";
@@ -63,11 +63,7 @@ public sealed class ServiceStartRoutingDrainTests : IDisposable
 
             // Service mode drives RequestConnect synchronously inside RunAsync's start; the connect attempt dies at the fake's
             // CreateTun — once that call is recorded, both the drain and the attempt the drain must precede are in the log.
-            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
-            while (!platform.Has("create-tun") && DateTime.UtcNow < deadline)
-            {
-                await Task.Delay(20);
-            }
+            await Wait.UntilAsync(() => platform.Has("create-tun"), TimingBudget.Beat(500)); // the old 10 s deadline as a ratio of the 20 ms sampling beat
 
             Assert.Equal(["converge-service-artifacts", "cleanup-routing", "create-tun"], platform.Calls); // once each: the artifact converge FIRST, then the drain, both before the connect attempt reaches the kernel
             stop.Cancel();
@@ -104,11 +100,7 @@ public sealed class ServiceStartRoutingDrainTests : IDisposable
             Console.SetError(new StringWriter());
             var host = ClientHost.RunAsync(["--web", "off"], new ClientHostOptions(Binary, Usage, platform), stop.Token);
 
-            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
-            while (!platform.Has("create-tun") && DateTime.UtcNow < deadline)
-            {
-                await Task.Delay(20);
-            }
+            await Wait.UntilAsync(() => platform.Has("create-tun"), TimingBudget.Beat(500)); // the old 10 s deadline as a ratio of the 20 ms sampling beat
 
             Assert.Equal(["converge-service-artifacts", "cleanup-routing", "create-tun"], platform.Calls); // the converge + the service drain each ran once, BEFORE the restore dial reached the kernel
             stop.Cancel();
@@ -144,11 +136,7 @@ public sealed class ServiceStartRoutingDrainTests : IDisposable
             Console.SetError(new StringWriter());
             var host = ClientHost.RunAsync(["--web", "off"], new ClientHostOptions(Binary, Usage, platform), stop.Token);
 
-            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
-            while (!platform.Has("create-tun") && DateTime.UtcNow < deadline)
-            {
-                await Task.Delay(20);
-            }
+            await Wait.UntilAsync(() => platform.Has("create-tun"), TimingBudget.Beat(500)); // the old 10 s deadline as a ratio of the 20 ms sampling beat
 
             Assert.Equal(["create-tun"], platform.Calls); // the restore dialed; the service drain never ran for an interactive start
             stop.Cancel();
@@ -185,11 +173,7 @@ public sealed class ServiceStartRoutingDrainTests : IDisposable
             Console.SetError(new StringWriter());
             var host = ClientHost.RunAsync(["--web", "off"], new ClientHostOptions(Binary, Usage, platform), stop.Token);
 
-            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
-            while (!platform.Has("guard-remove") && DateTime.UtcNow < deadline)
-            {
-                await Task.Delay(20);
-            }
+            await Wait.UntilAsync(() => platform.Has("guard-remove"), TimingBudget.Beat(500)); // the old 10 s deadline as a ratio of the 20 ms sampling beat
 
             Assert.Equal(["guard-remove"], platform.Calls); // the predecessor's block drained once, and nothing else the fake records happened
             stop.Cancel();
@@ -229,11 +213,7 @@ public sealed class ServiceStartRoutingDrainTests : IDisposable
             Console.SetError(new StringWriter());
             var host = ClientHost.RunAsync(["--web", "off"], new ClientHostOptions(Binary, Usage, platform), stop.Token);
 
-            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
-            while (!platform.Has("create-tun") && DateTime.UtcNow < deadline)
-            {
-                await Task.Delay(20);
-            }
+            await Wait.UntilAsync(() => platform.Has("create-tun"), TimingBudget.Beat(500)); // the old 10 s deadline as a ratio of the 20 ms sampling beat
 
             Assert.DoesNotContain("guard-remove", platform.Calls); // a tunnel intent's standing block is the desire's own — untouched at start
             stop.Cancel();

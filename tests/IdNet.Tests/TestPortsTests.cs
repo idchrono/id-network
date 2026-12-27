@@ -16,7 +16,7 @@ namespace IdNet.Tests;
 /// <summary>Spec #545: test client/engine construction requests an OS-assigned ephemeral resolver port (0) by default,
 /// while production constructors keep Engine.LocalDnsPort (15353). A live session's actual bound port is read from
 /// the live engine (LocalResolverPort / DnsStatus.Port / the platform's recorded redirect port) — never a fixed port.</summary>
-[Collection("engine-session")] // real Engines on the process-wide AppLog — serialized with the other engine suites
+[Collection("engine-session")] // runs a real Engine/DesktopApp but shares no process-wide static (spec #617 inventory) — the engine-only lane
 public sealed class TestPortsTests
 {
     [Fact]

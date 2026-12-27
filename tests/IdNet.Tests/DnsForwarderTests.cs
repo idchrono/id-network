@@ -292,7 +292,7 @@ public class DnsForwarderTests
 
             var queries = Enumerable.Range(0, 20).Select(i => Query((ushort)(1000 + i))).ToList();
             var tasks = queries.Select(q => fwd.ForwardAsync(q)).ToList(); // the first call leads, 19 join synchronously
-            await Task.Delay(50); // let the leader's POST land
+            await Task.Delay(50); // margin beat — let the leader's POST land
             Assert.Equal(1, providers[0].Requests);
             gate.SetResult();
 

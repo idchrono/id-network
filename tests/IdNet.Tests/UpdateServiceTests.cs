@@ -495,14 +495,11 @@ public class UpdateServiceTests
             var first = svc.DownloadAsync(); // the caller that got there first…
             using (var settle = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
             {
-                while (!svc.IsDownloading)
-                {
-                    await Task.Delay(25, settle.Token); // …is mid-flight…
-                }
+                await Wait.UntilAsync(() => svc.IsDownloading, TimingBudget.Beat(400), settle.Token); // …is mid-flight…
             }
 
             var second = svc.DownloadAsync(); // …so this one (an auto-run racing a press) must NOT re-fetch
-            await Task.Delay(100);
+            await Task.Delay(100);  // a documented margin beat
             Assert.Equal(1, Volatile.Read(ref hits)); // proven: the queue never reached the origin
 
             release.SetResult();

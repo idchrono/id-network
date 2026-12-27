@@ -59,7 +59,7 @@ public class DesktopOffMeshTriggerTests
 
             await ControlClient.WaitUntilAsync(() => !fetched.IsEmpty, CancellationToken.None, 10_000); // one check ran shortly after start…
             Assert.Equal([OfficialManifest], fetched.ToArray());                                          // …exactly one so far, at the official feed
-            await Task.Delay(200);                                                                        // a beat of margin — nothing else may have stacked onto it
+            await Task.Delay(200);                                                                        // margin beat — a beat of margin — nothing else may have stacked onto it
             Assert.Single(fetched);
         }
         finally { app?.Dispose(); Directory.Delete(dir, true); }
@@ -195,7 +195,7 @@ public class DesktopOffMeshTriggerTests
 /// DesktopAlwaysSealedTests fixture): an <c>update-notify</c> frame an old server would push mid-session is parsed and
 /// ignored — the session stays up, update-settings.json never gains a source, no check is woken, and the next check
 /// still fetches the official feed's manifest only. Manifests are answered through the manifest fetcher seam.</summary>
-[Collection("engine-session")] // runs a real Engine against a live CoordinationServer — serialized with the other engine classes
+[Collection("engine-session")] // runs a real Engine/DesktopApp but shares no process-wide static (spec #617 inventory) — the engine-only lane
 public sealed class DesktopOldServerFramesSessionTests
 {
     private const string OldRoot = "https://srv/downloads/";
@@ -263,7 +263,7 @@ public sealed class DesktopOldServerFramesSessionTests
         {
             Announcement = new UpdateAnnouncement { Version = "2099.12.31.235959", BaseUrl = OldRoot, Artifacts = new Dictionary<string, string> { ["linux-x64"] = new string('e', 64) } },
         });
-        await Task.Delay(500); // a woken check would land well inside this window
+        await Task.Delay(500); // margin beat — a woken check would land well inside this window
 
         Assert.Equal(TunnelState.Connected, sc.App.Engine.State); // the frame parsed and the session carried on
         Assert.Equal(before, sc.Fetched.Count);                   // no check was woken by it

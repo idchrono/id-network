@@ -44,27 +44,27 @@ public class IpDomainMapTests
     }
 
     [Fact]
-    public void Re_Recording_A_Name_Refreshes_Its_Expiry()
+    public async Task Re_Recording_A_Name_Refreshes_Its_Expiry()
     {
         using var m = new IpDomainMap(minTtlSeconds: 1, maxTtlSeconds: 60); // a one-second floor so the test can age entries out fast
         m.Record("example.ru", [One], 3600); // clamped to the cap...
 
-        Thread.Sleep(1_200);                 // ...but past the effective TTL? No — capped at 60 s, still live:
+        await Wait.SettleAsync(TimingBudget.Beat(60), () => m.DomainsFor(One).Count == 1); // ...but past the effective TTL? No — capped at 60 s, still live across the 1.2 s window:
         Assert.Single(m.DomainsFor(One));
 
         m.Record("example.ru", [One], 3600); // a re-resolve refreshes it (the resolver keeps answering)
-        Thread.Sleep(1_200);
+        await Wait.SettleAsync(TimingBudget.Beat(60), () => m.DomainsFor(One).Count == 1);
         Assert.Equal(new[] { "example.ru" }, m.DomainsFor(One)); // one entry, not two — refreshed in place
     }
 
     [Fact]
-    public void Expired_Names_Stop_Matching_And_Sweep_Drops_Empty_Ips()
+    public async Task Expired_Names_Stop_Matching_And_Sweep_Drops_Empty_Ips()
     {
         using var m = new IpDomainMap(minTtlSeconds: 1, maxTtlSeconds: 2); // tiny TTLs — the test ages entries out in ~3 s
         m.Record("example.ru", [One], 60); // clamped to 2 s
 
         Assert.Single(m.DomainsFor(One));
-        Thread.Sleep(2_500);
+        await Wait.UntilAsync(() => m.DomainsFor(One).Count == 0, TimingBudget.Beat(125)); // the old 2.5 s sleep past the tiny 2 s TTL — wait for the lazy expiry instead
 
         Assert.Empty(m.DomainsFor(One)); // lazily expired on read — no sweeper needed for correctness
         m.Sweep();                       // the periodic pass drops the now-empty IP outright...
@@ -74,13 +74,13 @@ public class IpDomainMapTests
     }
 
     [Fact]
-    public void Ttls_Below_The_Floor_Are_Clamped_Up()
+    public async Task Ttls_Below_The_Floor_Are_Clamped_Up()
     {
         using var m = new IpDomainMap(minTtlSeconds: 5, maxTtlSeconds: 60);
         m.Record("example.ru", [One], 1); // a 1 s answer would churn the map — clamped to the floor
 
-        Thread.Sleep(2_500);              // well past the raw TTL...
-        Assert.Single(m.DomainsFor(One)); // ...but inside the floored one: still live at ~2.5 s < 5 s
+        await Wait.SettleAsync(TimingBudget.Beat(125), () => m.DomainsFor(One).Count == 1); // well past the raw TTL…
+        Assert.Single(m.DomainsFor(One)); // …but inside the floored one: still live at ~2.5 s < 5 s
     }
 
     [Fact]
@@ -99,7 +99,7 @@ public class IpDomainMapTests
     }
 
     [Fact]
-    public void LiveNameCount_Counts_Only_Live_Mappings()
+    public async Task LiveNameCount_Counts_Only_Live_Mappings()
     {
         using var m = new IpDomainMap(minTtlSeconds: 1, maxTtlSeconds: 60); // a one-second floor so the test can age entries out fast
         Assert.Equal(0, m.LiveNameCount);
@@ -108,7 +108,7 @@ public class IpDomainMapTests
         m.Record("dead.example", [IPAddress.Parse("8.8.4.4")], 1); // ...this one expires almost immediately (TTL floor)
 
         Assert.Equal(2, m.LiveNameCount);
-        Thread.Sleep(1_150);
+        await Wait.UntilAsync(() => m.LiveNameCount == 1, TimingBudget.Beat(60)); // the old 1.15 s sleep past the short TTL — wait for the aged-out count instead
         Assert.Equal(1, m.LiveNameCount); // the short-TTL name aged out; only what still steers traffic is counted
     }
 
@@ -141,12 +141,12 @@ public class IpDomainMapTests
     }
 
     [Fact]
-    public void Capture_Is_History_Not_Routing_Ttl_Expiry_Never_Removes_It()
+    public async Task Capture_Is_History_Not_Routing_Ttl_Expiry_Never_Removes_It()
     {
         using var m = new IpDomainMap(minTtlSeconds: 1, maxTtlSeconds: 2); // tiny TTLs — the routing entries age out in ~3 s…
         m.Record("example.ru", [One], 60);
 
-        Thread.Sleep(2_500);
+        await Wait.UntilAsync(() => m.DomainsFor(One).Count == 0, TimingBudget.Beat(125)); // the old 2.5 s sleep past the tiny TTL — wait for the lazy expiry instead
         Assert.Empty(m.DomainsFor(One));   // …the LIVE mapping is gone (TTL expiry, exactly as before this feature)…
         Assert.Equal(1, m.CaptureCount);   // …but the capture entry survives — it is history for the user, not a steering input
 

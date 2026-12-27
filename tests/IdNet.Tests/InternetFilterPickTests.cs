@@ -166,7 +166,7 @@ public sealed class InternetFilterPickTests
         Assert.False(selection.Has("l-block"));
 
         obsC.Write(Packet(new Scenario("l-overlay", 6, OtherPortDefault, OverlayMiss, 443, Outcome.Selection, Outcome.Selection), client.OverlayIp!));
-        await Task.Delay(250); // the overlay-space packet has nowhere to go — prove only that it neither reflected nor refused
+        await Task.Delay(250); // margin beat — the overlay-space packet has nowhere to go — prove only that it neither reflected nor refused
         Assert.DoesNotContain("l-overlay", reflected.Select(p => Encoding.Latin1.GetString(p)));
         Assert.DoesNotContain("l-overlay", refusedPackets.Select(p => Encoding.Latin1.GetString(p)));
     }
@@ -252,27 +252,22 @@ public sealed class InternetFilterPickTests
 
     private static async Task<bool> WaitFor(Func<bool> condition)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(10);
-        while (DateTime.UtcNow < deadline)
+        try
         {
-            if (condition())
-            {
-                return true;
-            }
-
-            await Task.Delay(50);
+            await Wait.UntilAsync(condition, TimingBudget.Beat(500)); // the old 10 s deadline as a ratio of the 20 ms sampling beat
+            return true;
         }
-
-        return false;
-    }
-
-    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs)
-    {
-        if (!await WaitFor(condition))
+        catch (TimeoutException)
         {
-            throw new TimeoutException("condition not met in time");
+            return false; // the caller's assertions report what was missing
         }
     }
+
+    /// <summary>Spec #617: the old hand-rolled sampling loop now rides the shared <see cref="Wait"/> helper —
+    /// the magic-ms deadline becomes a <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat
+    /// (plus the load floor, so the ceiling only ever widens).</summary>
+    private static Task WaitUntilAsync(Func<bool> condition, int timeoutMs)
+        => Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs));
 
     /// <summary>Every packet one gateway's TUN saw, kept as Latin-1 text so an ASCII marker is found wherever the headers put it.</summary>
     private sealed class EgressCollector

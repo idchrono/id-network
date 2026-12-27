@@ -23,7 +23,7 @@ namespace IdNet.Tests;
 /// never the shared AppLog ring (a 500-line ring under load evicted even this class's own marker, and the wait then lost
 /// its deadline); the drain lands on the platform synchronously right before the skip/import branch, so waiting for it
 /// plus a grace that exits early on a WRONG dial replaces the log marker without weakening the regression guard.</summary>
-[Collection("engine-session")]
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public sealed class ServiceModeBootstrapTests : IDisposable
 {
     private const string Binary = "idnet-client-test";
@@ -221,19 +221,18 @@ public sealed class ServiceModeBootstrapTests : IDisposable
             // (ThreadPool/IO under parallel collections), not on product logic. 60 s (#279): a start that never reaches its
             // marker is still a bug, just a slower-to-report one — and the marker is now platform state that no parallel
             // suite can evict, so a lost wait means lost start, not lost log lines.
-            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(60);
-            while (!seen() && DateTime.UtcNow < deadline)
-            {
-                await Task.Delay(20);
-            }
+            await Wait.UntilAsync(seen, TimingBudget.Beat(3000)); // the old 60 s deadline as a ratio of the 20 ms sampling beat (#279)
 
             Assert.True(seen(), "the service start never reached the expected point within 60 s");
             if (settleMs > 0)
             {
-                var settleDeadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(settleMs);
-                while (DateTime.UtcNow < settleDeadline && !platform.Has("create-tun"))
+                try
                 {
-                    await Task.Delay(20); // a wrongful re-import would show as this very dial — bail out the moment it lands
+                    await Wait.UntilAsync(() => platform.Has("create-tun"), TimingBudget.Beat((settleMs + Wait.PollMs - 1) / Wait.PollMs)); // a wrongful re-import would show as this very dial — bail out the moment it lands
+                }
+                catch (TimeoutException)
+                {
+                    // the wrongful dial never landed — that's the expected outcome; the settle window just elapsed
                 }
             }
 

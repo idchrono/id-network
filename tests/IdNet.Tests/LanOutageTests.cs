@@ -28,17 +28,17 @@ public class LanOutageTests
         return pkt;
     }
 
+    /// <summary>Spec #617: rides the shared <see cref="Wait"/> helper — the magic-ms deadline becomes a
+    /// <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat; the `why` still names the wait on failure.</summary>
     private static async Task WaitUntilAsync(Func<bool> condition, Func<string>? why = null, int timeoutMs = 30_000)
     {
-        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (!condition())
+        try
         {
-            if (DateTime.UtcNow > deadline)
-            {
-                throw new TimeoutException(why is null ? "condition not met in time" : why());
-            }
-
-            await Task.Delay(25);
+            await Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs));
+        }
+        catch (TimeoutException)
+        {
+            throw new TimeoutException(why is null ? "condition not met in time" : why());
         }
     }
 

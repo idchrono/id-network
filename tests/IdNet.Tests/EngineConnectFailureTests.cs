@@ -18,7 +18,7 @@ namespace IdNet.Tests;
 /// along as additive metadata only. Driven end-to-end through a real Engine on a recording platform — dead control port (socket error),
 /// silent listener that accepts but never answers (register timeout) and a live CoordinationServer dropping the handshake of an unknown key,
 /// a revoked device or a config with the wrong server key (rejection).</summary>
-[Collection("engine-session")] // runs a real Engine that logs to the process-wide AppLog — serialized with DnsWishIntegrationTests, which counts lines there
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public sealed class EngineConnectFailureTests
 {
     /// <summary>A refused dial is transient: ConnectFailed fires once with Fatal=false and whatever text today's stringification already
@@ -35,7 +35,7 @@ public sealed class EngineConnectFailureTests
             Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", 1, 1, KeyPair.Generate().Public, new string('a', 64)
 , NetworkInfo.DefaultNetworkId, null)));
 
-            await WaitUntilAsync(() => info is not null && engine.State == TunnelState.Idle);
+            await Wait.UntilAsync(() => info, i => engine.State == TunnelState.Idle, TimingBudget.Beat(2250)); // the typed shape: the failure event IS the produced outcome; the deadline (45 s as sampling-beat ratios) waits out MeshNode's hard-coded 10 s register timeout first — a miss here is a test failure with a clear message
 
             Assert.False(info!.Fatal); // a refused dial may be a transient blip — worth retrying while desire stands
             Assert.NotNull(info.Reason);
@@ -69,7 +69,7 @@ public sealed class EngineConnectFailureTests
             Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", port, port, KeyPair.Generate().Public, new string('a', 64)
 , NetworkInfo.DefaultNetworkId, null)));
 
-            await WaitUntilAsync(() => info is not null && engine.State == TunnelState.Idle); // > MeshNode's hard-coded 10 s register timeout — the slowest path in this class by design
+            await Wait.UntilAsync(() => info, i => engine.State == TunnelState.Idle, TimingBudget.Beat(2250)); // > MeshNode's hard-coded 10 s register timeout — the slowest path in this class by design
 
             Assert.False(info!.Fatal);
             Assert.Equal("coordination server accepted the TCP connection but never answered our register", info.Reason!); // MeshNode's TimeoutException text, preserved through classification into the event
@@ -133,7 +133,7 @@ public sealed class EngineConnectFailureTests
         {
             Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(serverPubHex), nodeKeyHex, cfg.Network, null)));
 
-            await WaitUntilAsync(() => info is not null && engine.State == TunnelState.Idle);
+            await Wait.UntilAsync(() => info, i => engine.State == TunnelState.Idle, TimingBudget.Beat(2250));
 
             Assert.Equal(HandshakeRejectedText, MeshNode.HandshakeRefusedMessage); // one wording everywhere
             Assert.True(info!.Fatal); // config/credential class — retrying while desire stands can never succeed
@@ -144,9 +144,6 @@ public sealed class EngineConnectFailureTests
         }
         finally { engine.Shutdown(); }
     }
-
-    /// <summary>Generous deadline — the slowest path waits out MeshNode's hard-coded 10 s register timeout first; a miss here is a test failure with a clear message.</summary>
-    private static Task WaitUntilAsync(Func<bool> condition) => ControlClient.WaitUntilAsync(condition, CancellationToken.None, 45_000);
 
     private static Engine NewEngine() => TestClientApp.CreateEngine(new RecordingPlatform());
 

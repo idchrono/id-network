@@ -16,11 +16,11 @@ namespace IdNet.Tests;
 /// never-attached AppLog writes nothing and stays buffer-only (the Android path), and GET /api/logs keeps its legacy payload
 /// without filters while answering merged { entries } from store + live buffer with them. One class on purpose: it mutates the
 /// process-wide AppLog store state, so every test here runs serialized against each other; foreign lines logged by parallel
-/// classes are dodged via GUID markers. [Collection("engine-session")]: the level-switch test flips the process-wide
-/// AppLog.MinimumLevel to info, which would silently drop the debug (diag-channel) lines the engine-session classes assert on
+/// classes are dodged via GUID markers. [Collection("engine-shared")]: the level-switch test flips the process-wide
+/// AppLog.MinimumLevel to info, which would silently drop the debug (diag-channel) lines the engine-shared classes assert on
 /// (e.g. DesktopAlwaysSealedTests' sealing line). Seeding goes through a temp-dir <see cref="SqliteLogStore"/> written directly
 /// (the "already persisted" side); no file-handle sharing concerns remain — concurrent writers were always the store's model.</summary>
-[Collection("engine-session")]
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public class AppLogFileLoggingTests : IAsyncLifetime
 {
     private const string Token = "sink-test-token";

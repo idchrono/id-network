@@ -279,29 +279,26 @@ public sealed class RouteExplainTests
         return node;
     }
 
+    /// <summary>Spec #617: rides the shared <see cref="Wait"/> helper — the old 10 s deadline becomes a
+    /// <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat; a miss still returns false so the
+    /// caller's assert reports what was missing.</summary>
     private static async Task<bool> WaitFor(Func<bool> condition)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(10);
-        while (DateTime.UtcNow < deadline)
+        try
         {
-            if (condition())
-            {
-                return true;
-            }
-
-            await Task.Delay(50);
+            await Wait.UntilAsync(condition, TimingBudget.Beat(500));
+            return true;
         }
-
-        return false;
-    }
-
-    private static async Task WaitUntilAsync(Func<bool> condition)
-    {
-        if (!await WaitFor(condition))
+        catch (TimeoutException)
         {
-            throw new TimeoutException("condition not met in time");
+            return false;
         }
     }
+
+    /// <summary>Spec #617: rides the shared <see cref="Wait"/> helper — the old 10 s deadline becomes a
+    /// <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat.</summary>
+    private static Task WaitUntilAsync(Func<bool> condition)
+        => Wait.UntilAsync(condition, TimingBudget.Beat(500));
 
     private sealed class EgressCollector
     {

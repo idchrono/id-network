@@ -22,9 +22,9 @@ namespace IdNet.Tests;
 /// on DesktopApp.Settings. Clean prunes ONLY rows strictly older than 7 days and reports {olderThanDays, deleted, oldestUtc, newestUtc}
 /// for what WAS deleted; archive gunzips to canonical rendered lines matching window+filters, byte-identical to /download for one query.
 /// The no-store posture (Android's ring-only dispatch) is proven twice: over HTTP with a detached store AND by invoking the registry
-/// handlers directly against a bare DesktopApp exactly like ApiDispatcher does. [Collection("engine-session")]: this class flips the
+/// handlers directly against a bare DesktopApp exactly like ApiDispatcher does. [Collection("engine-shared")]: this class flips the
 /// process-wide AppLog level switch, LevelSource and store attach — serialized with every other class touching them.</summary>
-[Collection("engine-session")] // process-wide AppLog statics (ring gate, LevelSource, store attach) — never race them
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public class ClientLogLevelCleanArchiveTests : IAsyncLifetime
 {
     private const string Token = "client-mgmt-test-token";

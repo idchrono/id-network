@@ -17,8 +17,8 @@ namespace IdNet.Tests;
 /// verifies its own best-effort teardown through the new <see cref="IClientPlatform.RoutingLeftoversPresent"/> member:
 /// surviving idnet-owned ip-rule slots / iptables chains exit 1 with a sudo hint. The Linux probe's pure parser runs on
 /// realistic <c>ip rule show</c> / <c>iptables -S</c> text (no root); the real root and real-click outcomes are manual
-/// checks (task file). Serialized in engine-session: RunAsync seeds the process-wide AppLog level statics those classes own.</summary>
-[Collection("engine-session")]
+/// checks (task file). Serialized in engine-shared: RunAsync seeds the process-wide AppLog level statics the other classes in that collection own.</summary>
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public class ClientHostCliTests : IDisposable
 {
     private const string Binary = "idnet-client-test";

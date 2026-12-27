@@ -16,7 +16,7 @@ namespace IdNet.Tests;
 /// per-attempt catch; Engine turns it into an Info line, completing the sandwich. Driven end to end through a real
 /// Engine on a recording platform and an in-process server that is killed and comes back on the same ports — the
 /// ControlLinkLossOverlayTests discipline.</summary>
-[Collection("engine-session")] // real Engines on the process-wide AppLog, same serialization discipline as the supervisor suite
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public sealed class ReconnectFailureJournalTests
 {
     /// <summary>AC3: a simulated outage failing attempt #1 and restoring on a later one produces, in order — Warn

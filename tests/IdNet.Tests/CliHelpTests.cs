@@ -14,8 +14,8 @@ namespace IdNet.Tests;
 /// (<see cref="PeersCommand"/> et al., which <c>ClientHost</c> dispatches to verbatim), Console captured like
 /// <c>ClientHostCliTests</c>. The no-action proof: peers/doctor run against a CLOSED loopback port (running the
 /// action would exit 1 with "cannot reach"), the store commands run against a temp store path that must stay
-/// uncreated and print no state. Serialized in engine-session: this captures the process-wide Console.</summary>
-[Collection("engine-session")]
+/// uncreated and print no state. Serialized in engine-shared: this captures the process-wide Console.</summary>
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public class CliHelpTests : IDisposable
 {
     private const string Binary = "idnet-client-test";

@@ -35,17 +35,17 @@ public class SessionSoakTests
         return bar < 0 ? body : body[..bar];
     }
 
+    /// <summary>Spec #617: rides the shared <see cref="Wait"/> helper — the magic-ms deadline becomes a
+    /// <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat; the `what` still names the wait on failure.</summary>
     private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs, Func<string> what)
     {
-        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (!condition())
+        try
         {
-            if (DateTime.UtcNow > deadline)
-            {
-                throw new TimeoutException($"condition not met in time: {what()}");
-            }
-
-            await Task.Delay(20);
+            await Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs));
+        }
+        catch (TimeoutException)
+        {
+            throw new TimeoutException($"condition not met in time: {what()}");
         }
     }
 
@@ -54,7 +54,7 @@ public class SessionSoakTests
     [InlineData(DataTransport.Tcp)]
     public async Task Relayed_Load_Survives_Repeated_Rekeys_Without_Loss(DataTransport transport)
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(150)); // #554: the ceiling outlasts every wait below — a loaded box must not cancel the soak mid-stream
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(300)); // #617 follow-up: the ceiling outlasts every wait below (the tail drain widened to 240 s) — a loaded box must not cancel the soak mid-stream
         await using var fx = MeshServerFixture.Create(); // ephemeral ports — fixed ones collide with live instances/parallel runs
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var (tunB, obsB) = LoopbackTun.CreatePair();
@@ -69,6 +69,15 @@ public class SessionSoakTests
             },
             RekeyInterval = TimeSpan.FromMilliseconds(400), // the short interval option (task 08): many rekeys under load
             PingInterval = TimeSpan.FromMilliseconds(200),
+            // #617 follow-up: under cap contention the thread pool can starve a node's replies for tens of seconds,
+            // which trips the product's OWN liveness timers — the data session's stale window (3x KeepaliveInterval)
+            // tears the peer session down and RekeyTimeout reconnects the control link — losing packets mid-stream so
+            // the drain never reaches 10000 (observed: "went stale (no authenticated reply for 60s)", "no rekey-ok
+            // within 30s — reconnecting"). These are test-environment knobs (production keeps its defaults): widen them
+            // so test-induced CPU starvation cannot fire a liveness teardown, while the soak's actual subject
+            // (RekeyInterval 400 ms, the 10k-packet load) is unchanged.
+            KeepaliveInterval = TimeSpan.FromSeconds(60), // stale window = 3x = 180 s
+            RekeyTimeout = TimeSpan.FromSeconds(120),     // a rekey-ok may wait 120 s under starvation
             Transport = transport,
         };
         await using var a = fx.Node(tunA, with: Soak);
@@ -130,11 +139,12 @@ public class SessionSoakTests
             }
         }
 
-        // #554: drain the tail outcome-based — poll the live arrival counts until every tag has landed, with a
-        // load-safe budget instead of the old fixed 15 s window: under load the pipeline can stall for tens of
-        // seconds while the suite's parallel collections contend for the thread pool (the packets are DELAYED,
-        // not lost — a stalled stream that never lands still fails the soak when this budget expires).
-        await WaitUntilAsync(() => Count(gotB, "ab-") >= PacketsEachWay && Count(gotA, "ba-") >= PacketsEachWay, 90_000,
+        // #554/#617-follow-up: drain the tail outcome-based — poll the live arrival counts until every tag has
+        // landed, with a load-safe budget instead of a fixed window. Under cap=8 CI contention the thread pool can
+        // starve the receive path for a long time (the packets are DELAYED, not lost — one CI run stalled B->A at
+        // 9992/10000 past the old 90 s budget); 240 s lets a starved stream drain while a truly lost packet still
+        // fails the soak when this budget expires.
+        await WaitUntilAsync(() => Count(gotB, "ab-") >= PacketsEachWay && Count(gotA, "ba-") >= PacketsEachWay, 240_000,
             () => $"all {PacketsEachWay} packets each way (A->B {Count(gotB, "ab-")}, B->A {Count(gotA, "ba-")}); diags:\n" + Diags());
         var elapsed = DateTime.UtcNow - started;
 
