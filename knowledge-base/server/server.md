@@ -410,8 +410,8 @@ MeshAccessCard:
   **value** is missing plots as a hole the same way: the series passes `null` straight through to the kit `Sparkline`,
   which breaks the polyline at it — a missing bucket is a gap, not a cliff to zero (the peak labels keep
   zero-coalescing; only the plotted series changed) — and the CPU label's peak comes from `cpuMaxPct`. The chart is the kit presentational
-  `Sparkline` (adopted in
-   P3 — the page's hand-rolled `Spark` is gone; its time axis, gap
+  `Sparkline` (adopted —
+   the page's hand-rolled `Spark` is gone; its time axis, gap
   break and isolated-point tick are exactly the primitive's) and the host cards are the kit `StatTile` in its `stacked`
   variant (decision 7), the `.dash-card`/`.dash-val` rules retiring with the markup.
 * **Swap card (SPA).** The host row's `#dash-swap` card (`<h2>swap</h2>`) sits right after `#dash-ram` (memory) and is cloned from it,

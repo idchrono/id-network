@@ -701,7 +701,7 @@ Deletes the manifest entry and the file (exact entry only, no traversal). Unknow
 
 ### Temporary files — the `/api/temp` area (wired, `Web/TempEndpoints.cs`)
 
-Mapped by S4: `WebOptions.Temp` (`IdNet.Server.Maintenance.TempFilesService`) + a `TempEndpoints` area, `401` `unauthorized` like every `/api` path and `503` `temporary-files inventory is not wired on this server` while the service is null — the Backups posture. The client shipped the identical area with its S3 slice, and the wire shape is **identical on both hosts**:
+Mapped: `WebOptions.Temp` (`IdNet.Server.Maintenance.TempFilesService`) + a `TempEndpoints` area, `401` `unauthorized` like every `/api` path and `503` `temporary-files inventory is not wired on this server` while the service is null — the Backups posture. The client shipped the identical area, and the wire shape is **identical on both hosts**:
 
 ```
 GET  /api/temp       → { "totalBytes": 16777216, "totalCount": 3,

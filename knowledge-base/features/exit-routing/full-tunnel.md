@@ -640,7 +640,7 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
     enable <ruleId> | disable <ruleId> | remove <ruleId> | default <nodeId>|local|block|clear | test [--app <id>] [--domain <name>] [--ip <addr>]` edits the ONE table (~/.config/idnet/routing.json);
     `list` prints the table in match order with disabled rows marked and the Default line, `test` runs the same dry run as
     the web check box; every edit hot-reloads into a running client — no reconnect.
-> **UI layout:** Connection is a two-column page — Connection settings left; Profile dropdown, DNS summary and conditional Updates right. The primary action stays in the hero. Profiles management lives at `#/profiles`; DNS settings at `#/dns`. The per-plan details below that mention a profiles table, a DNS/Updates card, a fixed connect dock or Capture/Advertised LANs predate the current layout.
+> **UI layout:** Connection is a two-column page — Connection settings left; Profile dropdown, DNS summary and conditional Updates right. The primary action stays in the hero. Profiles management and DNS settings live at `#/connection`. The details below that mention a profiles table, a DNS/Updates card, a fixed connect dock or Capture/Advertised LANs predate the current layout.
 
 - **Web UI — Connection page** (shared SPA):
   - There is **no routing-mode control** — the connection shape is not selectable. The card's closed "Advanced · applies at
