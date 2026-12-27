@@ -69,6 +69,15 @@ public class SessionSoakTests
             },
             RekeyInterval = TimeSpan.FromMilliseconds(400), // the short interval option (task 08): many rekeys under load
             PingInterval = TimeSpan.FromMilliseconds(200),
+            // #617 follow-up: under cap contention the thread pool can starve a node's replies for tens of seconds,
+            // which trips the product's OWN liveness timers — the data session's stale window (3x KeepaliveInterval)
+            // tears the peer session down and RekeyTimeout reconnects the control link — losing packets mid-stream so
+            // the drain never reaches 10000 (observed: "went stale (no authenticated reply for 60s)", "no rekey-ok
+            // within 30s — reconnecting"). These are test-environment knobs (production keeps its defaults): widen them
+            // so test-induced CPU starvation cannot fire a liveness teardown, while the soak's actual subject
+            // (RekeyInterval 400 ms, the 10k-packet load) is unchanged.
+            KeepaliveInterval = TimeSpan.FromSeconds(60), // stale window = 3x = 180 s
+            RekeyTimeout = TimeSpan.FromSeconds(120),     // a rekey-ok may wait 120 s under starvation
             Transport = transport,
         };
         await using var a = fx.Node(tunA, with: Soak);
