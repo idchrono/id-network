@@ -1,54 +1,15 @@
 ---
 type: Feature
 title: Server self-update (the Server updates card)
-description: 'Since spec #461 the server updates itself from the official update feed (GitHub Releases), like the clients: ServerUpdateService checks the signed manifest for the server''s own platform key (server-linux-x64), records the #301 check outcome, and on one confirmed admin press streams the artifact into the data dir, verifies its SHA-256, renames it over the running binary and shuts down in order — systemd''s Restart=always starts the new build. In-place install needs uid 0 + a systemd start (INVOCATION_ID) + a writable binary directory, which the root-by-default, confined server unit provides (CAP_NET_ADMIN only, NoNewPrivileges, ProtectSystem=full with one ReadWritePaths= for the install prefix). Admin API GET /api/server/update + POST …/check + POST …/run, the server-update SSE record and the ServerUpdatePanel card first on the Maintenance tab.'
+description: 'The server updates itself from the official update feed (GitHub Releases), like the clients: ServerUpdateService checks the signed manifest for the server''s own platform key (server-linux-x64), records the check outcome, and on one confirmed admin press streams the artifact into the data dir, verifies its SHA-256, renames it over the running binary and shuts down in order — systemd''s Restart=always starts the new build. In-place install needs uid 0 + a systemd start (INVOCATION_ID) + a writable binary directory, which the root-by-default, confined server unit provides (CAP_NET_ADMIN only, NoNewPrivileges, ProtectSystem=full with one ReadWritePaths= for the install prefix). Admin API GET /api/server/update + POST …/check + POST …/run, the server-update SSE record and the ServerUpdatePanel card first on the Maintenance tab.'
 tags: [server, updates, web-ui, systemd, security]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-12-22T12:00:00+05:00 }
-sources:
-  - id: spec-461
-    resource: https://github.com/idchrono/id-network/issues/461
-    title: 'Client updates come only from GitHub Releases: remove the server''s release hosting (downloads, publish-release, announcement, signing key) and add server self-update from the web UI'
-  - id: server-update-service
-    resource: src/IdNet.Server/Updates/ServerUpdateService.cs
-    title: ServerUpdateService — platform key (server-linux-x64 / server-linux-arm64), single-flight CheckAsync against UpdateFeeds.OfficialRoot with the built-in release key, the #301 outcomes, ApplyAsync (apply gate, streamed SHA-256 download into <data>, SelfReplace.ReplaceExecutable, orderly shutdown), CanInstall probes (uid 0, INVOCATION_ID, write probe)
-  - id: server-update-endpoints
-    resource: src/IdNet.Server/Web/ServerUpdateEndpoints.cs
-    title: GET /api/server/update, POST /api/server/update/check, POST /api/server/update/run — 200/202/409/502/503, Bearer + 2FA gated
-  - id: events
-    resource: src/IdNet.Server/Web/EventsEndpoint.cs
-    title: the server-update SSE record on /api/events (ServerUpdateService.Changed)
-  - id: self-replace
-    resource: src/IdNet.Core/Updates/SelfReplace.cs
-    title: the shared atomic replace (<path>.new → 0755 → rename) + CleanupLeftovers + CannotWriteError, moved out of the client's SelfInstall so client and server run one implementation
-  - id: update-http
-    resource: src/IdNet.Core/Updates/UpdateHttp.cs
-    title: the shared bounded manifest GET (15 s, 2 MiB cap, #203/#376 root cause) and the streamed, incrementally hashed artifact download (DownloadVerifiedAsync)
-  - id: program
-    resource: src/IdNet.Server/Program.cs
-    title: startup CleanupLeftovers(ProcessPath); ServerUpdateService built with the web host (RequestShutdown = the SIGINT/SIGTERM cancellation), Start after the web host is up, Dispose on shutdown
-  - id: server-install
-    resource: src/IdNet.Server/Install/ServerInstallService.cs
-    title: RunAs root by default; ReadWritePaths=<prefix> for the root unit only; chown -R root:root of the data dir (the idnet → root migration, also on --force)
-  - id: systemd-unit
-    resource: src/IdNet.Core/Install/SystemdUnit.cs
-    title: ServiceDescriptor.ReadWritePaths rendered only when set (after ProtectHome=, before AmbientCapabilities=)
-  - id: panel
-    resource: src/IdNet.Server/Web/ui/src/components/ServerUpdatePanel.tsx
-    title: the Server updates card — version line, check now, the last-check line, Update behind a restart confirm, the unavailable hint with the copyable INSTALL.md command, the updating poll of /api/auth/status + reload
-  - id: maintenance
-    resource: src/IdNet.Server/Web/ui/src/components/MaintenancePage.tsx
-    title: Maintenance = Server updates card → Backups → Temporary files; the server build tile in the state strip
-  - id: tests
-    resource: tests/IdNet.Tests/ServerUpdateServiceTests.cs
-    title: check outcomes against a fake feed (test key), apply gate, SHA mismatch leaves the binary untouched, CanInstall reasons through the seams, replace-then-shutdown order; with ServerUpdateWebApiTests (snapshot, 202/409/502, 401, SSE) and the server-update-panel vitest suite
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T04:08:49+05:00 }
 ---
 
 # Purpose
 
-Before spec [#461](https://github.com/idchrono/id-network/issues/461) the server could not update itself: its unit
-ran as the unprivileged `idnet` user under `ProtectSystem=full`, so the operator re-ran an installer over ssh. Since
-#461 the server has the same model as the clients ([client self-update](../client-updates/client-self-update.md)): it
+The server has the same model as the clients ([client self-update](../client-updates/client-self-update.md)): it
 checks the [official update feed](../client-updates/official-update-feed.md) (GitHub Releases) for its own artifact,
 shows the outcome on the admin web UI's **Server updates** card, and one confirmed **Update** press installs the new
 binary in-process and restarts. Installing is **manual only** — there is no auto-update switch, because a server
@@ -62,15 +23,14 @@ restart reconnects every client and a human picks the moment.
   `server-linux-arm64`, anything else → none. The official release carries only `server-linux-x64`, so an arm64 host
   checks to `no-artifact`.
 - **Fetch.** `{UpdateFeeds.OfficialRoot}manifest.json` through the shared bounded GET (`UpdateHttp.FetchManifestAsync`
-  in `IdNet.Core` — 15 s, 2 MiB cap, the [#203](https://github.com/idchrono/id-network/issues/203)/#376 root-cause
-  wording), the same code the desktop client uses.
+  in `IdNet.Core` — 15 s, 2 MiB cap), the same code the desktop client uses.
 - **Select and verify.** `UpdateOffers.SelectOffer` for the platform key against the running build
   (`AppVersion.Current`, strictly newer only; the offer URL is the artifact's own `releases/download/<tag>/<file>`
   `Url`), then `UpdateOffers.VerifyOffer` with **no announcement** and the built-in release key
-  (`UpdateFeeds.ReleasePublicKeyHex`) — the [#210](https://github.com/idchrono/id-network/issues/210) signature rule,
+  (`UpdateFeeds.ReleasePublicKeyHex`) — the signature rule,
   fail-closed.
 - **Outcome.** Every check records `LastCheck(AtUtc, Outcome, Detail)` with the clients'
-  [#301](https://github.com/idchrono/id-network/issues/301) meanings:
+   meanings:
 
   | outcome | when | detail | state |
   |---|---|---|---|
@@ -132,7 +92,7 @@ The answer is computed once on first read and re-probed at every run. A non-syst
 
 # The root unit and its confinement
 
-`install-service` runs the service as **root by default** since #461 (`--run-as USER` keeps the unprivileged mode,
+`install-service` runs the service as **root by default** (`--run-as USER` keeps the unprivileged mode,
 where the card checks but cannot install). The unit stays confined — see
 [install and update](../client-updates/install-service.md#server-install--update):
 
@@ -169,7 +129,7 @@ are Bearer-gated (`401`) and behind the 2FA session gate like every `/api` route
 (the service exists only when the web host runs). Neither POST is bound to the request: a closed tab cancels neither a
 check other callers joined nor a half-done install. Every state change raises `ServerUpdateService.Changed`, which
 `/api/events` pushes as a named `server-update` record (`{ "state": "…" }`). Full contract:
-[web-api-contract](../../server/web-api-contract.md#server-updates--the-servers-own-self-update-461).
+[web-api-contract](../../server/web-api-contract.md#server-updates--the-servers-own-self-update).
 
 # The Server updates card
 
@@ -181,7 +141,7 @@ sits first on the Maintenance tab, above Backups ([control center](control-cente
   Releases; verified before it replaces this server's binary.", or the error) and a `feed latest vX` line unless
   another line already names that version;
 - **check now** (`#check-server-update`) — its reply is the fresh snapshot;
-- the last-check line `#server-update-last-check` with the #301 tone (warn for `unreachable` and `rejected`, dim
+- the last-check line `#server-update-last-check` with the tone (warn for `unreachable` and `rejected`, dim
   otherwise) — shown for **every** recorded outcome, `ok` and `rejected` included (the client panel hides those two);
 - **Update** (`#run-server-update`) only in `update-available`, behind a kit confirm "Install vX? The server restarts
   and every client reconnects.";

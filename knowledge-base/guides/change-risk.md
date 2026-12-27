@@ -4,20 +4,7 @@ title: Change risk assessment
 description: 'How to classify a planned or staged change before editing a symbol or committing a diff — risk area from the component map, blast radius by text search, test protection, git churn — and the pre-edit / pre-commit rituals this replaces in the removed GitNexus workflow.'
 tags: [process, quality, guide]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-03T11:59:31Z }
-sources:
-  - id: spec-189
-    resource: https://github.com/idchrono/id-network/issues/189
-    title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
-  - id: agents-md
-    resource: AGENTS.md
-    title: repo rules — Testing, code style, work tracking
-  - id: protocol
-    resource: knowledge-base/core/PROTOCOL.md
-    title: byte-level wire spec pinned by golden vectors — the hardest compatibility line
-  - id: architecture
-    resource: knowledge-base/core/architecture.md
-    title: component map the risk areas are drawn from
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T04:08:49+05:00 }
 ---
 
 # Change risk assessment
