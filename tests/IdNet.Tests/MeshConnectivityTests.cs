@@ -206,6 +206,45 @@ public class MeshConnectivityTests
         Assert.Equal("pong", System.Text.Encoding.UTF8.GetString(atA[20..]));
     }
 
+    /// <summary>Repro of the reported contradiction (Android "this device" target with ZERO app rules): a packet whose
+    /// destination is a mesh member's overlay IP must still reach the peer even when the session's frozen default target is
+    /// "local". The engine resolves overlay destinations through the peer index BEFORE any routing walk
+    /// (<c>MeshNode.OnTunPacketAsync</c> checks <c>_ipToNode</c> first), so the unmatched-traffic target never touches mesh
+    /// traffic. This pins that guarantee as an executable regression next to the AppsOnlyVpn on-device path, which is the only
+    /// place a target can exclude an app from the tunnel (and thereby from the mesh) on Android.</summary>
+    [Fact]
+    public async Task Mesh_Delivers_Under_The_This_Device_Default_Target()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+
+        var (tunA, obsA) = LoopbackTun.CreatePair();
+        var (tunB, obsB) = LoopbackTun.CreatePair();
+
+        // A: full tunnel with the "this device" default frozen at connect and NO app rules (no RouteFor, no PacketAppFor).
+        await using var a = fx.Node(tunA, with: o => o with
+        {
+            FullTunnel = true,
+            RouteDefault = () => new RouteDecision(RouteActionKind.Local, null, null),
+        });
+        await using var b = fx.Node(tunB);
+
+        var gotB = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = obsB.RunAsync((pkt, len, _) => { gotB.TrySetResult(pkt[..len]); return ValueTask.CompletedTask; }, cts.Token);
+
+        await a.StartAsync(cts.Token);
+        await b.StartAsync(cts.Token);
+        await MeshEgressTestSupport.WaitRelayReadyAsync(fx, a, b);
+
+        Assert.True(
+            await MeshEgressTestSupport.WriteUntilAsync(
+                obsA, [FakeIpv4(b.OverlayIp!, "mesh-under-local-target", src: a.OverlayIp)],
+                () => gotB.Task.IsCompleted),
+            "mesh delivery broke under the 'this device' default target — the engine must resolve overlay peers before the routing tail");
+        var arrived = await gotB.Task.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
+        Assert.Equal("mesh-under-local-target", System.Text.Encoding.UTF8.GetString(arrived[20..]));
+    }
+
     [Fact]
     public async Task Reserved_Udp_Types_4_And_5_Are_Dropped_At_The_Server_And_The_Network_Keeps_Working()
     {
