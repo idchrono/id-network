@@ -18,8 +18,8 @@ namespace IdNet.Tests;
 /// wrote, in either format. The <see cref="ClientHost.TokenFileActionFor"/> clear matrix stays as TokenFileTests
 /// pins it. A full <see cref="ClientHost.RunAsync"/> start (banner + journal cleanliness on a real service) cannot
 /// complete in the suite — same documented limit as TokenFileTests — so it is a manual check in the task Result.
-/// Serialized in engine-session: the live case captures the process-wide Console like ManageCliTests.</summary>
-[Collection("engine-session")]
+/// Serialized in engine-shared: the live case captures the process-wide Console like ManageCliTests.</summary>
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public class UnixTokenFileTests : IAsyncLifetime
 {
     private const string Binary = "idnet-client-test";

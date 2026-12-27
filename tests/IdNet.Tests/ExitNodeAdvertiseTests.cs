@@ -10,7 +10,7 @@ namespace IdNet.Tests;
 /// parameter bakes <c>Register.Gateway=true</c> (<c>AdvertiseGateway: p.ExitNode</c>) and the server broadcasts it — a second
 /// member's directory lists this node as an advertised gateway. The raw-node variant (<c>Gateway_Advertisement_Propagates_Through_Server</c>)
 /// pins the server mechanism; this one pins the CLIENT path that actually sets the flag from the exit role.</summary>
-[Collection("engine-session")] // runs a real Engine against a live CoordinationServer — serialized with the other engine classes
+[Collection("engine-session")] // runs a real Engine/DesktopApp but shares no process-wide static (spec #617 inventory) — the engine-only lane
 public sealed class ExitNodeAdvertiseTests
 {
     [Fact]

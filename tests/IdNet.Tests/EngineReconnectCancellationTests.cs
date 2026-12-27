@@ -15,22 +15,14 @@ namespace IdNet.Tests;
 /// loop's own owner token checked at the swap, a token check between the teardown and the connect, and a stopped loop
 /// (or a no-session Disconnect with nothing in flight) settling to Idle. Driven through a real Engine on a recording
 /// platform with park gates — the <c>ShutdownTeardownCompletionTests</c> pattern — against a live in-process server.</summary>
-[Collection("engine-session")] // runs a real Engine against a live CoordinationServer — serialized with the other engine classes
+[Collection("engine-session")] // runs a real Engine/DesktopApp but shares no process-wide static (spec #617 inventory) — the engine-only lane
 public sealed class EngineReconnectCancellationTests
 {
-    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 20_000)
-    {
-        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (!condition())
-        {
-            if (DateTime.UtcNow > deadline)
-            {
-                throw new TimeoutException("condition not met in time");
-            }
-
-            await Task.Delay(20);
-        }
-    }
+    /// <summary>Spec #617: the old hand-rolled sampling loop now rides the shared <see cref="Wait"/> helper —
+    /// the magic-ms deadline becomes a <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat
+    /// (plus the load floor, so the ceiling only ever widens).</summary>
+    private static Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 20_000)
+        => Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs));
 
     private static string TempFile() => Path.Combine(TestTempDir.Create("recon-cancel"), $"idnet-recon-cancel-{Guid.NewGuid():N}.json");
 
@@ -181,7 +173,7 @@ public sealed class EngineReconnectCancellationTests
         engine.Shutdown(); // THE stop — the loop's cts cancels and the epoch bumps before the gate releases
         platform.BlockTeardownFullTunnel!.Set(); // the kernel lets go
         await engine.ShutdownCompleted.WaitAsync(TimeSpan.FromSeconds(10)); // the signal resolves with the teardown finished — a timeout throws, failing the test
-        await Task.Delay(500); // give a broken loop ample time to walk into ConnectCore — nothing may follow the stop
+        await Task.Delay(500); // margin beat — give a broken loop ample time to walk into ConnectCore — nothing may follow the stop
         Assert.Equal(tunBefore, platform.Count("create-tun")); // no second TUN after the shutdown
         Assert.Equal(fullTunnelBefore, platform.Count("setup-full-tunnel")); // and no new session's routing either
         Assert.Equal(TunnelState.Idle, engine.State);
@@ -260,7 +252,7 @@ public sealed class EngineReconnectCancellationTests
         Assert.Null(engine.Connect(p)); // THE user's press — disarms the loop and builds its own session
         await WaitUntilAsync(() => engine.State == TunnelState.Connected);
         Assert.Equal(3, platform.Count("create-tun")); // original + the failed loop attempt + the user's connect
-        await Task.Delay(1_500); // past any backoff the loop could still have been pacing
+        await Task.Delay(1_500); // margin beat — past any backoff the loop could still have been pacing
         Assert.Equal(3, platform.Count("create-tun")); // …and no fourth attempt fired
         Assert.Equal(TunnelState.Connected, engine.State);
         Assert.False(engine.AutoReconnectActive);

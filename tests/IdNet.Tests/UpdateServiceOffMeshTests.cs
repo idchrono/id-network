@@ -630,10 +630,10 @@ public class UpdateServiceOffMeshTests
 /// <summary>A TLS-failing source seen by the CHECK (the production fetch, no seam): the silence rule survives — the check
 /// never Errors on an unreachable/broken source, an offer stays exactly as it was — but the debug line AND the recorded
 /// outcome (spec #301) name the real reason, so an operator with debug logging sees the rejected certificate / TLS alert
-/// instead of .NET's "see inner exception" wrapper (issue #203, reported on macOS). [Collection("engine-session")]: this class
+/// instead of .NET's "see inner exception" wrapper (issue #203, reported on macOS). [Collection("engine-shared")]: this class
 /// asserts the PRESENCE of a debug-level line, so it serializes against classes that flip the process-wide AppLog.MinimumLevel
 /// (the AppLogFileLoggingTests hygiene).</summary>
-[Collection("engine-session")]
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public class UpdateServiceTlsSilenceTests
 {
     [Fact]

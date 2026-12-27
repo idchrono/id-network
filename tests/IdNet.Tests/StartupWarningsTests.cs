@@ -11,9 +11,9 @@ namespace IdNet.Tests;
 /// and exposure lines are pinned at their pure halves (probe decision, wording, the one-line rule) because the real
 /// root-vs-setcap-vs-unprivileged starts and a real 0.0.0.0 bind are machine-state manual checks; the version
 /// surface runs through the real <see cref="ClientHost.RunAsync"/> dispatch with the Console captured (the version
-/// case exits before any binding, so hosting it here is safe). Serialized in engine-session: like
+/// case exits before any binding, so hosting it here is safe). Serialized in engine-shared: like
 /// <c>ClientHostCliTests</c> this captures the process-wide Console and redirects <see cref="ConfigPaths"/>.</summary>
-[Collection("engine-session")]
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public class StartupWarningsTests : IDisposable
 {
     private const string Binary = "idnet-client-test";

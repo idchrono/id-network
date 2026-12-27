@@ -5,16 +5,12 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>Serializes this class with every other collection: the facts below swap a process-wide environment variable
-/// and <see cref="ConfigPaths.OverrideDirectory"/>, and a plain <c>[Collection]</c> attribute only keeps its own members
-/// apart — a concurrent collection (e.g. <c>engine-session</c>'s service bootstrap) still observes/overwrites both.</summary>
-[CollectionDefinition("config-paths", DisableParallelization = true)]
-public sealed class ConfigPathsCollection { }
-
 /// <summary>The OS-aware home of per-machine client state (<see cref="ConfigPaths"/>): one place every store and the
-/// single-instance channel resolve their default file. The XDG tests mutate a process-wide environment variable, so they
-/// run in their own collection (never concurrently with anything else).</summary>
-[Collection("config-paths")]
+/// single-instance channel resolve their default file. The XDG tests mutate a process-wide environment variable and
+/// <see cref="ConfigPaths.OverrideDirectory"/>, so they ride the <c>engine-shared</c> lane — the collection of every
+/// class that shares a process-wide client static (spec #617 split; the old serialized <c>config-paths</c> collection
+/// folded into it because xUnit allows one collection per class and the shared statics are transitively connected).</summary>
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public class ConfigPathsTests
 {
     [Fact]

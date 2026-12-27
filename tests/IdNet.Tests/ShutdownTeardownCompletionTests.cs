@@ -12,22 +12,14 @@ namespace IdNet.Tests;
 /// route/DNS removal has actually run, and <c>WaitForShutdownCompletion(cap)</c> returns at the cap on a wedged
 /// teardown instead of hanging the waiting ClientHost shutdown path. The end-to-end stop (Ctrl+C / SCM with the
 /// real platform, spec AC1/AC2) is a manual check — this process cannot touch the machine's routing.</summary>
-[Collection("engine-session")] // runs a real Engine against a live CoordinationServer — serialized with the other engine classes
+[Collection("engine-session")] // runs a real Engine/DesktopApp but shares no process-wide static (spec #617 inventory) — the engine-only lane
 public sealed class ShutdownTeardownCompletionTests
 {
-    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 20_000)
-    {
-        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (!condition())
-        {
-            if (DateTime.UtcNow > deadline)
-            {
-                throw new TimeoutException("condition not met in time");
-            }
-
-            await Task.Delay(20);
-        }
-    }
+    /// <summary>Spec #617: the old hand-rolled sampling loop now rides the shared <see cref="Wait"/> helper —
+    /// the magic-ms deadline becomes a <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat
+    /// (plus the load floor, so the ceiling only ever widens).</summary>
+    private static Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 20_000)
+        => Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs));
 
     private static string TempFile() => Path.Combine(TestTempDir.Create("shutdown-teardown"), $"idnet-shutdown-teardown-{Guid.NewGuid():N}.json");
 

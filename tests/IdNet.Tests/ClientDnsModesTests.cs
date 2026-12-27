@@ -18,7 +18,7 @@ namespace IdNet.Tests;
 /// setting, not a profile field). Settings tolerance, the DohClient pinning seam (recursion guard), no-plaintext-fallback, the
 /// provider-route owner, the local-exit exclusion, and the Engine's two-mode matrix end-to-end against a real
 /// CoordinationServer behind a recording platform (no root needed). The store itself is covered by RoutingSettingsTests.</summary>
-[Collection("engine-session")] // runs a real Engine that can log "routing rules inert" to the process-wide AppLog — serialized with DnsWishIntegrationTests, which counts those lines (see its class comment)
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public sealed class ClientDnsModesTests
 {
     private const string DohUrl = "https://doh.test/dns-query";
@@ -1459,19 +1459,11 @@ public sealed class ClientDnsModesTests
 
     private static string TempFile() => Path.Combine(TestTempDir.Create("dnsmodes"), "dnsmodes.json");
 
-    private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken ct, int timeoutMs = 5_000)
-    {
-        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (!condition())
-        {
-            if (DateTime.UtcNow > deadline)
-            {
-                throw new TimeoutException("condition not met in time");
-            }
-
-            await Task.Delay(20, ct);
-        }
-    }
+    /// <summary>Spec #617: the old hand-rolled sampling loop now rides the shared <see cref="Wait"/> helper —
+    /// the magic-ms deadline becomes a <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat.
+    /// Cancellation still surfaces as <see cref="OperationCanceledException"/>, the deadline as <see cref="TimeoutException"/>.</summary>
+    private static Task WaitUntilAsync(Func<bool> condition, CancellationToken ct, int timeoutMs = 5_000)
+        => Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs), ct);
 
     /// <summary>The macOS system-path proof's scripted sender (spec #322): the OS resolver would put the name on the wire —
     /// here the query goes straight to the resolver the engine bound, so the engine's own counter check is the proof.</summary>

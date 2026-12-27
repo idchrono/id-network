@@ -73,7 +73,7 @@ public class MacEscapeRefreshTests
         }
 
         await WaitUntilAsync(() => Volatile.Read(ref fired) == 1);
-        await Task.Delay(50);
+        await Task.Delay(50);  // a documented margin beat
         Assert.Equal(1, Volatile.Read(ref fired)); // exactly one — the superseded windows stay silent forever
     }
 
@@ -84,7 +84,7 @@ public class MacEscapeRefreshTests
         var debounce = new NetworkChangeDebounce(TimeSpan.FromMilliseconds(20), () => Interlocked.Increment(ref fired));
         debounce.Dispose();
         debounce.Trigger();
-        await Task.Delay(100);
+        await Task.Delay(100);  // a documented margin beat
         Assert.Equal(0, Volatile.Read(ref fired)); // teardown: platform callbacks still arriving must stay inert
     }
 
@@ -102,17 +102,13 @@ public class MacEscapeRefreshTests
 
         Assert.Equal(0, Volatile.Read(ref redials)); // still inside the quiet window — no re-dial per event
         await WaitUntilAsync(() => Volatile.Read(ref redials) == 1, 5_000); // the single debounced re-dial (the engine hook then re-carves the escape)
-        await Task.Delay(200);
+        await Task.Delay(200);  // a documented margin beat
         Assert.Equal(1, Volatile.Read(ref redials));
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 1_000)
-    {
-        var deadline = Environment.TickCount64 + timeoutMs;
-        while (!condition())
-        {
-            Assert.True(Environment.TickCount64 < deadline, "condition never held");
-            await Task.Delay(10);
-        }
-    }
+    /// <summary>Spec #617: the old hand-rolled sampling loop now rides the shared <see cref="Wait"/> helper —
+    /// the magic-ms deadline becomes a <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat
+    /// (plus the load floor, so the ceiling only ever widens).</summary>
+    private static Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 1_000)
+        => Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs));
 }

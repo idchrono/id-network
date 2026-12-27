@@ -35,17 +35,17 @@ public class SessionSoakTests
         return bar < 0 ? body : body[..bar];
     }
 
+    /// <summary>Spec #617: rides the shared <see cref="Wait"/> helper — the magic-ms deadline becomes a
+    /// <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat; the `what` still names the wait on failure.</summary>
     private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs, Func<string> what)
     {
-        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (!condition())
+        try
         {
-            if (DateTime.UtcNow > deadline)
-            {
-                throw new TimeoutException($"condition not met in time: {what()}");
-            }
-
-            await Task.Delay(20);
+            await Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs));
+        }
+        catch (TimeoutException)
+        {
+            throw new TimeoutException($"condition not met in time: {what()}");
         }
     }
 

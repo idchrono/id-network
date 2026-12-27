@@ -11,7 +11,7 @@ namespace IdNet.Tests;
 /// produces it (a throw inside a fire-and-forget Task.Run whose reference is dropped) and surfaced the
 /// proven way: GC + finalizer spin (the pattern pinned in ServerConnTraceabilityTests). The hook is uninstalled in `finally` so
 /// the global TaskScheduler subscription cannot leak into the rest of the suite.</summary>
-[Collection("engine-session")] // the hook install is process-wide first-install-wins and ClientHost.RunAsync installs the AppLog sink — every class that runs it rides this collection, so serialized here the class can own the sink (Uninstall before each Install)
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public sealed class UnobservedTaskHookTests
 {
     /// <summary>The fault under test — its type name and a per-run unique message make the captured line unmistakable among any

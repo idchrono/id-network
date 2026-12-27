@@ -38,12 +38,12 @@ public class AutoReconnectTests
 
         var (inner, _) = LoopbackTun.CreatePair();
         deferred.Attach(inner); // VpnService.Establish() equivalent: the real fd appears
-        await Task.Delay(200);
+        await Task.Delay(200);  // a documented margin beat
         Assert.False(node.TunPump.IsCompleted); // pump alive on the attached device
 
         var (inner2, _) = LoopbackTun.CreatePair();
         deferred.Swap(inner2); // DNS-rebuild hot-swap: must NOT kill the pump (generation bump → restart on the new inner)
-        await Task.Delay(200);
+        await Task.Delay(200);  // a documented margin beat
         Assert.False(node.TunPump.IsCompleted); // still alive after a swap — no false tunnel-death signal
 
         inner2.Dispose(); // now the device itself dies with no swap in flight → permanent exit = the death signal

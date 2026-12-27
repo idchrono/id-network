@@ -14,22 +14,14 @@ namespace IdNet.Tests;
 /// progress and whether any later step landed after the removals. Pre-#415 the pump installed unconditionally
 /// after its last cancellation check: these tests fail against it (routes/NAT land after the teardown's removals
 /// and a Connected frame follows the Idle one).</summary>
-[Collection("engine-session")] // a real Engine against a live CoordinationServer — serialized with the other engine classes
+[Collection("engine-session")] // runs a real Engine/DesktopApp but shares no process-wide static (spec #617 inventory) — the engine-only lane
 public sealed class EngineSetupCancellationTests
 {
-    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 20_000)
-    {
-        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (!condition())
-        {
-            if (DateTime.UtcNow > deadline)
-            {
-                throw new TimeoutException("condition not met in time");
-            }
-
-            await Task.Delay(20);
-        }
-    }
+    /// <summary>Spec #617: the old hand-rolled sampling loop now rides the shared <see cref="Wait"/> helper —
+    /// the magic-ms deadline becomes a <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat
+    /// (plus the load floor, so the ceiling only ever widens).</summary>
+    private static Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 20_000)
+        => Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs));
 
     private static string TempFile(string prefix) => Path.Combine(TestTempDir.Create(prefix), $"idnet-{prefix}-{Guid.NewGuid():N}.json");
 
@@ -187,7 +179,7 @@ public sealed class EngineSetupCancellationTests
             Assert.Equal(1, platform.Count("setup-full-tunnel"));       // the parked step ran to completion…
             Assert.Equal(1, platform.Count("teardown-full-tunnel"));    // …and the teardown removed exactly once
             Assert.Equal(TunnelState.Idle, engine.State);
-            await Task.Delay(2_000); // …and nothing re-publishes Connected afterwards
+            await Task.Delay(2_000); // margin beat — …and nothing re-publishes Connected afterwards
             Assert.Equal(TunnelState.Idle, engine.State);
             Assert_No_Connected_After_Idle(frames, framesGate);
         }
@@ -219,7 +211,7 @@ public sealed class EngineSetupCancellationTests
             Assert.Equal(1, platform.Count("setup-exit-nat"));
             Assert.Equal(1, platform.Count("teardown-exit-nat"));
             Assert.Equal(TunnelState.Idle, engine.State);
-            await Task.Delay(2_000);
+            await Task.Delay(2_000);  // a documented margin beat
             Assert.Equal(TunnelState.Idle, engine.State);
             Assert_No_Connected_After_Idle(frames, framesGate);
         }
@@ -252,7 +244,7 @@ public sealed class EngineSetupCancellationTests
             Assert.Equal(1, platform.Count("configure-interface"));   // the parked step itself ran to completion…
             Assert.Equal(1, platform.Count("teardown-full-tunnel"));  // …and the teardown removed the session
             Assert.Equal(TunnelState.Idle, engine.State);
-            await Task.Delay(2_000);
+            await Task.Delay(2_000);  // a documented margin beat
             Assert.Equal(TunnelState.Idle, engine.State);
             Assert_No_Connected_After_Idle(frames, framesGate);
         }

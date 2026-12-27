@@ -13,7 +13,7 @@ namespace IdNet.Tests;
 /// the MASQUERADE sources forwarded LAN traffic to the router's overlay IP; the FORWARD guard allows the tunnel path +
 /// LAN-local forwarding and drops everything else (LAN→WAN) while armed, v4 AND v6; the offload toggle rides the guard.
 /// All idnet state lives in named chains so a later nft-native swap is local.</summary>
-[Collection("config-paths")] // the offload-leftovers pin swaps the process-wide ConfigPaths.OverrideDirectory — serialized with every other collection
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public class OpenWrtGatewayTests
 {
     private static string[] Render(IReadOnlyList<NetCommand> cmds) => [.. cmds.Select(c => c.ToString())];

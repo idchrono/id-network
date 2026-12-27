@@ -21,8 +21,8 @@ namespace IdNet.Tests;
 /// pattern) with a loopback-TUN platform, so an accepted connect never touches the kernel. A profile's control port
 /// is a hanging loopback listener (the golden State_Connecting scenario): the dial parks in the backlog, the session
 /// stays connecting, and every state transition stays observable over the stub's own api. Serialized in
-/// engine-session: this captures the process-wide Console.</summary>
-[Collection("engine-session")]
+/// engine-shared: this captures the process-wide Console.</summary>
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public class ManageCliTests : IAsyncLifetime, IDisposable
 {
     private const string Binary = "idnet-client-test";

@@ -91,16 +91,11 @@ public class PublicAddressTests
         Assert.Equal("http", pa.Source);
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition)
-    {
-        var deadline = DateTime.UtcNow.AddSeconds(5);
-        while (DateTime.UtcNow < deadline && !condition())
-        {
-            await Task.Delay(25);
-        }
-
-        Assert.True(condition());
-    }
+    /// <summary>Spec #617: rides the shared <see cref="Wait"/> helper — the old 5 s deadline becomes a
+    /// <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat; a miss throws rather than reaching the
+    /// old trailing assert (the test fails either way).</summary>
+    private static Task WaitUntilAsync(Func<bool> condition)
+        => Wait.UntilAsync(condition, TimingBudget.Beat(250));
 
     // ---- #315: no address from client traffic, one startup Warn ------------------------------------------
 

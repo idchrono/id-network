@@ -261,7 +261,7 @@ public class MeshListenerWebApiTests
         Assert.True(await TcpConnectsAsync(IPAddress.Parse("127.0.0.4"), port));
 
         web.StopMeshListener(); // releases the bind...
-        await Task.Delay(150); // ...give Kestrel a beat to close its socket before probing again
+        await Task.Delay(150); // margin beat — ...give Kestrel a beat to close its socket before probing again
         Assert.False(await TcpConnectsAsync(IPAddress.Parse("127.0.0.4"), port), "the mesh listener still accepts connections after StopMeshListener");
 
         web.StopMeshListener(); // idempotent — stopping nothing is not an error

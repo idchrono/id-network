@@ -85,7 +85,7 @@ src/IdNet.Client.Mac/            Program.cs MacPlatform.cs     # -> idnet-client
 src/IdNet.Client.Windows/        Program.cs WinPlatform.cs     # -> idnet-client-win.exe: Wintun, IP Helper; plain net10.0, cross-builds anywhere
                                  ServiceRuntime.cs DesktopLogStorage.cs   # service entry + shared SqliteLogStore opener (<config dir>/idnet.db) used by both entry points
 src/IdNet.Client.Droid/                 # .NET for Android client — WebView shell + thin VpnService over the shared Client.Core stack (AppHost, ApiDispatcher/EventBridge interception + the Android-free DownloadBridge.cs /__idnet/dl-* blob-save store, AndroidPlatform, APK update flow) — see its README.md
-tests/IdNet.Tests/               # xUnit: unit, contract, golden-vector and in-process end-to-end tests (one *Tests.cs per area)
+tests/IdNet.Tests/               # xUnit: unit, contract, golden-vector and in-process end-to-end tests (one *Tests.cs per area; big areas split into per-concern classes over a shared *TestSupport)
 packaging/openwrt/ # manual ipk recipes (no opkg feed hosting): idnet-client-openwrt/Makefile (musl binary + opkg deps) and luci-app-idnet/ (the hybrid LuCI app — native overview/service views, SPA iframe deep page, root-only rpcd token ACL)
 scripts/
   build.sh ui-build.sh url-scheme.sh open-firewall.sh # build.sh: also cross-compiles the OpenWrt musl RID (linux-musl-arm64, --no-openwrt skips); the APK is release-signed from IDNET_ANDROID_* inputs (--sign-android makes it mandatory + the apksigner signer check), else debug-signed, with a versionCode derived from the version stamp; ui-build.sh: one root npm ci (workspaces) + npm run build --workspace per UI; open-firewall.sh: default-deny host firewall for the server VPS

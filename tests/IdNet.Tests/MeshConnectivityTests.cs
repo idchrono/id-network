@@ -22,19 +22,11 @@ public class MeshConnectivityTests
         return pkt;
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 20_000)
-    {
-        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (!condition())
-        {
-            if (DateTime.UtcNow > deadline)
-            {
-                throw new TimeoutException("condition not met in time");
-            }
-
-            await Task.Delay(20);
-        }
-    }
+    /// <summary>Spec #617: the old hand-rolled sampling loop now rides the shared <see cref="Wait"/> helper —
+    /// the magic-ms deadline becomes a <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat
+    /// (plus the load floor, so the ceiling only ever widens).</summary>
+    private static Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 20_000)
+        => Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs));
 
     [Fact]
     public async Task Two_Nodes_Can_Communicate_Via_Relay()
@@ -287,7 +279,7 @@ public class MeshConnectivityTests
 
             await sock.SendAsync(c.SealDatagram((UdpType)4, cKp.Id, bId, [1, 2, 3]), serverEp, cts.Token);
             await sock.SendAsync(c.SealDatagram((UdpType)5, cKp.Id, bId, []), serverEp, cts.Token);
-            await Task.Delay(200, cts.Token);
+            await Task.Delay(200, cts.Token); // re-send pacing between drop attempts — a documented margin beat (the loop is an active retry, not a passive wait)
         }
         Assert.Equal(before, fx.Server.UdpRelayedCount); // neither was relayed to b
 

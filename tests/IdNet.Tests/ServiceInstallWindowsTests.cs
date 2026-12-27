@@ -14,7 +14,7 @@ namespace IdNet.Tests;
 /// replace → verified start that keeps <c>service-args.json</c> intact, the equal-version branch that ensures the
 /// service is running (#304), the version guard and purge. #319 adds the state-dir drains (uninstall / cleanup-routing)
 /// and the install-dir DACL. The real-host SCM smoke stays on the manual-checks list.</summary>
-[Collection("config-paths")] // #319: swaps the process-wide ConfigPaths.OverrideDirectory (the drains name the caller's state dir) AND both WindowsSecretAcl seams — the serialized config-paths collection (cf. ConfigPathsTests)
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public class ServiceInstallWindowsTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("idnet-install-win-").FullName;

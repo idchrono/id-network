@@ -181,7 +181,7 @@ public class DnsServerTests
         dns.Start();
         await using var _dns = dns;
 
-        await Task.Delay(50); // let the loop fault and fall back to the real socket
+        await Task.Delay(50); // margin beat — let the loop fault and fall back to the real socket
         Assert.Equal(DnsWire.RcodeNoError, Query(dns, "alice.work.idnet").Rcode); // alive — the pre-#171 build went permanently silent here
 
         Assert.Equal(1, dns.Counters.ReceiveErrors);

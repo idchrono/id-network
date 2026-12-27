@@ -13,7 +13,7 @@ namespace IdNet.Tests;
 /// <summary>Plan control-channel-stealth-always-on, the desktop path end-to-end: a profile loaded through the real
 /// DesktopApp produces a session that seals its control channel from byte one — the diag line proves the sealed
 /// handshake; /api/state carries no stealth field (sealing is unconditional, there is nothing to report).</summary>
-[Collection("engine-session")] // runs a real Engine against a live CoordinationServer and counts AppLog lines in windows — serialized with the other engine classes
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public sealed class DesktopAlwaysSealedTests
 {
     [Fact]

@@ -45,21 +45,12 @@ public class DroidDownloadBridgeTests
         return lines;
     }
 
-    private static void WaitUntilLogged(List<string> lines, string needle)
+    private static async Task WaitUntilLoggedAsync(List<string> lines, string needle)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(5);
-        while (DateTime.UtcNow < deadline)
-        {
-            lock (lines)
-            {
-                if (lines.Any(l => l.Contains(needle, StringComparison.Ordinal)))
-                {
-                    return;
-                }
-            }
-            Thread.Sleep(10);
-        }
-        Assert.Contains(needle, lines); // one last check for a useful failure message
+        // Spec #617: the old poll-then-assert loop rides the shared Wait helper — the 5 s deadline becomes a
+        // TimingBudget.Beat ratio of the 20 ms sampling beat. The wait IS the assertion: it throws when the line
+        // never lands (the old trailing Assert.Contains only ever ran on that failure path, so it is gone).
+        await Wait.UntilAsync(() => { lock (lines) { return lines.Any(l => l.Contains(needle, StringComparison.Ordinal)); } }, TimingBudget.Beat(250));
     }
 
     // ---- the happy path: chunked session reassembles byte-exact at the save seam ------------------------------------
@@ -279,7 +270,7 @@ public class DroidDownloadBridgeTests
     }
 
     [Fact]
-    public void Commit_Hands_The_Hook_Off_The_Interceptor_Thread_And_Logs_Hook_Failures()
+    public async Task Commit_Hands_The_Hook_Off_The_Interceptor_Thread_And_Logs_Hook_Failures()
     {
         var lines = CaptureLog();
         var gate = new ManualResetEventSlim(false); // stands in for the user thinking over the SAF dialog
@@ -301,7 +292,7 @@ public class DroidDownloadBridgeTests
 
         Assert.True(reached.Wait(TimeSpan.FromSeconds(5)), "the hook never ran off the interceptor thread");
         gate.Set();
-        WaitUntilLogged(lines, "disk full"); // a throwing save is logged, not swallowed and never escapes to crash the process
+        await WaitUntilLoggedAsync(lines, "disk full"); // a throwing save is logged, not swallowed and never escapes to crash the process
     }
 
     [Fact]

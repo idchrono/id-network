@@ -15,10 +15,10 @@ namespace IdNet.Tests;
 /// test pins the import convention on any OS; the second pins the failure log off macOS; the third resolves the
 /// imports against the real frameworks on a Mac developer host (the device handover check stays manual — no macOS
 /// CI runner). The enumeration mirrors LibcPInvokeTests / WinNetConfigTests.Every_System_PInvoke_Resolves_To_A_Real_Export.
-/// [Collection("engine-session")]: the off-macOS test flips the process-wide AppLog.MinimumLevel and asserts on the
+/// [Collection("engine-shared")]: the off-macOS test flips the process-wide AppLog.MinimumLevel and asserts on the
 /// shared ring — serialized with every other class touching the AppLog statics (house pattern, cf.
 /// ClientLogLevelCleanArchiveTests / AppLogFileLoggingTests).</summary>
-[Collection("engine-session")]
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public class MacNetworkMonitorTests
 {
     private static List<(MethodInfo Method, DllImportAttribute Import)> ImportsOf(Type owner) =>

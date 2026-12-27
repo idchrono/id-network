@@ -8,10 +8,10 @@ namespace IdNet.Tests;
 /// <summary>#277/1 — the Windows secret-file ACL helper, proved off-Windows: the pinned SDDL grant (SYSTEM +
 /// Administrators only, inherited ACEs stripped), the no-op honesty on Unix, and the call sites that must re-apply
 /// it after every rewrite of <c>service-args.json</c> / <c>web-token.txt</c> — the real-ACL check lives on the
-/// manual list (Windows host). Runs in the serialized <c>config-paths</c> collection: these seam swaps are
+/// manual list (Windows host). Runs in the serialized <c>engine-shared</c> collection: these seam swaps are
 /// process-wide, and <c>ServiceInstallWindowsTests</c> (#319, now in the same collection — it redirects
 /// <see cref="ConfigPaths.OverrideDirectory"/>) swaps them too.</summary>
-[Collection("config-paths")]
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public sealed class WindowsSecretAclTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("idnet-acl-").FullName;

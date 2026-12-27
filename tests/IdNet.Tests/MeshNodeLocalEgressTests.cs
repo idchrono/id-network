@@ -416,19 +416,11 @@ public sealed class MeshNodeLocalEgressTests
         return pkt;
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs)
-    {
-        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (!condition())
-        {
-            if (DateTime.UtcNow > deadline)
-            {
-                throw new TimeoutException("condition not met in time");
-            }
-
-            await Task.Delay(20);
-        }
-    }
+    /// <summary>Spec #617: the old hand-rolled sampling loop now rides the shared <see cref="Wait"/> helper —
+    /// the magic-ms deadline becomes a <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat
+    /// (plus the load floor, so the ceiling only ever widens).</summary>
+    private static Task WaitUntilAsync(Func<bool> condition, int timeoutMs)
+        => Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs));
 
     /// <summary>Every packet one exit saw (a gateway's TUN, or the LocalEgress sink), kept as Latin-1 text so an ASCII marker is found
     /// wherever the headers put it. <see cref="Record"/> copies the span: the sink's span is only valid during the call.</summary>
@@ -442,18 +434,15 @@ public sealed class MeshNodeLocalEgressTests
 
         public async Task<bool> WaitForAsync(string marker)
         {
-            var deadline = DateTime.UtcNow.AddSeconds(10);
-            while (DateTime.UtcNow < deadline)
+            try
             {
-                if (Has(marker))
-                {
-                    return true;
-                }
-
-                await Task.Delay(50);
+                await Wait.UntilAsync(() => Has(marker), TimingBudget.Beat(500)); // the old 10 s deadline as a ratio of the 20 ms sampling beat
+                return true;
             }
-
-            return false;
+            catch (TimeoutException)
+            {
+                return false; // the caller's assertions report what was missing
+            }
         }
     }
 }
