@@ -4,44 +4,7 @@ title: Android test device — emulator or real phone
 description: Set up an Android emulator (AVD) or connect a real phone over USB / wireless adb, build and install the idnet APK, join it to a test mesh without a camera, and verify/diagnose the tunnel from the command line.
 tags: [android, testing, guide, adb, emulator]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-12-22T15:00:00+05:00 }
-sources:
-  - id: spec-405
-    resource: https://github.com/idchrono/id-network/issues/405
-    title: 'Release APKs are signed with one persistent release key; a local build is debug-signed, so the two refuse to update each other'
-  - id: spec-388
-    resource: https://github.com/idchrono/id-network/issues/388
-    title: 'Rename the Android APK artifact to idnet-client-android.apk — the build + adb install lines and the build.sh source title carry the new name'
-  - id: spec-334
-    resource: https://github.com/idchrono/id-network/issues/334
-    title: 'Server: restore the always-on embedded exit node — the egress check may now advertise the server''s built-in exit once approved'
-  - id: spec-189
-    resource: https://github.com/idchrono/id-network/issues/189
-    title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
-  - id: plan-jni-sigabrt
-    resource: https://github.com/idchrono/id-network/issues/2
-    title: 'Android: JNI SIGABRT in WebView request interceptor — this guide carries its regression stress recipe'
-  - id: shell-soak-script
-    resource: scripts/android-shell-soak.sh
-    title: On-device crash-soak harness for network.idnet.app (churn families + detector + pid-death tracking)
-  - id: plan-join-link-origin
-    resource: https://github.com/idchrono/id-network/issues/13
-    title: 'Server web: build the join-link URL from the request origin so it works behind Nginx Proxy Manager'
-  - id: droid-readme
-    resource: src/IdNet.Client.Droid/README.md
-    title: Android toolchain + build commands (verified combo)
-  - id: build-sh
-    resource: scripts/build.sh
-    title: APK publish step (--android, SDK discovery, artifacts/idnet-client-android.apk)
-  - id: join
-    resource: src/IdNet.Client.Droid/JoinActivity.cs
-    title: idnet://join?url=… deep-link target (also accepts a raw http(s) config url)
-  - id: applog
-    resource: src/IdNet.Client.Droid/AppLog.cs
-    title: App log mirrored to logcat under tag "idnet"
-  - id: join-endpoints
-    resource: src/IdNet.Server/Web/ClientsEndpoints.cs
-    title: /join/{token} page + /join/{token}/config redemption (served by the admin web UI, loopback-bound by default)
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T06:12:00+05:00 }
 ---
 
 # Android test device — emulator or real phone
@@ -187,10 +150,10 @@ Notes:
   `adb -s <serial> …`, or `export ANDROID_SERIAL=<serial>` for the session (`dotnet build -t:Run` honours
   `-p:AdbTarget=-s <serial>`).
 - `INSTALL_FAILED_UPDATE_INCOMPATIBLE` = the installed APK was signed with another key — another machine's debug
-  key, or the release key of a published APK (spec [#405](https://github.com/idchrono/id-network/issues/405): releases
+  key, or the release key of a published APK (releases
   are signed with the persistent release key, a local build with this machine's debug key). `adb uninstall
   network.idnet.app` first — this wipes profiles, so re-import afterwards. A phone that should keep updating from
-  releases must run the release's own APK, never a local build ([APK release signing](deploy-run.md#apk-release-signing-spec-405)).
+  releases must run the release's own APK, never a local build ([APK release signing](deploy-run.md#apk-release-signing)).
 - **"My code never runs" after an incremental edit** = a silently stale packaged APK. `rm -rf src/IdNet.Client.Droid/{bin,obj}`
   then re-publish, and md5-compare the artifact against the one pulled off the device; for test iterations prefer
   `adb uninstall` over `-r` (stale assemblies survive `-r`).
@@ -207,7 +170,7 @@ adb shell appops set network.idnet.app ACTIVATE_VPN allow                     # 
 
 You need a running server ([deploy-run.md](deploy-run.md)) whose control port **7443 is open for both TCP and
 UDP** from where the device sits. The address baked into minted configs is the server's public IP (auto-detected;
-pin it with env `IDNET_PUBLIC_IP` or the public-address field of the overview server access card (#236, live) — e.g. a host LAN IP for a server in a local VM).
+pin it with env `IDNET_PUBLIC_IP` or the public-address field of the overview server access card (live) — e.g. a host LAN IP for a server in a local VM).
 
 The admin web UI binds the server's loopback by default (`127.0.0.1:8787`), and the join link follows the origin you opened
 it on (`http://127.0.0.1:8787/join/<token>` through the tunnel below), so it is generally **not** reachable from the
@@ -234,7 +197,7 @@ adb shell am start -a android.intent.action.VIEW \
 ```
 
 `JoinActivity` fetches the config (this burns the single-use, 10-minute link), imports it as the device's ONE profile
-(#351 — a re-join REPLACES the stored profile) and
+(a re-join REPLACES the stored profile) and
 lands the app's Connection page showing *"profile '<name>' imported — press Connect"* (a native toast only on import
 failure). Only the join *fetch* goes through the forward; the tunnel itself connects to the address stored in the
 config (hostnames are resolved by the Engine at connect time). Alternatives: open the SPA's **import modal** with the
@@ -276,7 +239,7 @@ Scenario knobs:
 | Server-side view | the server admin UI's Logs tab — see [incident-log-analysis.md](incident-log-analysis.md) |
 | WebView-shell crash regression | `scripts/android-shell-soak.sh --minutes N` ×3 + idle gaps — the soak recipe below |
 
-**Shell-crash soak (regression recipe for [#2])** — the Android shell keeps strict JNI reference-lifetime rules
+**Shell-crash soak (regression recipe)** — the Android shell keeps strict JNI reference-lifetime rules
 ([android-client.md](../clients/android-client.md#the-webview-shell-mainactivity)); changes around `MainActivity` /
 `ApiDispatcher` / `EventBridge` should pass an on-device soak before shipping. The repeatable harness is
 [`scripts/android-shell-soak.sh`](../../scripts/android-shell-soak.sh):
@@ -291,7 +254,7 @@ scripts/android-shell-soak.sh --check-log FILE    # offline re-run of the detect
 
 - It interleaves random UI-churn families (focus-walks, taps, navigations, Routing saves, rotations, recreates, fg/bg flips; pin one with `SOAK_FORCE_FAMILY=<family>`) while watching logcat and tracking pid deaths. Exit 0 = clean; 1 = abort hits or process deaths, each listed. Settings it touches are restored on exit.
 - Detector pattern: `JNI DETECTED ERROR|A/libc.*abort|Fatal signal 6|FATAL EXCEPTION`. For the interceptor race specifically also grep captures for `accessed deleted Global`, `attempt to use stale Global` and `attempt to remove stale Global` — all fired on pool threads (`ThreadPoolForeg`) pre-fix.
-- **Recreate trick**: font-scale changes stay undeclared in the shell's `ConfigurationChanges` (everything else churn-related is declared), so `adb shell settings put system font_scale <alt>` forces a real Activity recreation — back-to-back toggles *without* settle delays were the pre-fix killer sequence ([#2](https://github.com/idchrono/id-network/issues/2)'s discriminator bisect used exactly this).
+- **Recreate trick**: font-scale changes stay undeclared in the shell's `ConfigurationChanges` (everything else churn-related is declared), so `adb shell settings put system font_scale <alt>` forces a real Activity recreation — back-to-back toggles *without* settle delays were the pre-fix killer sequence (the discriminator bisect used exactly this).
 - Idle/screen-off gaps between rounds matter: one crash shape only fired at idle or during Doze.
 - Teardown/session markers under tag `idnet-ui`: every recreation logs `shell destroy:` once and `bridge close-all drained=N remaining-sessions=0`; `bridge session open` / `bridge session closed` counts must stay balanced, with zero frames delivered to a dead view.
 
@@ -302,7 +265,7 @@ scripts/android-shell-soak.sh --check-log FILE    # offline re-run of the detect
 | Emulator: "x86_64 emulation currently requires hardware acceleration" | Windows Hypervisor Platform / KVM not enabled (section 2) |
 | Emulator boots to a black screen headless | add `-gpu swiftshader_indirect`; cold boot with `-no-snapshot-load` |
 | Join intent: "unable to resolve Intent" | APK not installed on *that* device (`adb -s`), or a typo in `idnet://join?url=` |
-| Toast: link expired / used / 404 | the link was already redeemed (opening `/config` once burns it) or its 10 minutes ran out — since plan [#81](https://github.com/idchrono/id-network/issues/81) the join page states which; **regenerate join link** on the device's row in the server web ui — silently for a never-connected device, or (plan [#197](https://github.com/idchrono/id-network/issues/197)) after a confirm that replaces an already-connected device's config (the old one stops working and the device goes offline until it imports the new link) |
+| Toast: link expired / used / 404 | the link was already redeemed (opening `/config` once burns it) or its 10 minutes ran out — the join page states which; **regenerate join link** on the device's row in the server web ui — silently for a never-connected device, or after a confirm that replaces an already-connected device's config (the old one stops working and the device goes offline until it imports the new link) |
 | Toast: offline / connection refused on the join fetch | forward missing: `ssh -L` not running, `adb reverse` not set (real phone), or `10.0.2.2` used on a real phone |
 | Connected, but no traffic | UDP 7443 blocked between device and server — switch the transport selector to **TCP** on the Connection page to confirm, then fix the firewall ([deploy-run.md](deploy-run.md)) |
 | Wireless adb drops at Connect | full tunnel captured the LAN — test over USB (Local-subnet carve-outs don't work on Android yet; section 3) |

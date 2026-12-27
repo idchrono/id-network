@@ -1,4 +1,4 @@
-# OpenWrt packaging (spec #380)
+# OpenWrt packaging
 
 Manual `opkg install ./file.ipk` artifacts — **no opkg feed hosting**. The OpenWrt client rides the
 SAME release pipeline as every other client (`scripts/build.sh` musl RID → the GitHub Release's
@@ -41,7 +41,7 @@ Or skip opkg entirely and use the static GitHub Release bootstrap from `INSTALL.
 curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-openwrt.sh | sh
 ```
 
-The server no longer hosts a `/downloads/` bootstrap (spec #461): GitHub Releases is the only source.
+The server no longer hosts a `/downloads/` bootstrap: GitHub Releases is the only source.
 
 ## LuCI token access
 

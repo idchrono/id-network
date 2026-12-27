@@ -4,44 +4,7 @@ title: Cryptography & handshake
 description: Primitives, the peer ↔ peer XK-like key exchange, the client ↔ server Noise IK session (Elligator2, session ciphers, rekey), transport frames, replay protection.
 tags: [crypto, handshake, security]
 status: stable
-generated: { by: agent/qwen4-35b-a3b, at: 2026-12-24T08:32:24Z }
-sources:
-  - id: spec-430
-    resource: https://github.com/idchrono/id-network/issues/430
-    title: 'Docs: correct the CipherState Reset, transcript-binding and wire-uniformity claims that contradict the code'
-  - id: spec-329
-    resource: https://github.com/idchrono/id-network/issues/329
-    title: "Whole-project review 2026-11-25: minor findings sweep"
-  - id: spec-313
-    resource: https://github.com/idchrono/id-network/issues/313
-    title: "Coordination admission: refuse replayed in-window m1s, keep out-of-order control frames non-fatal, cap the data-link trial-open"
-  - id: tai64n-replay-floor
-    resource: ../../src/IdNet.Core/Crypto/Tai64NReplayFloor.cs
-    title: Tai64NReplayFloor — per-node handshake replay table (floor + accepted in-window stamps)
-  - id: cipher-state
-    resource: ../../src/IdNet.Core/Crypto/CipherState.cs
-    title: CipherState — counter-in-frame ChaCha20-Poly1305 transport with a 64-frame sliding-window replay guard
-  - id: issue-212-handshake-hardening
-    resource: https://github.com/idchrono/id-network/issues/212
-    title: "Coordination and handshake hardening: observe only authenticated sources, bound TAI64N skew, mesh handshake input discipline"
-  - id: plan-per-client-keys
-    resource: https://github.com/idchrono/id-network/issues/17
-    title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
-  - id: control-session
-    resource: ../../src/IdNet.Core/Protocol/ControlSession.cs
-    title: ControlSession — IK handshake driver over the control TCP, sealed transport stream, rekey
-  - id: session-cipher
-    resource: ../../src/IdNet.Core/Crypto/SessionCipher.cs
-    title: SessionCipher, SessionKeys, DatagramPlane, ReplayWindow, Tai64N
-  - id: plan-noise-ik-elligator2
-    resource: https://github.com/idchrono/id-network/issues/16
-    title: "Crypto core: Noise IK (Noise_IK_25519_ChaChaPoly_SHA256) with Elligator2-encoded ephemerals, vector-tested"
-  - id: noise-ik
-    resource: ../../src/IdNet.Core/Crypto/NoiseIK.cs
-    title: NoiseIK, NoiseSymmetricState, IEphemeralCodec, IdentityCodec, Elligator2Codec
-  - id: elligator2
-    resource: ../../src/IdNet.Core/Crypto/Elligator2.cs
-    title: Elligator2 (Decode, TryEncode, GenerateHiddenKeyPair)
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T04:08:49+05:00 }
 ---
 
 # Cryptography & handshake
@@ -113,12 +76,12 @@ One `CipherState` per direction. A frame is:
 
 - The AEAD nonce comes from the same counter; the 8-byte header is passed as **associated data**, so a frame cannot be reordered or replayed without breaking its tag.
 - A **sliding-window replay guard** (window = 64 frames) additionally rejects captured-but-valid-looking replays: it tracks the highest accepted counter plus a 64-bit bitmap of recent counters, tolerating UDP reordering up to 63 behind and dropping duplicates or too-old frames (`IsFresh`/`MarkAccepted`).
-- **Thread-safety (#329).** `Seal` is safe to call concurrently — it reserves its counter atomically — but `Open`'s check-and-mark is **not**: two concurrent opens can both pass `IsFresh` before either `MarkAccepted` lands and admit a replay. One instance carries one peer's receive direction, so the **caller** serializes access per peer — `MeshNode` does it with the `lock (peer)` around `OnData`; nothing inside `CipherState` makes sharing safe. Contrast `SessionCipher`, whose replay check-and-mark IS atomic ([Session layer](#session-layer-built-on-noise-ik)).
+- **Thread-safety.** `Seal` is safe to call concurrently — it reserves its counter atomically — but `Open`'s check-and-mark is **not**: two concurrent opens can both pass `IsFresh` before either `MarkAccepted` lands and admit a replay. One instance carries one peer's receive direction, so the **caller** serializes access per peer — `MeshNode` does it with the `lock (peer)` around `OnData`; nothing inside `CipherState` makes sharing safe. Contrast `SessionCipher`, whose replay check-and-mark IS atomic ([Session layer](#session-layer-built-on-noise-ik)).
 - No in-place reset: a re-handshake never reuses a `CipherState` — `MeshNode` installs new instances (fresh key, send counter 0, empty replay window) and drops the old ones; their key bytes are not zeroed (left to the GC).
 
 ## Noise IK (client ↔ server)
 
-> **Status: in use (#17).** `src/IdNet.Core/Crypto/NoiseIK.cs` drives every client ↔ server session: `ControlSession` runs it with prologue `idnet-session-v1` and the `Elligator2Codec` (client static = its server-minted X25519 node key, server static = `<data>/server-key.json`). The byte layouts are normative in [PROTOCOL.md](PROTOCOL.md#session-layer-client--server); how the session keys are used is summarised in [Session layer](#session-layer-built-on-noise-ik) below. The peer ↔ peer XK-like handshake above is unrelated and unchanged — it still runs end to end inside the relayed datagrams. Like the rest of this file, it has **not had an external security audit**.
+> **Status: in use.** `src/IdNet.Core/Crypto/NoiseIK.cs` drives every client ↔ server session: `ControlSession` runs it with prologue `idnet-session-v1` and the `Elligator2Codec` (client static = its server-minted X25519 node key, server static = `<data>/server-key.json`). The byte layouts are normative in [PROTOCOL.md](PROTOCOL.md#session-layer-client--server); how the session keys are used is summarised in [Session layer](#session-layer-built-on-noise-ik) below. The peer ↔ peer XK-like handshake above is unrelated and unchanged — it still runs end to end inside the relayed datagrams. Like the rest of this file, it has **not had an external security audit**.
 
 **Pattern** `Noise_IK_25519_ChaChaPoly_SHA256` (`NoiseIK.ProtocolName`), Noise spec rev 34, implemented on the project's own primitives (no external Noise library):
 
@@ -165,13 +128,13 @@ The transcript always mixes the **decoded** public key, on both sides (the sende
 
 Messages are capped at 65535 bytes as in the spec; an oversized outgoing payload throws `ArgumentException` before any state change (the object stays usable).
 
-**Split direction.** `Split()` derives `(k1, k2)` from the final `ck`: k1 encrypts initiator → responder, k2 the reverse. The initiator gets `SendKey = k1, RecvKey = k2`, the responder the opposite, with nonces 0, 1, … per direction in `Crypto.Seal` format. Transport framing, padding, replay windows and rekeying are not part of this primitive (they come with #17).
+**Split direction.** `Split()` derives `(k1, k2)` from the final `ck`: k1 encrypts initiator → responder, k2 the reverse. The initiator gets `SendKey = k1, RecvKey = k2`, the responder the opposite, with nonces 0, 1, … per direction in `Crypto.Seal` format. Transport framing, padding, replay windows and rekeying are not part of this primitive (they come with).
 
 **Failure and poisoning.** Each step runs exactly once and in order (initiator `WriteMessage1` → `ReadMessage2` → `Split`; responder `ReadMessage1` → `WriteMessage2` → `Split`); anything else throws `InvalidOperationException`. Any failure inside a step — wrong length, AEAD authentication failure (tampered byte, wrong responder static, mismatched prologue), an all-zero DH result from a low-order peer key — **poisons** the object: static and ephemeral private keys, `ck`, `h` and `k` are zeroed with `CryptographicOperations.ZeroMemory`, `CryptographicFailure` is thrown, and every later step or `Split` throws `CryptographicFailure` too. A failed handshake is never retried; start a new one. On success the private keys are zeroed as soon as the handshake completes, `ck` by `Split`. Low-order keys: BouncyCastle's `X25519Agreement` (inside `Crypto.Dh`) already throws on an all-zero result; `NoiseIK` maps that to `CryptographicFailure` and also checks the output with a branch-free OR.
 
-**Forged-input contract (#212).** Against attacker-supplied bytes the `Handshake` (XK) API throws **only** `CryptographicFailure`: `Unframe(m, expectedLen)` demands exactly `M1Len` (80) / `M2Len` (48) bytes before touching the buffer — any other length, oversized as well as undersized, is a cryptographic refusal, not an `IndexOutOfRangeException` — and every DH inside the steps runs through a local wrapper mapping `Crypto.Dh`'s all-zero-result `InvalidOperationException` onto the same poisoned `CryptographicFailure` (the `InvalidOperationException` above therefore marks only programmer misuse of the step sequence — never wire input). This is what lets a responder's catch-all UDP receive loop `catch (CryptographicFailure)` and drop a forged handshake silently without a fault-handler path. Pinned by `HandshakeTests.ActiveProbe_ForgedMessages_OnlyEverThrowCryptographicFailure` (truncated/garbage m1+m2 sweeps, all-zero remote static).
+**Forged-input contract.** Against attacker-supplied bytes the `Handshake` (XK) API throws **only** `CryptographicFailure`: `Unframe(m, expectedLen)` demands exactly `M1Len` (80) / `M2Len` (48) bytes before touching the buffer — any other length, oversized as well as undersized, is a cryptographic refusal, not an `IndexOutOfRangeException` — and every DH inside the steps runs through a local wrapper mapping `Crypto.Dh`'s all-zero-result `InvalidOperationException` onto the same poisoned `CryptographicFailure` (the `InvalidOperationException` above therefore marks only programmer misuse of the step sequence — never wire input). This is what lets a responder's catch-all UDP receive loop `catch (CryptographicFailure)` and drop a forged handshake silently without a fault-handler path. Pinned by `HandshakeTests.ActiveProbe_ForgedMessages_OnlyEverThrowCryptographicFailure` (truncated/garbage m1+m2 sweeps, all-zero remote static).
 
-**Claimed-static binding on the responder (#212).** XK m1 hands over `sA` encrypted — it authenticates nothing about *who* is claiming it. A mesh node answers an `HsInit` (relayed *or* LAN-direct during a control outage) only when `Identity.Fingerprint(static decrypted from m1)` equals the envelope's source id, which the session layer already authenticated (`Handshake.Initiate` with the sender's own key): mismatch throws `CryptographicFailure`, dropped silently before any peer entry is created or its keys touched, so a member cannot poison another node's peer book under a foreign identity. Honest handshakes are unaffected — the claim is the sender's real key.
+**Claimed-static binding on the responder.** XK m1 hands over `sA` encrypted — it authenticates nothing about *who* is claiming it. A mesh node answers an `HsInit` (relayed *or* LAN-direct during a control outage) only when `Identity.Fingerprint(static decrypted from m1)` equals the envelope's source id, which the session layer already authenticated (`Handshake.Initiate` with the sender's own key): mismatch throws `CryptographicFailure`, dropped silently before any peer entry is created or its keys touched, so a member cannot poison another node's peer book under a foreign identity. Honest handshakes are unaffected — the claim is the sender's real key.
 
 **Constant time.** Secrets only flow through X25519 (BouncyCastle, constant time), HMAC-SHA256 and ChaCha20-Poly1305; branches depend only on lengths, state and step success. Not thread-safe (one handshake per thread).
 
@@ -181,7 +144,7 @@ Messages are capped at 65535 bytes as in the spec; an oversized outgoing payload
 
 ## Elligator2 encoding
 
-> **Status: in use (#17).** `src/IdNet.Core/Crypto/Elligator2.cs` is used by `Elligator2Codec` in `NoiseIK.cs`, which every client ↔ server handshake and rekey uses, so the ephemerals in m1 / m2 look like random bytes on the wire. Not externally audited.
+> **Status: in use.** `src/IdNet.Core/Crypto/Elligator2.cs` is used by `Elligator2Codec` in `NoiseIK.cs`, which every client ↔ server handshake and rekey uses, so the ephemerals in m1 / m2 look like random bytes on the wire. Not externally audited.
 
 Purpose: make ephemeral keys on the wire indistinguishable from uniform random bytes. A raw Curve25519 public key is a DPI fingerprint (top bit always clear, low bits that reveal the subgroup). Elligator2 maps between Montgomery u-coordinates and 32-byte **representatives**.
 
@@ -210,7 +173,7 @@ One deliberate difference from Monocypher's C code: `TryEncode` **rejects u = �
 
 What the client ↔ server session adds on top of `NoiseIK` (normative layouts: [PROTOCOL.md](PROTOCOL.md#session-layer-client--server)):
 
-- **Handshake payloads** (`ControlSession`): m1 = `TAI64N ‖ padLen ‖ Register JSON ‖ pad 0..64`, m2 = `padLen ‖ Registered JSON ‖ pad 0..64`. The TAI64N stamp (`Tai64N`, WireGuard's encoding: `2^62 + 10 + unix seconds` BE, then nanoseconds BE; `Now()` is strictly increasing in-process) lets the server reject a replayed m1: it must be strictly newer than the last stamp accepted for that node (the floor), or be an **unseen** stamp strictly inside its 5-minute past window (#269) — any stamp already accepted for that node is a replay and is refused (#313: `Tai64NReplayFloor` keeps the floor plus the stamps accepted inside its window, at most `MaxSeen` = 64, pruned at `floor − window`; while it is full only a strictly newer stamp is admitted, and #329 made that cap strict — the room is made (the oldest stamp evicted) *before* the new one is stored, so the table never holds more than `MaxSeen` entries at any point, not even transiently between the window prune and the add), a stamp at or older than the window edge stays refused, and an admitted in-window stamp never rewinds the floor. Registration and rekey share the one in-memory table, so the remaining residuals are the one after a server restart, when it starts empty, and an m1 the server never received (lost in transit), which an observer who recorded it can replay once inside the window ([security-and-limitations.md](security-and-limitations.md#residual-risks-of-the-session-layer)). The same stamp is admitted only through a future-skew bound (#212): `Tai64N.IsSane(stamp, nowUtc)` refuses anything more than `Tai64N.MaxFutureSkew` = 5 min ahead of the server clock (a client clock may lag freely, run ahead only within the window) — checked at BOTH registration and rekey admission, before the replay-floor comparison, because one far-future stamp accepted — or even stored on a refusal — would raise the floor past every honest handshake and permanently lock the node out (self-DoS); a refused far-future rekey installs and stores nothing, leaving the floor unpoisoned.
+- **Handshake payloads** (`ControlSession`): m1 = `TAI64N ‖ padLen ‖ Register JSON ‖ pad 0..64`, m2 = `padLen ‖ Registered JSON ‖ pad 0..64`. The TAI64N stamp (`Tai64N`, WireGuard's encoding: `2^62 + 10 + unix seconds` BE, then nanoseconds BE; `Now()` is strictly increasing in-process) lets the server reject a replayed m1: it must be strictly newer than the last stamp accepted for that node (the floor), or be an **unseen** stamp strictly inside its 5-minute past window — any stamp already accepted for that node is a replay and is refused (`Tai64NReplayFloor` keeps the floor plus the stamps accepted inside its window, at most `MaxSeen` = 64, pruned at `floor − window`; while it is full only a strictly newer stamp is admitted, and that cap is strict — the room is made (the oldest stamp evicted) *before* the new one is stored, so the table never holds more than `MaxSeen` entries at any point, not even transiently between the window prune and the add), a stamp at or older than the window edge stays refused, and an admitted in-window stamp never rewinds the floor. Registration and rekey share the one in-memory table, so the remaining residuals are the one after a server restart, when it starts empty, and an m1 the server never received (lost in transit), which an observer who recorded it can replay once inside the window ([security-and-limitations.md](security-and-limitations.md#residual-risks-of-the-session-layer)). The same stamp is admitted only through a future-skew bound: `Tai64N.IsSane(stamp, nowUtc)` refuses anything more than `Tai64N.MaxFutureSkew` = 5 min ahead of the server clock (a client clock may lag freely, run ahead only within the window) — checked at BOTH registration and rekey admission, before the replay-floor comparison, because one far-future stamp accepted — or even stored on a refusal — would raise the floor past every honest handshake and permanently lock the node out (self-DoS); a refused far-future rekey installs and stores nothing, leaving the floor unpoisoned.
 - **Key schedule** (`SessionKeys.Derive` / `FromHandshake`): `HKDF-SHA256(ikm = k1‖k2, salt = handshake hash, info = label)` for `idnet-{tcp,udp,link}-{c2s,s2c}`; `FromHandshake` swaps the responder's `Split()` pair back to the canonical order so both sides derive identical keys. `ForInitiator()` / `ForResponder()` give each side its send/receive view.
 - **`SessionCipher`** (one direction of one plane): `[random nonce 12][ChaCha20-Poly1305(seq u64 BE ‖ padLen ‖ payload ‖ pad)]`, AAD empty, overhead 37 + pad. `ForControl` = pad 0..64 + **strict** sequence (first 0, then exactly +1); `ForDatagrams` = pad 0..32 + a **64-entry replay window** (`ReplayWindow`, the same algorithm as `CipherState`'s guard). Thread-safe: the send seq is reserved atomically, the one `ChaCha20Poly1305` runs behind a lock (the OpenSSL-backed instance is not safe for concurrent use — racing it once corrupted the cipher state, a SIGSEGV in `EVP_EncryptUpdate`), and the replay check-and-mark is atomic, so a datagram opened concurrently is accepted at most once. A failed open never burns a sequence number.
 - **`DatagramPlane`** (UDP or data-link, rekeyable in place): the send cipher is swapped atomically; the receive side keeps (current, previous, deadline) and opens under the previous key until its grace ends (10 s) — one previous generation only.

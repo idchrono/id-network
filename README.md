@@ -78,7 +78,7 @@ Details: [architecture](knowledge-base/core/architecture.md), [crypto and handsh
 | `src/IdNet.Client.Droid` | Android app — a WebView shell over the shared client stack (built separately; needs the .NET Android workload) |
 | `packages/ui` | **`@idnet/ui`** — the shared web-UI kit (primitives, design tokens, Storybook stories) behind the server admin and the client SPA |
 | `tests/IdNet.Tests` | xUnit: unit, contract, golden-vector and in-process end-to-end tests |
-| `tools/IdNet.ReleaseManifest` | build-side signer of the official update feed's `manifest.json` (`.github/workflows/release.yml`, spec #378) — referenced by the test project only, never shipped |
+| `tools/IdNet.ReleaseManifest` | build-side signer of the official update feed's `manifest.json` (`.github/workflows/release.yml`) — referenced by the test project only, never shipped |
 
 All binaries are self-contained single files — no .NET install is needed on the target.
 
@@ -121,7 +121,7 @@ once with `sudo sh -s -- --force` plus the flags it was installed with. A local 
 the data directory, the unit and the token env file.
 
 Open **TCP and UDP 7443** (control and data) in your cloud provider's firewall. The admin UI listens on
-`127.0.0.1:8787` by default (the bind is a Web UI setting since [#236](https://github.com/idchrono/id-network/issues/236)) — reach it over SSH:
+`127.0.0.1:8787` by default (the bind is a Web UI setting) — reach it over SSH:
 
 ```bash
 ssh -L 8787:127.0.0.1:8787 root@vps    # then open http://127.0.0.1:8787/
@@ -204,8 +204,7 @@ idnet-client-linux peers        # every member's name, IP and status
   system-wide and sends other lookups over DoH (and plain DNS, per your ordered forwarder list) from this machine. See
   [client DNS modes](knowledge-base/features/system-dns/client-dns-modes.md).
 - **Unconditional peer access**: every member reaches every other member on every port — no per-peer rule layer and no
-  port forwarding to configure (the sender-side allow/block layer and the mesh → LAN relay left end-to-end with
-  [#361](https://github.com/idchrono/id-network/issues/361)). See
+  port forwarding to configure. See
   [accessing peers](knowledge-base/guides/mesh-access.md).
 
 ## Security notes
@@ -214,7 +213,7 @@ idnet-client-linux peers        # every member's name, IP and status
   revoked config exposes only that one device. The server's own key (`server-key.json`) is in every backup — treat
   backups as secret, and serve join links over TLS. Details and residual risks:
   [security and limitations](knowledge-base/core/security-and-limitations.md).
-- There are no server-enforced ACLs between members yet — every member can reach every other member on every port (reachability is unconditional; the sender-side rule layer left with [#361](https://github.com/idchrono/id-network/issues/361)).
+- There are no server-enforced ACLs between members yet — every member can reach every other member on every port (reachability is unconditional).
 - An exit node — the server's built-in exit included — sees the plaintext of the internet traffic it NATs; use exits you control, and revoke the server's gateway approval for a coordination-only deployment.
 - IPv4 only; hole punching is best-effort, symmetric NATs rely on the relay.
 - The handshake is custom and unit-tested but has not had an external security audit.
