@@ -1,10 +1,10 @@
 ---
 type: Domain
 title: 'Client DNS egress (fixed: forwarding through this device''s resolver)'
-description: 'DNS egress is FIXED: every non-exit session runs `dns-forwarding` whose chain is the `system` alias alone — foreign names are forwarded through this machine''s own detected DNS servers, detected and configured at connect on the alias mechanism, and the platform''s system-DNS redirection is armed for the session. The user-facing mode choice, the DNS page and the routing.json `DnsMode`/`DnsProviders` keys are retired (stored values are ignored, the next save drops them); `system` survives only as an engine-internal state — the exit-node role''s force and the degrade target. The zone-only resolver is always up; DNS observation counts only a resolved name behind a PROVEN redirect.'
+description: 'DNS egress is FIXED: every non-exit session runs `dns-forwarding` whose chain is the `system` alias alone — foreign names are forwarded through this machine''s own detected DNS servers, detected and configured at connect on the alias mechanism, and the platform''s system-DNS redirection is armed for the session. The user-facing mode choice, the DNS page and the routing.json `DnsMode`/`DnsProviders` keys are retired (stored values are ignored, the next save drops them); `system` survives only as an engine-internal state — the exit-node role''s force and the degrade target. The zone-only resolver is always up; DNS observation counts only a resolved name behind a PROVEN redirect. The resolver''s drain, the redirect bring-up and the forwarder''s walk are hardened against thread-pool starvation — a dedicated receive and DNS-gate thread, a total per-query deadline, proof hysteresis (a miss is not a verdict).'
 tags: [client, dns, doh, linux, macos, windows, android, openwrt]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T04:08:49+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-28T03:05:00+05:00 }
 ---
 
 # Purpose
@@ -23,7 +23,7 @@ connects with:
 
 | engine state | local resolver | system DNS | foreign-name egress | provider sees |
 |---|---|---|---|---|
-| `dns-forwarding` — **the fixed state**: every non-exit session connects with it | `ForwardMode.Doh` over the **DnsForwarder** — the chain is the `system` alias ALONE, expanded at connect into the detected plain :53 servers, **no plaintext fallback** | redirected (always armed) | out this machine's own connection — plain UDP/TCP :53 to the detected servers, first entry that answers wins | this machine's IP (at the detected servers) |
+| `dns-forwarding` — **the fixed state**: every non-exit session connects with it | `ForwardMode.Doh` over the **DnsForwarder** — the chain is the `system` alias ALONE, expanded at connect into the detected plain servers (each carrying its own port — the OpenWrt expansion reads the operator's dnsmasq upstreams, https-dns-proxy's `127.0.0.1#5053` included), **no plaintext fallback** | redirected (always armed) | out this machine's own connection — plain UDP/TCP to the detected servers, first entry that answers wins, the whole walk inside one total per-query deadline | this machine's IP (at the detected servers) |
 | `system` — an **engine-internal state only**: the exit-node role's force and the degrade target, never a choice | zone-only, and nothing points at it (observation forced off) | untouched — byte-identical to disconnected | the OS resolvers' own plain :53, as ordinary traffic: through the exit node (NATed out) in TUN-default, direct in LOCAL-default, a LAN resolver stays on the LAN through the bypass | the OS resolver (whoever it is) — idnet observes nothing |
 
 An exit-node session never full-tunnels itself: the engine forces its effective mode to `system` (Engine.cs — a
@@ -59,10 +59,14 @@ keys **by name** so old callers learn the names died.
 **The `system` alias IS the chain.** The literal `system` is one more chain entry: not an address but *the DNS servers this machine's OS uses
 right now*, expanded **at connect** so it keeps the apply-at-next-connect semantics (every connect re-detects; a live
 session never re-follows). That alias is the WHOLE chain: the stored shape is gone, the fixed chain is
-`["system"]`, and the engine expands it into the detected plain :53 servers before the connect's provider setup (a
-once-per-connect lazy snapshot). Detection never fabricates an entry: the grammar itself is the filter, so loopback
-stubs (a systemd-resolved/ICS `127.x`), `0.0.0.0` and IPv6 never survive anywhere — they are at most absent, and the
-zero-survivors case degrades the session to `system` (below). The read-only `systemDns` GET key that DISPLAYED the
+`["system"]`, and the engine expands it into the detected plain servers before the connect's provider setup (a
+once-per-connect lazy snapshot), each entry carrying the port it was detected at. Detection never fabricates an
+entry: the parsers are the filter — the WAN parsers ride `DnsForwarderGrammar` (loopback stubs, a systemd-resolved/ICS
+`127.x`, `0.0.0.0` and IPv6 never survive them), and the OpenWrt operator-upstream parser keeps loopback entries
+carrying a NON-default port (https-dns-proxy's `127.0.0.1#5053`/`#5054` — the resolvers this router was configured to
+trust) while dropping the dnsmasq stub (:53) and the resolver's own bind; the grammar's loopback rejection stays
+exactly where hand-written entries are validated. Zero-survivors is at most absent, and that case degrades the
+session to `system` (below). The read-only `systemDns` GET key that DISPLAYED the
 detected servers left with the DNS page — detection now lives at the engine edge only.
 
 # Settings & API
@@ -109,8 +113,10 @@ detected servers left with the DNS page — detection now lives at the engine ed
    DNS — IPv4 only, bounded by `ProviderResolveTimeout` (5 s per entry); a dead one drops with a warn (its absence
    never fails the connect). **The `system` alias expands here** (now the whole chain): the first time the
    loop reaches the `System`-kind entry the engine calls `_platform.DetectSystemDns()` ONCE and keeps that snapshot
-   for the connect; each detected server becomes a plain :53 provider in the alias's place (dedup by endpoint,
-   first-wins), and the survivors are ordinary plain entries from then on — no re-pin, no routes, and Android's
+   for the connect; each detected server becomes a plain provider in the alias's place — the endpoint is built from
+   the entry's OWN address + port (a non-default port joins the entry text the way a hand-written `1.2.3.4:5300`
+   does, so two upstreams on one address — https-dns-proxy's pair — stay distinct entries), dedup by endpoint,
+   first-wins — and the survivors are ordinary plain entries from then on — no re-pin, no routes, and Android's
    `AnnounceConnect` bake simply sees them. Nothing detected → the alias drops with a warn naming the cause; the
    rest of the chain lives, and a chain whose ONLY entry was the alias (the fixed chain — detection answering
    nothing) lands in the zero-survivors degrade below. The fixed chain has no DoH entries in practice, so the
@@ -126,6 +132,13 @@ detected servers left with the DNS page — detection now lives at the engine ed
    the applied set is mirrored per provider to `doh-provider-routes.json`; `cleanup-routing` on every platform calls
    `DohProviderRoutes.CleanupLeftovers`.
 3. **Resolver + redirection** (`EnsureLocalDns`; the forwarder kind waits for `DnsRoutingReady`):
+   - The bring-up's blocking half (install/proof/teardown — proof budgets, 2 s retry delays, synchronous uci +
+     dnsmasq restart on OpenWrt) runs on the engine's **dedicated DNS-gate thread** (`idnet-dns-gate`) and is awaited
+     by the pump — never on a pool thread: a process-wide thread-pool starvation must neither stall the resolver's
+     own plumbing nor be fed by it. The queue gate only serializes the hand-off; each work item takes `_dnsGate`
+     itself exactly as before, and the gate thread never takes `InstallLock`, so a pump awaiting a gate item cannot
+     deadlock with teardown. An idle engine never spawns the thread (the first item starts it); a throwing item is
+     logged and swallowed — a dead gate would stall every later DNS-gate path, teardown included.
    - The DoH resolver is built with no upstreams; foreign names go through the shared **`DnsForwarder`**
      (`src/IdNet.Core/Dns/DnsForwarder.cs`), which owns the whole egress pipeline (see below) — with no forwarder
      attached (legacy seams) `DnsServer.ForwardQueryAsync` has nothing to fall back to and SERVFAILs, never
@@ -158,18 +171,29 @@ detected servers left with the DNS page — detection now lives at the engine ed
      and requires the session resolver's `DnsServer.Counters.Queries` to rise within 2 s; NXDOMAIN, REFUSED and a
      forwarded answer all count. Each fresh name gets a 250 ms attempt window (`SystemDnsProbeAttemptWindow`), and a new
      one is re-issued until the budget expires, so a transient restart window (dnsmasq not listening yet) cannot fail
-     the proof. A miss across the whole budget means the override was installed and the OS still answered elsewhere, so
-     the previous servers are restored **at once** — no install retry — and the session degrades with the layer word
-     `system DNS does not reach the session resolver (…)`.
+     the proof. **A miss is not a verdict** — proof hysteresis: the resolver may simply be stalled, and tearing the
+     redirection down in that state buys 1–3 s of dead LAN DNS (the dnsmasq restart) plus an amplifying
+     re-install/re-prove loop. Consecutive misses accumulate inside a 60 s window (`ProofMissWindow`), and the
+     destructive `RemoveRedirect` + dnsmasq restart needs BOTH the count at `ProofMissDestructiveCount` (3) AND the
+     failure signature — one fresh probe sent STRAIGHT to the session resolver's own bind (bypassing dnsmasq and the
+     OS resolver) counted within 1 s (`RedirectBrokenSignature`, `DirectProbeBudget`) — proving the resolver is alive
+     and the redirection is what is broken. Anything else retries the proof non-destructively: an already-installed
+     redirection is only re-proved, never reinstalled (reinstalling restarts dnsmasq — the destructive part the
+     hysteresis exists to bound), and when the attempts run out with a miss the redirection STAYS UP — the session
+     keeps its mode, the proof retries on the next apply (reconnect / routing change), and the log says `keeping the
+     redirection installed` — the resolver-stalled case belongs to the [hang watchdog](../observability/hang-watchdog.md),
+     not to a teardown. Only the confirmed-broken verdict restores the previous servers and degrades the session with
+     the layer word `system DNS does not reach the session resolver (…)`.
      the loopback self-test (a fresh query from an ephemeral port to `127.0.0.53:53` counted by the resolver within
      ~1 s) survives behind its `LoopbackProbeSender` seam as the behaviour test; no production adapter takes that path
      today.
    - **Failed redirection installs are retried**: a failed `SetupDnsRedirect` is NOT converged state — it retries in
      place with a short backoff (3 attempts × 2 s), then again on every later policy change, without rebuilding an
      already-healthy resolver; one transient kernel or tool fault at session start cannot leave system DNS
-     unredirected for the whole session. A **proof miss** is not retried at the install level: on macOS the override
-     was installed and the OS answered elsewhere, so one attempt is the verdict (only the fresh probe queries re-issue
-     within the 2 s proof budget). A resolver that cannot bind (on macOS: `MacResolverBind`
+     unredirected for the whole session. A **proof miss** retries the PROOF, not the install: an already-installed
+     redirection is re-proved on the next attempt only, and a miss alone never tears it down (the hysteresis above —
+     the keep path survives the full three-attempt course with the session in its mode). A resolver that cannot bind
+     (on macOS: `MacResolverBind`
      exhausts all nine loopback aliases — `loopback :53 is taken on every alias`, and nothing is pointed anywhere),
      or whose redirection still fails after those retries, flips THIS session to `system` (`DegradeToSystem`) — the
      provider routes are disposed, their IPs handed back to the local-exit router, and the matrix re-runs once
@@ -196,9 +220,12 @@ detected servers left with the DNS page — detection now lives at the engine ed
    the resolver is zone-only on plain loopback and `SetupDnsRedirect` is never called (local-dns log line: "system
    DNS untouched (mode system)"). `DegradeToSystem` returns early — nothing in the mode can fail into a degrade. The
    connect log line says `dns system`.
-7. **Teardown** (under `_dnsGate`): resolver (and its DoH client) disposed, redirection removed (macOS: every
+7. **Teardown**: resolver (and its DoH client) disposed, redirection removed (macOS: every
    service the override recorded restored from `dns-override.json`, which is then deleted), provider routes disposed
-   — all before the local-exit routes and the global routing flush. An exit-node session never redirects at all: the
+   — all before the local-exit routes and the global routing flush. The removal runs on the engine's dedicated
+   **DNS-gate thread** and is awaited, not blocked on — `TeardownDnsRedirect` is a synchronous platform call (uci + a
+   dnsmasq restart on OpenWrt: seconds) and must not occupy a pool thread; the gate thread runs queued items in
+   order, so an in-flight re-apply queued first cannot race it. An exit-node session never redirects at all: the
    engine forces its effective mode to `system`.
 
 # The forwarder pipeline (DnsForwarder)
@@ -211,7 +238,12 @@ transport factory builds a `DohClient` for urls and a `PlainDnsClient` for endpo
 slots are built by the forwarder itself, the seam only shapes DoH). On failure its per-entry **breaker** counts
 (2 failures → open, cooling 30 s, doubling per open up to a 300 s cap, half-open probe; one throttled
 `doh-breaker-open:{entry}` log line per opening, `doh-breaker-close:{entry}` on recovery; skipping a cooled entry
-logs nothing) → store the answer with its TTL. A successful failover words one throttled `doh-failover:{entry}` line
+logs nothing). The whole walk is bounded by **ONE total per-query deadline** (`DnsForwarder.DefaultQueryDeadline`,
+5 s default; ctor `queryDeadline`) — the sequential worst case (5 s per attempt × retries × providers, ~30 s with
+three slow providers) could hold one of the resolver's 32 in-flight slots that long, and a full slot set drops every
+query. Expiry stops the walk (the stale cache may still answer), the caller answers SERVFAIL and the in-flight slot
+is released with it; a dial cut short by the deadline is not a provider failure — the breaker keeps its own
+per-provider truth and the clients' own timeouts) → store the answer with its TTL. A successful failover words one throttled `doh-failover:{entry}` line
 ("answered by … after N earlier provider(s) failed"). Exhaustion: **serve-stale** — an expired cached answer within
 `clamp(ttl, 30, 1800)` s of grace is served with TTL rendered 3 (no event, counters show it); else one aggregated
 `AllProvidersFailed` event (every entry + reason) → SERVFAIL. Cache: LRU 2048 entries, TTL capped at 3600 s,
@@ -251,7 +283,17 @@ AnsweredBy, FromCache, Addresses, Error)`:
   bound; Android's `TunDnsResponder.Consume` now shares it — a query over the bound is still consumed (it never belongs to
   the mesh) but dropped unanswered and counted in `TunDnsResponder.DroppedQueries`, with one throttled
   `dns-inflight-cap` log line. A random-subdomain storm from a local app no longer starts one task and one DoH request
-  per name; the querier's stub resolver retries.
+  per name; the querier's stub resolver retries. The bound is a resolver FIELD (`DnsServer`'s own limiter), and the
+  drops at it are counted (`DnsServer.DroppedAtBound`) — the cheap, counted drop every querier's retry covers.
+- **The desktop receive loop runs on a DEDICATED background thread** (`idnet-dns-receive`), not a pool continuation —
+  the drain must survive thread-pool starvation. Each iteration blocks that thread on the socket with a SYNCHRONOUS
+  receive: an async receive's completion needs a pool thread to be DELIVERED (which is exactly what starvation
+  removes), so the loop blocks the kernel call itself and a datagram wakes it under ANY pool state. The thread counts
+  every datagram it reads (`DnsServer.Received`) BEFORE dispatching the handler to the in-flight limiter — under
+  starvation the handler-side counters freeze while this one keeps growing, which is the drain-vs-serve distinction
+  the hang watchdog and the starvation acceptance need: the socket keeps draining/dropping (counted), the kernel
+  backlog cannot grow, and queriers get answers or drops, never silence. A fault in the loop is swallowed loudly and
+  the loop keeps listening; cancellation/disposal ends it.
 
 Cancelling abandons the wait, but the forward runs to completion and still fills the cache. `Engine.ResolveAsync`
 reaches the live session's resolver, and is null while idle.
@@ -311,15 +353,16 @@ Android has no desktop-style redirect — its forwarding is answered inside the 
 | | `UpdateUrl(url)`, `ResolveAddressesAsync(host, ct)` | a host change drops the pin (the caller re-pins); A records over DoH, null on failure / no A |
 | `DohClient` (Core) | response buffer cap — one DNS message, `MaxDnsMessageBytes` 65 535 | both `HttpClient`s `BuildClient` builds — the injected-handler one and the pooled `SocketsHttpHandler` one, hot-swaps included — carry `MaxResponseContentBufferSize = MaxDnsMessageBytes`: one DoH response carries one DNS message (RFC 8484) and a DNS message never exceeds 65 535 bytes (RFC 1035 §4.2.2's 16-bit length prefix), so an oversized body fails inside `SendAsync` as an ordinary provider failure — `DoH request failed: …`, recorded in `Stats` and counted by the forwarder's breaker — instead of being buffered whole. No shipped configuration builds a `DohClient` — the fixed chain is plain — so this hardens the retained Core machinery; the doctor's `doh-reachability` probe reads response headers only and stays untouched |
 | `DohProviderRoutes` | `SetPins(IReadOnlyList<(Url, Pins)>)`, `Apply`, `Owns`, `Applied`, `Dispose`, `CleanupLeftovers` | direct host routes only, grouped by owning provider (a re-pin moves only its owner's routes); `SetPins` only removes stale routes — adds wait for `Apply`, after the local-exit router released its own |
-| `DnsForwarder` (Core) | ctor `(providers, diag, transportFactory?, …)`, `ForwardAsync(byte[])`, `ProviderClient(url)`, `UpdatePinnedAddresses(url, pins)`, `Stats`/`CacheHits`/`StaleHits`/`ProviderForwards`, `event AllProvidersFailed` | the whole egress pipeline (cache → single-flight → ordered failover → breaker → serve-stale); constants: cooldown 30 s doubling to 300 s, 2 failures to open, LRU 2048, TTL cap 3600 s, negative 30 s, stale grace `clamp(ttl,30,1800)` |
+| `DnsForwarder` (Core) | ctor `(providers, diag, transportFactory?, …, queryDeadline?)`, `ForwardAsync(byte[])`, `ProviderClient(url)`, `UpdatePinnedAddresses(url, pins)`, `Stats`/`CacheHits`/`StaleHits`/`ProviderForwards`, `event AllProvidersFailed` | the whole egress pipeline (cache → single-flight → ordered failover → breaker → serve-stale); constants: cooldown 30 s doubling to 300 s, 2 failures to open, LRU 2048, TTL cap 3600 s, negative 30 s, stale grace `clamp(ttl,30,1800)`, total per-query deadline `DefaultQueryDeadline` 5 s (one deadline for the whole provider walk — expiry stops the walk, SERVFAIL/stale answers, the in-flight slot released; a dial cut short is not a provider failure) |
 | `DnsForwarder.Provider` | `(Entry, Pins?, Endpoint?)`, `IsPlain` | mixed list: a `Provider` is a DoH url (+pins) or a plain `IPEndPoint`; the `transportFactory` seam gets the same `Provider` and shapes `DohClient`/`PlainDnsClient` per kind — the DEFAULT builds both itself. The fixed chain's providers are exactly the detected servers' plain endpoints |
 | `IClientPlatform` | `AnnounceConnect(ConnectParams p, IReadOnlyList<DnsForwarder.Provider>? dohProviders = null, Action<string, IReadOnlyList<IPAddress>, int>? onObservedAnswer = null)` | `p.DnsMode` is the EFFECTIVE (post-degrade) mode and the payload is the engine's survivor list with its connect-time pins (null in system mode) — the ONE source of the DNS shape a one-shot platform bakes; platforms never pre-resolve. The third parameter is the session's DNS-observation sink (question name, A-record IPs, TTL) — a platform answering outside the engine's resolver (Android on the tunnel fd) forwards its forwarded answers there; the engine gates recording on the live combined wish. Desktops keep the default no-op (Linux overrides only for its app-groups note, ignores both payloads) |
 | `DnsForwarderGrammar` (Core) | `TryParseEntry(text, out kind, out plainEndpoint?)`, `Error(entry)`, `IsEntry(text)`, `KindOf(text)` | the one entry grammar (preset \| `system` alias \| https URL \| `IPv4[:port]`; `DnsEntryKind { DoH, Plain, System }`) — kept in Core; `Error` is THE rejection wording shared by the API's historical 400s |
-| `IClientPlatform` | `DetectSystemDns()` → `IReadOnlyList<SystemDnsServer>`; `SystemDnsServer(string Address, string Source)` | this machine's currently-used DNS servers — DIM default `[]` (an unknown platform refuses by absence), NEVER throws, and every survivor is grammar-valid plain IPv4 text (loopback/any/IPv6 can never pass). Linux: `resolvectl dns` then resolv.conf (5 s cache); macOS: the `dns-override.json` snapshot while it yields recorded servers (the live answer would be the override itself), else `scutil --dns` (5 s cache) with the override's `127.0.0.1..9` markers filtered; Windows: UP non-loopback adapters' DnsAddresses; Android: LinkProperties DNS (public since API 21 — every supported Android 8+); OpenWrt: `/tmp/resolv.conf.auto` (netifd's WAN-side resolvers) then the `dns-server` arrays of `ubus call network.interface.wan status` (5 s cache; NEVER dnsmasq's loopback — that would loop the chain). Its ONLY production consumer is the Engine's connect-time alias expansion (the fixed chain's input) and the doctor's `doh-reachability` — the display-only `systemDns` GET key left with the DNS page |
+| `IClientPlatform` | `DetectSystemDns()` → `IReadOnlyList<SystemDnsServer>`; `SystemDnsServer(string Address, string Source, int Port = DnsForwarderGrammar.DefaultPlainPort)` | this machine's currently-used DNS servers — DIM default `[]` (an unknown platform refuses by absence), NEVER throws, and every survivor is plain IPv4 text dialable at its OWN `Port` (any/IPv6 can never pass; loopback passes only where a platform's own parser keeps a non-default port — the grammar's loopback rejection stays for hand-written entries). Linux: `resolvectl dns` then resolv.conf (5 s cache); macOS: the `dns-override.json` snapshot while it yields recorded servers (the live answer would be the override itself), else `scutil --dns` (5 s cache) with the override's `127.0.0.1..9` markers filtered; Windows: UP non-loopback adapters' DnsAddresses; Android: LinkProperties DNS (public since API 21 — every supported Android 8+); OpenWrt: FIRST the operator's dnsmasq upstreams (`uci show dhcp.@dnsmasq[0].server`, or the persisted snapshot when the live section is idnet's own redirect — https-dns-proxy's `127.0.0.1#5053`/`#5054` included, the dnsmasq stub and the resolver's own bind — both loopback :53 — excluded), then `/tmp/resolv.conf.auto` (netifd's WAN-side resolvers) and the `dns-server` arrays of `ubus call network.interface.wan status` as the fallback (5 s cache; NEVER the dnsmasq stub at :53 — that would loop the chain). Its ONLY production consumer is the Engine's connect-time alias expansion (the fixed chain's input) and the doctor's `doh-reachability` — the display-only `systemDns` GET key left with the DNS page |
 | `PlainDnsClient` (Core) | ctor `(endpoint, timeout?, retries?, useSocketMark?, diag?, protectSocket?, sourcePortRange?)`, `ResolveAsync`, `Stats` | plain UDP/TCP transport: 512-byte exchange, TC bit → immediate TCP retry, one socket per attempt; the `sourcePortRange` bind seam (`SourceRangeWidth = 16`) is TEST-ONLY — the old macOS default bound every dial inside 53500..53515 (the pf `rdr` loop escape), but that redirect is retired and the dead 16-port window only made concurrent dials collide (`EADDRINUSE` → breaker churn); the default (`DefaultSourcePortRange`, pinned by tests) is null, so plain sockets use ephemeral source ports like every other platform. This is the transport the FIXED chain's detected servers ride |
 | `DnsServer` (Core) | `Counters` (7-tuple ending `CacheHits`, `StaleHits`, `ReceiveErrors`) | cache hits never counted as forwards; 0 outside a DoH session; `ReceiveErrors` = receive-loop exceptions swallowed since process start |
-| `DnsServer` (Core) | receive-loop resilience + `SIO_UDP_CONNRESET` off on the listening socket (the control code and the failure logging corrected) | every exception except cancellation no longer kills the `ReceiveLoopAsync` task — it counts, logs a throttled `dns: resolver receive error: … (loop continues, #N in a row)` **debug** line through the resolver's diag sink (the engine wires that sink to `AppLog.Debug`), pauses 50 ms once faults repeat, and the next datagram resets; success at cancellation still breaks the loop cleanly. Before this a Windows ICMP port-unreachable answering the resolver's socket surfaced as an unobserved `SocketException(10054)` and the resolver went silent for the whole session (the field symptom). Additionally on Windows the **unconnected listening socket** is tuned **right after the bind** with `IOControl(SioUdpConnReset, [0, 0, 0, 0], null)` — `SioUdpConnReset` (`internal const int`, pinned by `DnsServerTests.Sio_Udp_ConnReset_Is_The_Windows_Control_Code`) is `0x9800000C`, `_WSAIOW(IOC_VENDOR, 12)` = `IOC_IN (0x80000000)` + `IOC_VENDOR (0x18000000)` + `12`, with a 4-byte BOOL `FALSE` input; .NET exposes no enum member for it and never disabled it itself, so the socket ignores ICMP port-unreachables instead of raising 10054 on its next receive). A refused tuning writes ONE line through the ctor's diag sink — `dns: could not disable SIO_UDP_CONNRESET on the resolver socket: … — receive faults stay possible` — and the bind still never fails because of tuning; the loop resilience stays the safety net, not the mechanism (the pre-fix `0x98000018` is `_WSAIOW(IOC_VENDOR, 24)`, a different code — Windows rejected the call and the empty catch swallowed it, so the tuning never applied and every late reply to a closed stub port still cost a `ReceiveErrors` count) |
-| `DnsServer` (Core) | ctor `socketTuner: Action<Socket>? = null`; `ReceiveSeam` (internal) | test seams: the tuner receives the bound `Socket` in both construction shapes (plain/reuseAddress) — the Windows behaviour test captures it that way to prove the tuning's effect; the seam overrides one receive call (throw/continue) to prove loop resilience without a real ICMP peer |
+| `DnsServer` (Core) | `Received`, `DroppedAtBound` | the dedicated receive thread's own progress: datagrams READ from the socket (`Received` — grows even when the thread pool is starved and not one handler runs, which is exactly how "the socket keeps draining" is told apart from "the resolver is answering") and queries dropped at the in-flight bound without a handler (`DroppedAtBound`); both read any time, written from the receive thread |
+| `DnsServer` (Core) | receive-loop resilience + `SIO_UDP_CONNRESET` off on the listening socket (the control code and the failure logging corrected) | every exception except cancellation no longer kills the receive loop — it runs on the dedicated `idnet-dns-receive` thread (`ReceiveLoop`, a synchronous `ReceiveSync` per iteration), and counts, logs a throttled `dns: resolver receive error: … (loop continues, #N in a row)` **debug** line through the resolver's diag sink (the engine wires that sink to `AppLog.Debug`), sleeps 50 ms once faults repeat (the dedicated thread — a backoff sleep here costs the pool nothing), and the next datagram resets; success at cancellation still breaks the loop cleanly. Before this a Windows ICMP port-unreachable answering the resolver's socket surfaced as an unobserved `SocketException(10054)` and the resolver went silent for the whole session (the field symptom). Additionally on Windows the **unconnected listening socket** is tuned **right after the bind** with `IOControl(SioUdpConnReset, [0, 0, 0, 0], null)` — `SioUdpConnReset` (`internal const int`, pinned by `DnsServerTests.Sio_Udp_ConnReset_Is_The_Windows_Control_Code`) is `0x9800000C`, `_WSAIOW(IOC_VENDOR, 12)` = `IOC_IN (0x80000000)` + `IOC_VENDOR (0x18000000)` + `12`, with a 4-byte BOOL `FALSE` input; .NET exposes no enum member for it and never disabled it itself, so the socket ignores ICMP port-unreachables instead of raising 10054 on its next receive). A refused tuning writes ONE line through the ctor's diag sink — `dns: could not disable SIO_UDP_CONNRESET on the resolver socket: … — receive faults stay possible` — and the bind still never fails because of tuning; the loop resilience stays the safety net, not the mechanism (the pre-fix `0x98000018` is `_WSAIOW(IOC_VENDOR, 24)`, a different code — Windows rejected the call and the empty catch swallowed it, so the tuning never applied and every late reply to a closed stub port still cost a `ReceiveErrors` count) |
+| `DnsServer` (Core) | ctor `socketTuner: Action<Socket>? = null`; `ReceiveSeam` (internal) | test seams: the tuner receives the bound `Socket` in both construction shapes (plain/reuseAddress) — the Windows behaviour test captures it that way to prove the tuning's effect; the seam overrides one receive call (throw/continue) to prove loop resilience without a real ICMP peer. The loop runs on its dedicated thread and BLOCKS on the seam's task, so the seam's task must complete or throw promptly — a test that parks it parks the loop (the seam is armed before `Start` and re-read every iteration: a started loop is already blocked on the real socket and only re-reads the seam between datagrams) |
 | `LocalExitRouter` | ctor `excluded` predicate | pinned provider IPs stay out of the router's per-IP sets for the whole session |
 | `DnsServer` (Core) | `ResolveAsync(name, ct)` → `DnsResolution` | the UDP handler's own path (`AnswerAsync`: count → zone → forwarder + observation, or REFUSED when zone-only) run in-process for the route trace, with the answering source, forwarder entry and cache flag |
 | `DnsForwarder` (Core) | `ForwardTracedAsync(byte[])` (internal) | the forward pipeline with its provenance `(Answer, AnsweredBy, FromCache)`; `ForwardAsync` is this path with the provenance dropped |
@@ -330,7 +373,7 @@ Android has no desktop-style redirect — its forwarding is answered inside the 
 | `Engine` | `DnsObservationStatus.ReceiveErrors` / `BindAddress` | resolver health tail: receive-loop failures since process start + the socket's actual bind address (a Windows marker alias like `127.0.0.54` when :53 is taken elsewhere); wire keys `receiveErrors`/`bindAddress` in the frame's `dns` object — typed and reported (diagnostic report, `DnsStatus`), deliberately not rendered in the SPA |
 | `IClientPlatform` | `DnsRedirectUsesSystemResolver` (DIM, default `false`) | whether `SetupDnsRedirect` points THIS machine's own resolver at the loopback resolver (macOS: the active network service's DNS list) instead of translating in the kernel. True ⇒ the resolver binds loopback:53 at the platform's ladder pick and the install is proved through the OS resolver (`Engine.ProveSystemDnsRedirect`); false keeps every other platform's own proof |
 | `Engine` | `DnsObservationStatus.ObservationActive` / `ObservationInertReason` | observation health: whether resolved names are actually reaching the routing table — a DoH resolver behind a redirect that was not **proven** counts as not observing (macOS's proof is a fresh name through the system resolver; Linux/Windows/Android are proven by the install itself) — and, when the wish wants them but nothing observes, the reason the once-per-apply `routing rules inert: …` log line quoted (Routing page's amber label) |
-| `Engine` (internal test seams) | `ProviderHostResolver(url, ct)`, `DohClientFactory(url, pins, diag)`, `SocketMarkEscapes`, `DohRepinInterval`, `DohRoutesStatePath`, `LocalExitStatePath`, `LoopbackProbeSender`, `SystemDnsProbeSender` | production keeps the defaults; the forwarder's `transportFactory` adapter feeds the seam DoH URLs but builds plain transports itself. `LoopbackProbeSender(stub, name, ct)` scripts the loopback self-test — a delivered query proves the wiring, a swallowed one is the inert case — and its presence arms that proof on any host, so no test dials the machine's stub. `SystemDnsProbeSender(name, ct)` scripts the system-resolver proof the same way: a sender aimed at the session resolver proves the wiring, one that drops the name is the inert case; the proof sends fresh `.idnet` names and re-issues one per 250 ms attempt window until the 2 s budget, so a sender can drop an early query and prove the redirect on a later fresh name |
+| `Engine` (internal test seams) | `ProviderHostResolver(url, ct)`, `DohClientFactory(url, pins, diag)`, `SocketMarkEscapes`, `DohRepinInterval`, `DohRoutesStatePath`, `LocalExitStatePath`, `LoopbackProbeSender`, `SystemDnsProbeSender`, `DirectProbeSender` | production keeps the defaults; the forwarder's `transportFactory` adapter feeds the seam DoH URLs but builds plain transports itself. `LoopbackProbeSender(stub, name, ct)` scripts the loopback self-test — a delivered query proves the wiring, a swallowed one is the inert case — and its presence arms that proof on any host, so no test dials the machine's stub. `SystemDnsProbeSender(name, ct)` scripts the system-resolver proof the same way: a sender aimed at the session resolver proves the wiring, one that drops the name is the inert case; the proof sends fresh `.idnet` names and re-issues one per 250 ms attempt window until the 2 s budget, so a sender can drop an early query and prove the redirect on a later fresh name. `DirectProbeSender(endpoint, name, ct)` scripts the proof-hysteresis signature probe the same posture: a sender that reaches the resolver's own bind counts (the redirection is what is broken — the destructive verdict past the miss threshold), one that counts nothing is the "resolver stalled" case the signature must read as false (no teardown) |
 | `TunDnsResponder` (Core) | ctor `providerPins: IReadOnlyDictionary<string, IReadOnlyList<IPAddress>>` | per-provider pre-resolved pins (empty set → SERVFAIL for that provider's host; a non-A query for a pinned host answers NODATA) |
 
 # Status / UI
@@ -353,7 +396,7 @@ inherited the card's next-connect `subnets` signal ([control-center-shell](../cl
 
 `DnsObservationStatus.ObservationActive` is the honest answer to "can a `domain` row match ordinary app traffic": it requires `RulesApply` (a full-tunnel, non-exit-node session), a DoH resolver (`DnsKind != ZoneOnly`), a redirect that is **installed** (`DnsRedirectInstalled`) **and proven** (`DnsRedirectProven`). The third flag exists because the kernel storing a rule proves neither that it translates nor that a lookup reaches us (the reporting host passed all of that while every domain row was inert), so each platform must prove its own redirect. Platforms that can read their redirect back — the Linux nat chain, the Windows adapter lists — and Android's in-tunnel responder (no redirect to install) mark it proven at install; **macOS is proved through the system resolver** (see below). `ObservationActive` is false for an exit-node session by construction: `RulesApply` is false there (the engine also forces its effective DNS mode to `system`), so nothing needs observing and no inert reason is recorded.
 
-A forwarding session on macOS enforces the redirect the way macOS actually obeys it: `IClientPlatform.DnsRedirectUsesSystemResolver` is true, so the resolver binds the first free loopback alias at **:53** (`MacResolverBind`: `127.0.0.1`, then `127.0.0.2`..`127.0.0.9`; `127.0.0.53` is mDNSResponder's stub and excluded), and `MacDnsOverride` points the ACTIVE network service's DNS list at that exact address — snapshotting the previous servers to `dns-override.json` before the first write and restoring them on teardown, on a failed apply and by `cleanup-routing`. The install is proven by `Engine.ProveSystemDnsRedirect`: fresh `idnet-probe-<16 hex>.idnet` queries (the resolver's own zone, forwarded by every forwarding resolver) resolved through `Dns.GetHostAddressesAsync` must raise `DnsServer.Counters.Queries` within 2 s, each fresh name getting a 250 ms attempt window before the next is issued. A failed install (a refusing `networksetup`, a failed snapshot) is retried up to 3 times; a **proof miss** is not — the previous servers go back at once and the session degrades. The chain's `system` entry is expanded from the real servers before the override (and `MacPlatform.DetectSystemDns` serves the recorded snapshot while the override is live), so it can never resolve into the resolver it expands. Full mechanism: [macOS override](pf-dns-redirect.md).
+A forwarding session on macOS enforces the redirect the way macOS actually obeys it: `IClientPlatform.DnsRedirectUsesSystemResolver` is true, so the resolver binds the first free loopback alias at **:53** (`MacResolverBind`: `127.0.0.1`, then `127.0.0.2`..`127.0.0.9`; `127.0.0.53` is mDNSResponder's stub and excluded), and `MacDnsOverride` points the ACTIVE network service's DNS list at that exact address — snapshotting the previous servers to `dns-override.json` before the first write and restoring them on teardown, on a failed apply and by `cleanup-routing`. The install is proven by `Engine.ProveSystemDnsRedirect`: fresh `idnet-probe-<16 hex>.idnet` queries (the resolver's own zone, forwarded by every forwarding resolver) resolved through `Dns.GetHostAddressesAsync` must raise `DnsServer.Counters.Queries` within 2 s, each fresh name getting a 250 ms attempt window before the next is issued. A failed install (a refusing `networksetup`, a failed snapshot) is retried up to 3 times; a **proof miss** is not a one-attempt verdict either — the proof hysteresis applies here too: the proof retries (re-proving without reinstalling), and the previous servers go back at once — the session degrades — only past the consecutive-miss threshold (3 within 60 s) AND when the direct-to-resolver signature shows mDNSResponder/the OS path is what is not forwarding while the resolver's own bind answers; a signature that reads the resolver's own stall keeps the redirect (the [hang watchdog](../observability/hang-watchdog.md) owns that case). The chain's `system` entry is expanded from the real servers before the override (and `MacPlatform.DetectSystemDns` serves the recorded snapshot while the override is live), so it can never resolve into the resolver it expands. Full mechanism: [macOS override](pf-dns-redirect.md).
 
 On failure the session **degrades to `system`** — `DegradeToSystem` flips the session's mode and the re-run removes the redirect (`redirectInstalled: false`), while `Session.DnsRedirectFailure` keeps the failing layer, which becomes the frame's reason. The reason is never the bare mode:
 
@@ -385,8 +428,11 @@ keeps observation active with no reason; a platform-reported layer failure reach
 scripted system-resolver sender the resolver counts proves it on the first try (the probe name is a fresh
 `idnet-probe-<16 hex>.idnet`, never `.invalid`), a sender that drops the first query and answers a later fresh
 probe proves the redirect within the 2 s budget (all names distinct and in `.idnet`), a probe the resolver never sees
-restores the previous servers at once and degrades with `system DNS does not reach the session resolver` on the frame
-after re-issuing more than one fresh `.idnet` probe across the budget,
+keeps the redirection when the direct-to-resolver signature reads the resolver's own stall too (the session stays
+unproven in `dns-forwarding`, no teardown), while the same probe with the signature counting (the resolver's own bind
+answers — the OS path is what is not forwarding) comes down past the miss threshold and degrades with
+`system DNS does not reach the session resolver` on the frame after re-issuing more than one fresh `.idnet` probe
+across the budget, and a miss-then-hit proves on the retry without teardown or reinstall,
 the `system` entry expands from the real servers and never contains the override address, a held `127.0.0.1:<port>`
 moves the resolver and the system DNS to the next alias, and an exhausted ladder changes no DNS and degrades with its
 own reason (`MacDnsOverrideTests`, `MacResolverBindTests` and `MacPlatformTests` cover the override's pure surface, the
@@ -399,7 +445,16 @@ resolver socket's Windows tuning is pinned in `DnsServerTests` — `Sio_Udp_Conn
 constant `0x9800000C` on every runner), `Windows_Resolver_Socket_Ignores_Icmp_Port_Unreachable` (Windows-gated: the
 tuned socket's receive times out instead of raising `ConnectionReset` after one datagram to a loopback port with no
 listener) and `Windows_Tuning_Failure_Is_Diagnosed_And_Never_Fails_The_Bind` (Windows-gated: a refused tuning — the
-`IOControl` throwing — leaves one line through the ctor's diag sink and never fails the bind). The per-OS
+`IOControl` throwing — leaves one line through the ctor's diag sink and never fails the bind). The starvation
+hardening is pinned by the dedicated receive thread and the pool-load drain (`DnsServerTests` —
+`Receive_Loop_Runs_On_A_Dedicated_Thread_Not_The_Pool`, `Pool_Load_Keeps_The_Resolver_Socket_Draining_And_Every_Datagram_Answered_Or_Dropped`),
+the total per-query deadline (`DnsForwarderTests` — `Black_Holed_List_Returns_Within_The_Total_Deadline_And_Releases_The_Slot`,
+`Failover_Within_The_Deadline_Still_Answers`), the proof hysteresis (keep / retry-prove / confirmed-broken) and the
+pool-responsive failing proof (`ClientDnsModesTests` — `System_Resolver_Proof_Miss_While_The_Resolvers_Own_Bind_Is_Silent_Keeps_The_Redirection`,
+`System_Resolver_Proof_Miss_Then_Hit_Proves_On_Retry_Without_Teardown`, `Confirmed_Broken_Redirect_Comes_Down_After_The_Miss_Threshold`,
+`Failing_Proof_Leaves_The_Pool_Responsive`), the port-carrying alias expansion
+(`System_Entry_Expansion_Carries_The_Detected_Port`), the OpenWrt operator-upstream parser
+(`OpenWrtSystemDnsTests`) and the [hang watchdog](../observability/hang-watchdog.md) (`HangWatchdogTests`). The per-OS
 parsers & filters + the DIM default (`SystemDnsDetectionTests`), the doctor's alias probes (`DiagChecksDnsTests`)
 and the per-platform redirect tests stay. Still manual: a live
 end-to-end connect on a real machine — the OS-level redirection armed + detected-server forwarding in the wild per
@@ -432,8 +487,10 @@ macOS multiple resolvers, Windows multi-NIC, an Android 12+ phone and an Android
   settings are left alone), and the install is **proved** through the OS's own resolver — fresh
   `idnet-probe-<16 hex>.idnet` names resolved by `Dns.GetHostAddressesAsync` (each with a 250 ms attempt window,
   re-issued across the 2 s budget) must be counted by the session resolver — so "works on any host" is a claim the
-  install demonstrates; a miss across the budget restores the previous servers at once and degrades to `system` with
-  `system DNS does not reach the session resolver` on the frame. All nine loopback
+  install demonstrates; a miss across the budget retries the proof (no reinstall), and the previous servers go back —
+  degrading to `system` with `system DNS does not reach the session resolver` on the frame — only past the
+  consecutive-miss threshold with the not-forwarding signature confirmed (a miss alone keeps the redirect; the
+  hysteresis above). All nine loopback
   aliases held means no DNS is changed (the resolver cannot exist where the service would point). The
   plain-forwarder source-port escape died with pf's `rdr`: a plain entry dials its configured address directly
   and is not affected by the OS resolver override at all. The old pf form — and its older syntax-error history — is
