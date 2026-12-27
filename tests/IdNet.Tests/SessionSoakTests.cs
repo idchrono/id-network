@@ -54,7 +54,7 @@ public class SessionSoakTests
     [InlineData(DataTransport.Tcp)]
     public async Task Relayed_Load_Survives_Repeated_Rekeys_Without_Loss(DataTransport transport)
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(150)); // #554: the ceiling outlasts every wait below — a loaded box must not cancel the soak mid-stream
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(300)); // #617 follow-up: the ceiling outlasts every wait below (the tail drain widened to 240 s) — a loaded box must not cancel the soak mid-stream
         await using var fx = MeshServerFixture.Create(); // ephemeral ports — fixed ones collide with live instances/parallel runs
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var (tunB, obsB) = LoopbackTun.CreatePair();
@@ -130,11 +130,12 @@ public class SessionSoakTests
             }
         }
 
-        // #554: drain the tail outcome-based — poll the live arrival counts until every tag has landed, with a
-        // load-safe budget instead of the old fixed 15 s window: under load the pipeline can stall for tens of
-        // seconds while the suite's parallel collections contend for the thread pool (the packets are DELAYED,
-        // not lost — a stalled stream that never lands still fails the soak when this budget expires).
-        await WaitUntilAsync(() => Count(gotB, "ab-") >= PacketsEachWay && Count(gotA, "ba-") >= PacketsEachWay, 90_000,
+        // #554/#617-follow-up: drain the tail outcome-based — poll the live arrival counts until every tag has
+        // landed, with a load-safe budget instead of a fixed window. Under cap=8 CI contention the thread pool can
+        // starve the receive path for a long time (the packets are DELAYED, not lost — one CI run stalled B->A at
+        // 9992/10000 past the old 90 s budget); 240 s lets a starved stream drain while a truly lost packet still
+        // fails the soak when this budget expires.
+        await WaitUntilAsync(() => Count(gotB, "ab-") >= PacketsEachWay && Count(gotA, "ba-") >= PacketsEachWay, 240_000,
             () => $"all {PacketsEachWay} packets each way (A->B {Count(gotB, "ab-")}, B->A {Count(gotA, "ba-")}); diags:\n" + Diags());
         var elapsed = DateTime.UtcNow - started;
 

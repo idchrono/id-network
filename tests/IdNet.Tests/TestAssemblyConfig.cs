@@ -1,18 +1,13 @@
-using Xunit;
-
-// The suite is heavy on FileSystemWatchers (RoutingSettings and every
-// DesktopApp/web-server fixture, plus ASP.NET's own config watchers), and this sandbox shares the kernel's
-// per-USER inotify-instance budget (fs.inotify.max_user_instances = 128, not raisable without root) with
-// unrelated platform daemons that permanently hold ~60% of it. Unbounded collection parallelism stacks dozens
-// of live watchers and exhausts the budget mid-run — unrelated fixtures then die with "inotify instances has
-// been reached" inside ClientWebServer's ctor, and stores silently start without a watcher (hot-reload tests
-// then time out). 2-way kept the live-watcher peak small at a small wall-clock cost.
+// The suite's collection parallelism is HOST-ADAPTIVE: there is no compile-time MaxParallelThreads cap, so xunit
+// runs test collections up to its default bound — Environment.ProcessorCount, the host's core count. The old hard
+// cap (2, then 8 for #617) existed because unbounded parallelism exhausted the per-user inotify budget on the old
+// ubuntu-dev host (fs.inotify.max_user_instances = 128, unrelated daemons holding ~60% of it): "inotify instances
+// has been reached" inside ClientWebServer's ctor, and stores silently started without a watcher. The current fleet
+// does not carry that constraint (github-runner-1 reports 65536 instances; the dev host 1024), so ProcessorCount
+// parallelism is inotify-safe there, and it removes the manual step-0 host gate — the cap simply tracks the host.
 //
-// Spec #617 step 5 raises the cap 2 → 8 (the step-0 target) now that the timing families are load-deterministic
-// and the engine-session chain is split, so the wall clock is no longer wait-bound at 2 threads. The raise is
-// GATED on the step-0 host verification — on each github-runner-*: `cat /proc/sys/fs/inotify/max_user_instances`
-// and `nproc`, with the step-0 decision rule (budget ≥ 8× peak watcher need and cores ≥ 8 → 8; else raise the
-// host sysctl or shrink the fixture watcher count; else cap 4). That verification needs the fleet hosts and was
-// NOT performed by the implement run — confirm it on the fleet before this branch's first CI run, and apply the
-// decision rule's fallbacks if the hosts bind.
-[assembly: CollectionBehavior(MaxParallelThreads = 8)]
+// What makes a host-adaptive cap safe at any core count is the suite's load-tolerance, not a ceiling: the timing
+// families, SessionSoak and the SSE-keepalive test assert outcomes under load-safe budgets (TimingBudget + the
+// load floor measured by scripts/tests/load-verify.sh) rather than sampled wall-clock windows, so contention delays
+// them instead of failing them. If a low-inotify host ever joins the fleet, bound it there via xunit.runner.json
+// (maxParallelThreads) rather than reintroducing a compile-time ceiling for every host.
