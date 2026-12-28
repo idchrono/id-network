@@ -92,11 +92,11 @@ function sameAsDraft(res: { rows: { kind: RuleKind; match: string; action: RuleA
   );
 }
 
-// One action option list per kind — the ip row's law (no gateway target in this cut) reads straight off the picker,
-// and an action stored from a host that allowed it (or a pending platform change) stays renderable.
-const actionsFor = (kind: RuleKind, localOk: boolean, current: RuleAction): RuleAction[] =>
+// One action option list per kind — issue #622: an ip row may name an exit node like any other row (the
+// gateway action is offered for every kind); a stored action the picker no longer offers (a host that
+// refused it, or a pending platform change) stays renderable.
+const actionsFor = (localOk: boolean, current: RuleAction): RuleAction[] =>
   (["gateway", "local", "block"] as const).filter((a) => {
-    if (a === "gateway") return kind !== "ip" || current === "gateway";
     if (a === "local") return localOk || current === "local";
     return true;
   });
@@ -204,12 +204,9 @@ function RuleRow({
         className="rr-kind"
         aria-label="row kind"
         value={rule.kind}
-        title="what this row matches by — an ip row sends local or block only"
+        title="what this row matches by — an ip row matches a CIDR's destinations"
         onChange={(e) => {
-          const kind = e.target.value as RuleKind;
-          const patch: Partial<Pick<Rule, "kind" | "action">> = { kind };
-          if (kind === "ip" && rule.action === "gateway") patch.action = "local"; // the store's law: an ip row never sends to a node
-          d({ type: "rule-update", uid: rule.uid, patch });
+          d({ type: "rule-update", uid: rule.uid, patch: { kind: e.target.value as RuleKind } });
         }}
       >
         <option value="app">app</option>
@@ -238,7 +235,7 @@ function RuleRow({
         value={rule.action}
         onChange={(e) => d({ type: "rule-update", uid: rule.uid, patch: { action: e.target.value as RuleAction } })}
       >
-        {actionsFor(rule.kind, localOk, rule.action).map((a) => {
+        {actionsFor(localOk, rule.action).map((a) => {
           const blockGated = a === "block" && rule.kind === "app" && !!appBlockReason; // plan refuse-app-block-on-linux #285: the editor never offers what the save 400s — the option stays visible, disabled, naming why (a stored block row from a host that allowed it keeps rendering, selected)
           return (
             <option key={a} value={a} disabled={blockGated || undefined} title={blockGated ? appBlockReason : undefined}>

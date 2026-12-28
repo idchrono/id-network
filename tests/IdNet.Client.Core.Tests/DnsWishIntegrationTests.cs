@@ -52,6 +52,8 @@ public sealed class DnsWishIntegrationTests : IAsyncDisposable
         public void AddTunnelRoute(IPAddress destination) { }
         public void RemoveDirectRoute(IPAddress destination) { }
         public void RemoveTunnelRoute(IPAddress destination) { }
+        public void AddTunnelPrefixRoute(string cidr) { }
+        public void RemoveTunnelPrefixRoute(string cidr) { }
         public void CleanupRouting() => Log("cleanup-routing");
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) { Log("install-self-update"); return Task.FromResult<string?>(null); } // plan client-auto-update: present for the interface — this test never installs anything
 

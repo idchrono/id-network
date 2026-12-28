@@ -328,6 +328,14 @@ public static class MacNetConfig
     public static void AddTunnelRoute(IPAddress ip, IPAddress overlayIp) { RunIpcQuiet("route", $"delete -host {ip}"); RunIpc("route", TunnelHostRouteCommand(ip, overlayIp)); } // delete-then-add: idempotent over stale state
     public static void RemoveTunnelRoute(IPAddress ip) => RunIpcQuiet("route", $"delete -host {ip}");
 
+    /// <summary>The <c>route</c> arguments sending a whole CIDR INTO the tunnel via the utun's overlay address —
+    /// LOCAL-default mode, for ip rows that name a real node (issue #622; the <c>-net</c> form of
+    /// <see cref="TunnelHostRouteCommand"/>). The CIDR's prefix length beats the /1 halves by longest-prefix alone.</summary>
+    internal static string TunnelPrefixRouteCommand(string cidr, IPAddress overlayIp) => $"add -net {cidr} {overlayIp.ToString()}";
+
+    public static void AddTunnelPrefixRoute(string cidr, IPAddress overlayIp) { RunIpcQuiet("route", $"delete -net {cidr}"); RunIpc("route", TunnelPrefixRouteCommand(cidr, overlayIp)); } // delete-then-add: idempotent over stale state
+    public static void RemoveTunnelPrefixRoute(string cidr) => RunIpcQuiet("route", $"delete -net {cidr}"); // best effort by contract — the delete matches destination only
+
     /// <summary>The gateway that would carry traffic to <paramref name="serverIp"/> on the CURRENT (physical)
     /// routing table — the real egress, used to carve the server back out of a full tunnel. Null if unresolvable.</summary>
     public static IPAddress? ResolveGateway(IPAddress serverIp)

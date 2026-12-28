@@ -57,13 +57,14 @@ describe("routing rules table (plan one-routing-table #283)", () => {
     expect(base().rules.length).toBe(3); // input untouched
   });
 
-  it("rule-update patches in place; an ip row never takes a gateway action", () => {
+  it("rule-update patches in place; an ip row may take a gateway action (issue #622)", () => {
     const s = reducer(base(), { type: "rule-update", uid: "u-r1", patch: { match: "b.com" } });
     expect(s.rules.map((r) => r.match)).toEqual(["192.168.1.0/24", "b.com", "ads.example"]); // order kept — a plain edit never re-sorts
     const flipped = reducer(s, { type: "rule-update", uid: "u-r1", patch: { action: "local" } });
     expect(flipped.rules.map((r) => r.id)).toEqual(["d1", "r1", "r2"]); // a gateway→local flip RE-PLACES the row into the Direct group
-    const ipGuard = reducer(base(), { type: "rule-update", uid: "u-d1", patch: { action: "gateway", nodeId: "gwB" } });
-    expect(ipGuard.rules.find((r) => r.uid === "u-d1")).toMatchObject({ kind: "ip", action: "local", nodeId: null }); // the law: an ip row never goes to a node — the patch is refused
+    const ipGw = reducer(base(), { type: "rule-update", uid: "u-d1", patch: { action: "gateway", nodeId: "gwB" } });
+    expect(ipGw.rules.find((r) => r.uid === "u-d1")).toMatchObject({ kind: "ip", action: "gateway", nodeId: "gwB" }); // the ban is lifted: the ip row rides the node…
+    expect(ipGw.rules.map((r) => r.action)).toEqual(["gateway", "block", "gateway"]); // …and the local→gateway flip re-places it out of the Direct group (normalizeRules)
   });
 
   it("rule-update flips a row back across the boundary INTO the Direct group", () => {

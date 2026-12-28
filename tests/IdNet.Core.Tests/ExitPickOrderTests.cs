@@ -165,6 +165,60 @@ public sealed class ExitPickOrderTests
         Assert.False(sel.Has("auto-anchor"));
     }
 
+    [Fact]
+    public async Task An_Ip_Row_Gateway_Rides_Its_Node_And_A_Dead_One_Falls_To_The_Tail()
+    {
+        // Issue #622, TUN base end-to-end (Default auto): table [ip 203.0.113.0/24 → gateway X] — a packet to
+        // 203.0.113.5 rides X; a destination outside every CIDR takes the tail; and a DEAD ip row's gateway falls
+        // through to the tail (parity with domain rows — a departed node never blackholes its CIDR).
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60)); // headroom for full-suite starvation; every wait below is condition-bounded
+        await using var fx = MeshServerFixture.Create();
+
+        var collectors = new Dictionary<string, EgressCollector> { ["ip"] = new(), ["tail"] = new() };
+        await using var gwIp = await StartGatewayAsync(fx, collectors["ip"], cts.Token);
+        await using var gwTail = await StartGatewayAsync(fx, collectors["tail"], cts.Token);
+
+        var policy = new RoutePolicy(
+        [
+            new RouteRule("i-live", true, RouteMatchKind.Ip, "203.0.113.0/24", RouteActionKind.Gateway, gwIp.NodeIdHex),
+            new RouteRule("i-dead", true, RouteMatchKind.Ip, "198.51.100.0/24", RouteActionKind.Gateway, DeadId),
+        ], @default: null);
+
+        var (tunC, obsC) = LoopbackTun.CreatePair();
+        await using var client = fx.Node(tunC, with: o => o with
+        {
+            FullTunnel = true,
+            PreferredGatewayNodeId = gwTail.NodeIdHex,
+            DnsServers = [Resolver],
+            RouteFor = policy.Matches,                    // the Engine's one hook, verbatim
+            RouteDefault = policy.DefaultAsDecision,
+        });
+        await client.StartAsync(cts.Token);
+        await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 2, 10_000);
+        await MeshEgressTestSupport.WaitRelayReadyAsync(fx, client, gwIp, gwTail);
+
+        // The live ip row's CIDR rides its node — the packet path applies the gateway row by destination…
+        var inside = new Scenario("ip-row-live", 6, 43031, IPAddress.Parse("203.0.113.5"), 443, Gw.Preferred, Gw.Preferred);
+        Assert.True(
+            await MeshEgressTestSupport.WriteUntilAsync(obsC, [Packet(inside, client.OverlayIp!)], () => collectors["ip"].Has("ip-row-live")),
+            "the ip row's packet did not leave through the row's gateway");
+        Assert.False(collectors["tail"].Has("ip-row-live"));
+
+        // …a destination outside every CIDR takes the tail…
+        var outside = new Scenario("ip-row-outside", 6, 43032, IPAddress.Parse("93.184.216.99"), 443, Gw.Preferred, Gw.Preferred);
+        Assert.True(
+            await MeshEgressTestSupport.WriteUntilAsync(obsC, [Packet(outside, client.OverlayIp!)], () => collectors["tail"].Has("ip-row-outside")),
+            "the outside-CIDR packet did not take the tail");
+        Assert.False(collectors["ip"].Has("ip-row-outside"));
+
+        // …and a DEAD ip row's gateway falls through to the tail — never a blackhole.
+        var dead = new Scenario("ip-row-dead", 6, 43033, IPAddress.Parse("198.51.100.7"), 443, Gw.Preferred, Gw.Preferred);
+        Assert.True(
+            await MeshEgressTestSupport.WriteUntilAsync(obsC, [Packet(dead, client.OverlayIp!)], () => collectors["tail"].Has("ip-row-dead")),
+            "the dead ip row's packet did not fall through to the tail");
+        Assert.False(collectors["ip"].Has("ip-row-dead"));
+    }
+
     // ---- helpers (the AppFlowGatewayPickTests harness) ------------------------------------------------------------------------
 
     private static async Task<MeshNode> StartGatewayAsync(MeshServerFixture fx, EgressCollector col, CancellationToken ct)

@@ -249,6 +249,8 @@ public class CliOptionsStrictTests
         public void AddTunnelRoute(System.Net.IPAddress destination) => throw new PlatformNotSupportedException();
         public void RemoveDirectRoute(System.Net.IPAddress destination) => throw new PlatformNotSupportedException();
         public void RemoveTunnelRoute(System.Net.IPAddress destination) => throw new PlatformNotSupportedException();
+        public void AddTunnelPrefixRoute(string cidr) => throw new PlatformNotSupportedException();
+        public void RemoveTunnelPrefixRoute(string cidr) => throw new PlatformNotSupportedException();
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => throw new PlatformNotSupportedException();
     }
 
@@ -277,6 +279,8 @@ public class CliOptionsStrictTests
         public void AddTunnelRoute(System.Net.IPAddress destination) => throw new PlatformNotSupportedException();
         public void RemoveDirectRoute(System.Net.IPAddress destination) { }
         public void RemoveTunnelRoute(System.Net.IPAddress destination) { }
+        public void AddTunnelPrefixRoute(string cidr) => throw new PlatformNotSupportedException();
+        public void RemoveTunnelPrefixRoute(string cidr) { }
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => throw new PlatformNotSupportedException();
     }
 

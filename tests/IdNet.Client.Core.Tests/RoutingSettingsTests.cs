@@ -172,7 +172,6 @@ public class RoutingSettingsTests
     [Theory]
     [InlineData("x", "y", "1.2.3.0/24", null, "kind must be app, domain or ip")] // unknown kind
     [InlineData("ip", "wash", "1.2.3.0/24", null, "action must be gateway, local or block")] // unknown action
-    [InlineData("ip", "gateway", "1.2.3.0/24", "gw-1", "cannot send traffic to a gateway")] // ip never steers to a gateway
     [InlineData("domain", "gateway", "^a\\.", null, "must name a node id")] // gateway without a node
     [InlineData("domain", "gateway", "^a\\.", "local", "is this device, not a node")] // …and never the 'local' SENTINEL — that shape is a local row
     [InlineData("app", "gateway", "firefox", "Local", "is this device, not a node")] // case-insensitive: the sentinel is a word, not an id that happens to read as one
@@ -198,6 +197,54 @@ public class RoutingSettingsTests
             Assert.Contains("rule #2", err); // the row the caller sent is named by index
             Assert.Equal(before, File.ReadAllBytes(path)); // a rejected write changes nothing on disk…
             Assert.Single(r.Rules); // …or in memory
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void MergeRules_Accepts_An_Ip_Row_Naming_A_Node()
+    {
+        // issue #622: ip → gateway is a legal row shape now — stored, compiled into the shared policy, and
+        // it survives a reload from disk (the lenient loader keeps the shape too)
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Null(r.MergeRules([Row("seed", "ip", "192.168.1.0/24", "local"), Row("x1", "ip", "203.0.113.5/24", "gateway", "gw-1")], setDefault: false, defaultRaw: null));
+            var row = r.Rules.Single(x => x.Id == "x1");
+            Assert.Equal("gateway", row.Action);
+            Assert.Equal("gw-1", row.NodeId);
+            Assert.Equal("203.0.113.0/24", row.Match); // canonicalized once, at the store
+
+            var d = r.Policy.Effective(RouteQuery.ForKernel(IPAddress.Parse("203.0.113.99"), null));
+            Assert.Equal(RouteActionKind.Gateway, d.Kind);
+            Assert.Equal("gw-1", d.NodeId);
+
+            using var reloaded = new RoutingSettings(path);
+            var back = reloaded.Rules.Single(x => x.Id == "x1");
+            Assert.Equal("gateway", back.Action);
+            Assert.Equal("gw-1", back.NodeId);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void An_Ip_Gateway_Row_Is_A_Flow_Row_For_The_Order_Law()
+    {
+        // issue #622: ip→gateway is a flow row — a "local" row behind it still 400s (the order law is unchanged)
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            var err = r.MergeRules(
+            [
+                Row("i1", "ip", "203.0.113.0/24", "gateway", "gw-1"),
+                Row("l1", "ip", "192.168.1.0/24", "local"),
+            ], false, null);
+            Assert.NotNull(err);
+            Assert.Contains("rule #2", err);
+            Assert.Contains("must come before every flow row", err);
+            Assert.Contains("first flow row is #1", err); // the ip→gateway row at #1 is the first flow row
         }
         finally { File.Delete(path); }
     }

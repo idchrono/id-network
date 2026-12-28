@@ -8,7 +8,7 @@
 // - the toolbar's Default select is part of the draft: dirty → ONE Save PUT (default present only when it moved, null for auto), discard reverts it;
 // - the test box asks POST /api/routing/check for the DRAFT and answers in the server's 1-based "row #N" words, the
 //   fall-through naming the Default in the picker's own words;
-// - an ip row's action list offers local and block ONLY (an ip row never sends to a node), an app/domain row's keeps gateway;
+// - every row's action list offers gateway, local and block (issue #622: an ip row may name an exit node too);
 // - the check's per-row error is advisory: the match input outlines with the server's message, save stays enabled.
 import { act, cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -320,15 +320,21 @@ describe("the test box (POST /api/routing/check over the draft)", () => {
 });
 
 describe("the action list a row may take", () => {
-  it("an ip row offers local and block ONLY; an app/domain row keeps gateway", async () => {
+  it("an ip row offers gateway, local and block; picking a node renders the row in that node's band", async () => {
     const { c } = await openTable();
     act(() => (c.querySelector("#add-rule-ip") as HTMLButtonElement).click());
     const ipRow = rows(c)[2]; // the fresh ip row, appended at the band's end
-    expect([...(ipRow.querySelector(".rr-action") as HTMLSelectElement).options].map((o) => o.value)).toEqual(["local", "block"]);
-    expect(ipRow.querySelector(".rr-node")).toBeNull(); // and no node picker, ever
-    const gatewayRow = rows(c).find((r) => (r.querySelector(".rr-action") as HTMLSelectElement).value === "gateway")!;
-    expect([...(gatewayRow.querySelector(".rr-action") as HTMLSelectElement).options].map((o) => o.value)).toEqual(["gateway", "local", "block"]);
-    expect((gatewayRow.querySelector(".rr-node") as HTMLSelectElement).value).toBe("gw1"); // the gateway row names its node
+    expect([...(ipRow.querySelector(".rr-action") as HTMLSelectElement).options].map((o) => o.value)).toEqual(["gateway", "local", "block"]); // issue #622: the gateway action is offered for ip rows too
+    expect(ipRow.querySelector(".rr-node")).toBeNull(); // …and the node picker rides the gateway action
+    act(() => fireEvent.change(ipRow.querySelector(".rr-action")!, { target: { value: "gateway" } }));
+    const picked = rows(c).find((r) => (r.querySelector(".rr-match") as HTMLInputElement).value === "")!; // the action flip re-placed the row across the Direct boundary — find it again by its empty match
+    expect(picked.querySelector(".rr-node")).not.toBeNull();
+    act(() => fireEvent.change(picked.querySelector(".rr-node")!, { target: { value: "gw1" } }));
+    const band = rows(c).find((r) => (r.querySelector(".rr-match") as HTMLInputElement).value === "")!.closest("[id^='rules-']")!;
+    expect(band.querySelector(".er-gname")!.textContent).toBe("frankfurt"); // the row renders in the gw1 band, like a domain row's
+    // an app/domain row keeps the same three options — no regression
+    const domainRow = rows(c).find((r) => (r.querySelector(".rr-match") as HTMLInputElement).value === "a\\.com")!;
+    expect([...(domainRow.querySelector(".rr-action") as HTMLSelectElement).options].map((o) => o.value)).toEqual(["gateway", "local", "block"]);
   });
 
   it("a gateway row on a host with no gateways still lists the offline node it carries", async () => {

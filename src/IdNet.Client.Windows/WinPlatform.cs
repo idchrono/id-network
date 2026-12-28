@@ -247,6 +247,20 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
     public void RemoveDirectRoute(IPAddress ip) => WinNetConfig.RemoveHostRoute(ip); // best effort by contract — destination-matched delete needs no stored state; works in crash recovery too
     public void RemoveTunnelRoute(IPAddress ip) => WinNetConfig.RemoveHostRoute(ip);
 
+    /// <summary>Issue #622: the ip-row half of the LOCAL base — a whole CIDR into the tunnel as one prefix forward
+    /// entry on the Wintun LUID (the driver takes whole packets; the prefix beats the /1 halves by longest-prefix).</summary>
+    public void AddTunnelPrefixRoute(string cidr)
+    {
+        if (_tun is null)
+        {
+            throw new Exception("a tunnel route needs an active session first (the Wintun adapter LUID comes from the open handle)"); // mirrors AddTunnelRoute's refusal — LocalExitRouter retries on its next change
+        }
+
+        WinNetConfig.AddTunnelPrefixRoute(_tun.Luid, cidr);
+    }
+
+    public void RemoveTunnelPrefixRoute(string cidr) => WinNetConfig.RemoveTunnelPrefixRoute(cidr); // best effort by contract — destination+prefix-matched delete, works in crash recovery too
+
     /// <summary>The state files one per-dir drain sweeps (#319): the adapter-DNS snapshot plus the three
     /// per-destination route mirrors — the exact names the live session writes (LocalExitRouter, DohProviderRoutes,
     /// DirectEndpointRoutes) and what <c>--purge-data</c> fixtures hold in the tests.</summary>

@@ -148,7 +148,6 @@ function tableError(rules: WireRule[], def: string, platform: PlatformInfo | nul
     if (!["app", "domain", "ip"].includes(kind)) return `rule #${i + 1}: kind must be app, domain or ip — “${kind}” is not one`;
     if (!["gateway", "local", "block"].includes(action)) return `rule #${i + 1}: action must be gateway, local or block — “${action}” is not one`;
     if (match === "") return `rule #${i + 1}: the match must not be empty`;
-    if (kind === "ip" && action === "gateway") return `rule #${i + 1}: an ip row cannot send traffic to a gateway — ip rows go local or block`;
     if (action === "gateway" && nodeId === "") return `rule #${i + 1}: a gateway row must name a node id`;
     if (action !== "gateway" && nodeId !== "") return `rule #${i + 1}: only a gateway row carries a node id`;
     if (kind === "domain") {

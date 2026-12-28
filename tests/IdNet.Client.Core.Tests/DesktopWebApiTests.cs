@@ -837,7 +837,6 @@ public class DesktopWebApiTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData("""{"rules":[{"kind":"ip","match":"1.2.3.0/24","action":"gateway","nodeId":"gw-1"}]}""", "cannot send traffic to a gateway")] // an ip row never steers to a gateway
     [InlineData("""{"rules":[{"kind":"domain","match":"^a\\.","action":"gateway"}]}""", "must name a node id")] // gateway without a node
     [InlineData("""{"rules":[{"kind":"protocol","match":"x","action":"block"}]}""", "kind must be app, domain or ip")] // unknown kind
     [InlineData("""{"rules":[{"kind":"domain","match":"^a\\.","action":"local","nodeId":"gw-1"}]}""", "only a gateway row carries a node id")] // local carrying a node
@@ -847,6 +846,40 @@ public class DesktopWebApiTests : IAsyncLifetime
         var put = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: body);
         Assert.Equal(HttpStatusCode.BadRequest, put.StatusCode);
         Assert.Contains(fragment, await ErrorAsync(put));
+    }
+
+    [Fact]
+    public async Task Routing_Put_Accepts_An_Ip_Row_Naming_A_Node_And_It_RoundTrips()
+    {
+        // issue #622: ip → gateway saves (200), comes back from GET, and lands in routing.json
+        var put = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"rules":[{"id":"i1","kind":"ip","match":"203.0.113.5/24","action":"gateway","nodeId":"gw-1"}]}""");
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+        var row = Assert.Single((await GetJsonAsync("/api/routing")).GetProperty("rules").EnumerateArray());
+        Assert.Equal("i1", row.GetProperty("id").GetString());
+        Assert.Equal("ip", row.GetProperty("kind").GetString());
+        Assert.Equal("203.0.113.0/24", row.GetProperty("match").GetString()); // canonicalized once, at the store
+        Assert.Equal("gateway", row.GetProperty("action").GetString());
+        Assert.Equal("gw-1", row.GetProperty("nodeId").GetString());
+
+        using var doc = JsonDocument.Parse(await File.ReadAllTextAsync(_routingPath));
+        var stored = Assert.Single(doc.RootElement.GetProperty("Rules").EnumerateArray());
+        Assert.Equal("gateway", stored.GetProperty("Action").GetString());
+        Assert.Equal("gw-1", stored.GetProperty("NodeId").GetString());
+    }
+
+    [Fact]
+    public async Task Routing_Check_Answers_An_Ip_Gateway_Row_Match_Without_Error()
+    {
+        // the dry run's verdict rides the row: an ip probe inside the CIDR answers the gateway row, no errors
+        var res = await SendAsync(HttpMethod.Post, "/api/routing/check", rawBody: """{"rules":[{"id":"i1","kind":"ip","match":"203.0.113.0/24","action":"gateway","nodeId":"gw-1"}],"ip":"203.0.113.5"}""");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        var root = doc.RootElement;
+        Assert.Equal(0, root.GetProperty("errors").GetArrayLength()); // the row validates — the old ip→gateway 400 is gone
+        var match = root.GetProperty("match");
+        Assert.Equal(0, match.GetProperty("rowIndex").GetInt32());
+        Assert.Equal("gateway", match.GetProperty("action").GetString());
+        Assert.Equal("gw-1", match.GetProperty("nodeId").GetString());
     }
 
     [Fact]
@@ -888,6 +921,8 @@ public class DesktopWebApiTests : IAsyncLifetime
         public void AddTunnelRoute(IPAddress destination) => throw new NotSupportedException();
         public void RemoveDirectRoute(IPAddress destination) { }
         public void RemoveTunnelRoute(IPAddress destination) { }
+        public void AddTunnelPrefixRoute(string cidr) => throw new NotSupportedException();
+        public void RemoveTunnelPrefixRoute(string cidr) { }
         public void CleanupRouting() { }
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => throw new NotSupportedException();
     }
@@ -1175,6 +1210,8 @@ public class DesktopWebApiTests : IAsyncLifetime
         public void AddTunnelRoute(IPAddress destination) => throw new NotSupportedException();
         public void RemoveDirectRoute(IPAddress destination) { }
         public void RemoveTunnelRoute(IPAddress destination) { }
+        public void AddTunnelPrefixRoute(string cidr) => throw new NotSupportedException();
+        public void RemoveTunnelPrefixRoute(string cidr) { }
         public void CleanupRouting() { }
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => throw new NotSupportedException();
     }
