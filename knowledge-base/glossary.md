@@ -21,3 +21,9 @@ separate thing).
 | Term | Meaning | Names in code, API and UI | Avoid |
 |---|---|---|---|
 | Hang watchdog | The dedicated monitor thread in the shared client host that exits the process on a sustained hang — the live resolver's DNS query counter frozen while thread-pool latency probes fail — logging the reason first, so the service supervisor (procd / systemd) restarts it ([hang-watchdog](features/observability/hang-watchdog.md)). Not the doctor (a diagnosis the operator runs) and not an external monitor. | Code: `HangWatchdog`, `idnet-hang-watchdog` (the monitor thread); Log: "hang watchdog: the process looks hung — …" | — |
+
+## Updates and releases
+
+| Term | Meaning | Names in code, API and UI | Avoid |
+|---|---|---|---|
+| Update-feed test seam | The narrow PUBLIC guarded entry — the only path tests have to the official feed's two INTERNAL test hooks: the release-key override (the suite's stand-in test key pair stands in for the never-shipped release seed) and the feed guard (every official-feed fetch answers the refusal instead of touching the network). Every entry refuses a caller outside a `*.Tests` assembly, so it cannot become a runtime trust-anchor override; a feed a test WANTS to serve rides the existing public seams (`UpdateHttp.FetchManifestAsync`'s `handler` parameter or the caller's manifest-fetcher seam), never this class ([official update feed](features/client-updates/official-update-feed.md)). | Code: `UpdateTestSupport`, `UpdateTestSupport.UseTestReleaseKey`, `UpdateTestSupport.RefuseOfficialFeed`, `UpdateFeeds.ReleasePublicKeyHexOverride` (internal hook), `UpdateHttp.FetchGuard` (internal hook) | — |

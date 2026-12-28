@@ -1,7 +1,5 @@
 using System.Net;
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using IdNet.Client.Windows;
 using IdNet.Core.Logging;
 using IdNet.Core.Net;
 using Xunit;
@@ -16,7 +14,11 @@ namespace IdNet.Tests;
 /// AdapterEnumerationOverride, StaticServersReadOverride, DefaultRouteIfIndexOverride, ExecOverride) are exactly that
 /// boundary — with them faked, the install/remove flows never touch a real adapter, the registry, or a state path outside
 /// the temp dir. Those flows keep their Windows OS gate (it IS the production contract — asserted off-Windows by
-/// WinPlatformTests' refusal-by-name), so their tests early-return elsewhere.</summary>
+/// WinPlatformTests' refusal-by-name), so their tests early-return elsewhere. Spec #624: these are tests of
+/// <c>IdNet.Core</c>'s own <see cref="WinDnsOverride"/>/<see cref="WinResolverBind"/> code, so they live here
+/// (ownership by where the code lives). The #420 log-wiring force (WinPlatform's static ctor) the Windows-side
+/// copies carried is not needed here: nothing in this assembly wires <see cref="WinDnsOverride.LogSink"/> —
+/// each test installs its own capture and no parallel test can rewire it.</summary>
 public class WinDnsOverrideTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "idnet-windnstests-" + Guid.NewGuid().ToString("N"));
@@ -616,7 +618,6 @@ public class WinDnsOverrideTests : IDisposable
         WinDnsOverride.IndexResolverOverride = guid => guid == "{A}" ? 16u : guid == "{B}" ? 17u : null; // both adapters back — at NEW indices; the GUID is the identity
         var calls = new List<(string Exe, string Args)>();
         var logged = new List<(LogLevel Level, string Message)>();
-        RuntimeHelpers.RunClassConstructor(typeof(WinPlatform).TypeHandle); // the #420 log wiring runs once per process — force it before the capture below, or a parallel WinPlatform test could rewire LogSink mid-test
         WinDnsOverride.LogSink = (level, message) => logged.Add((level, message));
         WinDnsOverride.ExecOverride = (exe, args) =>
         {
@@ -657,7 +658,6 @@ public class WinDnsOverrideTests : IDisposable
 
         Directory.CreateDirectory(_dir);
         var statePath = Path.Combine(_dir, "dns-override.json");
-        RuntimeHelpers.RunClassConstructor(typeof(WinPlatform).TypeHandle); // the #420 log wiring runs once per process — force it before the capture below, or a parallel WinPlatform test could rewire LogSink mid-test
         var logged = new List<(LogLevel Level, string Message)>();
         WinDnsOverride.LogSink = (level, message) => logged.Add((level, message));
 

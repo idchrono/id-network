@@ -489,7 +489,13 @@ public class EmbeddedServerNodeTests : IDisposable
         var clients = Clients();
         await using var server = MakeServer(networks, clients, tcpPort: 0, udpPort: 0,
             floodGuard: new FloodGuardOptions { NewConnectionsBurstGlobal = 1, NewConnectionsPerSecondGlobal = 0.5 });
-        Assert.True(server.Flood.TryAdmitNewConnection(null)); // take the LAST burst token here, just before the launch — the first join attempt finds the global bucket empty
+        // Take the LAST burst token through a real connection just before the launch (the missing-tun test's warm-connection
+        // shape): the accept loop is FIFO, so this connection is admitted — spending the only global token — before the node's
+        // first join is, and the first join attempt finds the bucket empty. (Spec #624: CoordinationServer.Flood is a
+        // Core-internal seam; a raw loopback connection spends the token through the public accept path instead. The
+        // per-source bucket — 20 burst by default — has room for the node's joins from the same loopback source.)
+        using var warm = new TcpClient();
+        await warm.ConnectAsync(IPAddress.Loopback, server.TcpPort, cts.Token);
 
         var joined = new TaskCompletionSource<IPAddress>(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var runner = EmbeddedServerNode.Launch(clients, _dataDir, ServerKey.Public, server.TcpPort, server.UdpPort,
