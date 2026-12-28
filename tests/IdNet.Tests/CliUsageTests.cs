@@ -14,7 +14,7 @@ namespace IdNet.Tests;
 /// distinction, token acquisition reads flag/env/token-file, and the Linux-only <c>run</c> row is toggled per
 /// platform. The pinned table is then printed for real through <see cref="ClientHost.RunAsync"/> with the
 /// <c>-h</c>/<c>--help</c> arguments — the same path the binary takes.</summary>
-[Collection("engine-session")] // runs ClientHost.RunAsync and captures the shared Console — serialized like ClientHostCliTests
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public class CliUsageTests
 {
     private const string Binary = "idnet-client-linux";

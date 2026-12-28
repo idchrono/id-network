@@ -30,19 +30,11 @@ public class IntegrationTests
         return pkt;
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 5_000)
-    {
-        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (!condition())
-        {
-            if (DateTime.UtcNow > deadline)
-            {
-                throw new TimeoutException("condition not met in time");
-            }
-
-            await Task.Delay(20);
-        }
-    }
+    /// <summary>Spec #617: the old hand-rolled sampling loop now rides the shared <see cref="Wait"/> helper —
+    /// the magic-ms deadline becomes a <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat
+    /// (plus the load floor, so the ceiling only ever widens).</summary>
+    private static Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 5_000)
+        => Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs));
 
     /// <summary>Collects the FakeIpv4 payload markers a gateway's TUN sees — per-gateway egress accounting for the
     /// exit-routing tests (plan exit-node-domain-rules).</summary>
@@ -164,7 +156,7 @@ public class IntegrationTests
             await WaitUntilAsync(() => observer.GetPeers().Any(p => p.NodeIdHex == joiner.NodeIdHex && !string.IsNullOrEmpty(p.Name)));
 
             // Let any late directory traffic settle, then assert each id was announced as a join exactly once.
-            await Task.Delay(300, cts.Token);
+            await Task.Delay(300, cts.Token);  // a documented margin beat
             Assert.Equal(1, Count(serverEvents, e => e.id == joiner.NodeIdHex && e.joined));
             Assert.Equal(1, Count(obsEvents, e => e.id == joiner.NodeIdHex && e.joined));
 
@@ -283,18 +275,8 @@ public class IntegrationTests
         await WaitUntilAsync(() => node.ControlRtt?.AtUtc > restored, 10_000);
 
         // ...then keep watching several subsequent heartbeats: every observable RTT stays 0 < last < one heartbeat.
-        var deadline = restored + TimeSpan.FromSeconds(4);
-        while (DateTime.UtcNow < deadline)
-        {
-            if (node.ControlRtt is { LastMs: { } last, AvgMs: { } avg, JitterMs: { } jit })
-            {
-                Assert.True(last > 0, "RTT sample must be positive");
-                Assert.True(last < ping.TotalMilliseconds, $"RTT {last:0.###} ms >= one heartbeat — a stale stamp survived the link loss");
-                Assert.True(avg >= 0 && jit >= 0);
-            }
-
-            await Task.Delay(50, cts.Token);
-        }
+        // A settle over the 4 s window fails at once if a stale stamp survives.
+        await Wait.SettleAsync(TimingBudget.Beat(200), () => node.ControlRtt is not { LastMs: { } last, AvgMs: { } avg, JitterMs: { } jit } || (last > 0 && last < ping.TotalMilliseconds && avg >= 0 && jit >= 0), cts.Token);
     }
 
     /// <summary>Regression for "a node leaves and never comes back until idnet-server is restarted": when the presence
@@ -512,7 +494,7 @@ public class IntegrationTests
                     {
                         var incoming = await ControlSession.AcceptAsync(c.GetStream(), fakeServerKey.Private, cts.Token); // m1 carries the Register — identity is irrelevant to the fake
                         using var s = await incoming.CompleteAsync(ControlFraming.Serialize(new Registered { AssignedIp = "10.64.9.2", Peers = [], ServerVersion = AppVersion.Current, Subnet = "10.64.9.0/24", DataToken = new string('0', 64) }), cts.Token);
-                        await Task.Delay(50, cts.Token); // let the client settle its registration before poisoning it
+                        await Task.Delay(50, cts.Token); // a documented margin beat: let the client settle its registration before poisoning it
                         await ControlFraming.WriteAsync(s, new PeerJoined { Peer = new PeerEntry { NodeIdHex = "ab" + new string('c', 30), PubKeyHex = "zz-not-hex", OverlayIp = "10.64.9.9" } }, cts.Token);
                         await Task.Delay(Timeout.Infinite, cts.Token); // hold until the node (correctly) drops it or we cancel
                     }
@@ -634,7 +616,7 @@ public class IntegrationTests
         }
 
         // Nothing was authenticated, so there is no identity to report — the refusal event is only for authenticated keys.
-        await Task.Delay(200, cts.Token);
+        await Task.Delay(200, cts.Token);  // a documented margin beat
         Assert.Null(refused);
 
         // And a MeshNode pointed at it must fail fast instead of hanging in StartAsync.
@@ -1041,7 +1023,7 @@ public class IntegrationTests
             Assert.False(client.HasGateway); // …with no effective gateway role on it — the claim is not approved (#213)
 
             obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "no-embedded-egress", src: client.OverlayIp)); // non-mesh traffic: nowhere to go
-            await Task.Delay(TimeSpan.FromSeconds(2), cts.Token); // grace window — the approved egress lands well under this (partner test)
+            await Task.Delay(TimeSpan.FromSeconds(2), cts.Token); // margin beat — grace window — the approved egress lands well under this (partner test)
             Assert.Equal(0, Volatile.Read(ref arrivedEgress)); // nothing reached the node's TUN
         }
         finally
@@ -1104,7 +1086,7 @@ public class IntegrationTests
 
         deferred.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "early-1")); // written before attach: buffered, not lost
         deferred.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "early-2"));
-        await Task.Delay(100);
+        await Task.Delay(100);  // a documented margin beat
         Assert.Empty(arrived); // nothing flows while the device does not exist
 
         deferred.Attach(inner);              // flushes buffered packets in order, then forwards live

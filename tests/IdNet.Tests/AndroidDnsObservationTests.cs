@@ -18,7 +18,7 @@ namespace IdNet.Tests;
 /// where the platform builds no responder and the sink therefore never fires — reports observation inactive with the
 /// honest filter-inert reason. The on-device half (VpnService bake, Samsung carrier ladder) is a manual check; the
 /// host runner cannot load the net10.0-android assembly.</summary>
-[Collection("engine-session")] // real Engines on the process-wide AppLog — serialized with the other engine suites
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public sealed class AndroidDnsObservationTests
 {
     private static readonly IPAddress Observed = IPAddress.Parse("198.51.100.7"); // what the sink will report for the blocked name
@@ -109,19 +109,11 @@ public sealed class AndroidDnsObservationTests
 
     private static string TempFile() => Path.Combine(TestTempDir.Create("android-observation"), $"idnet-android-observation-{Guid.NewGuid():N}.json");
 
-    private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken ct, int timeoutMs = 5_000)
-    {
-        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (!condition())
-        {
-            if (DateTime.UtcNow > deadline)
-            {
-                throw new TimeoutException("condition not met in time");
-            }
-
-            await Task.Delay(20, ct);
-        }
-    }
+    /// <summary>Spec #617: the old hand-rolled sampling loop now rides the shared <see cref="Wait"/> helper —
+    /// the magic-ms deadline becomes a <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat.
+    /// Cancellation still surfaces as <see cref="OperationCanceledException"/>, the deadline as <see cref="TimeoutException"/>.</summary>
+    private static Task WaitUntilAsync(Func<bool> condition, CancellationToken ct, int timeoutMs = 5_000)
+        => Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs), ct);
 
     private static byte[] Udp(IPAddress src, int srcPort, IPAddress dst, int dstPort)
     {

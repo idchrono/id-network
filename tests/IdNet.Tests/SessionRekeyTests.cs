@@ -113,7 +113,7 @@ public class SessionRekeyTests
         Assert.True(SessionCipher.ForDatagrams(fresh.Send).TryOpen(sealedNow, out _));
         Assert.False(SessionCipher.ForDatagrams(old.Send).TryOpen(sealedNow, out _));
 
-        await Task.Delay(600);
+        await Task.Delay(600);  // a documented margin beat
         Assert.False(plane.TryOpen(peerOld.Seal([6]), out _)); // grace over
         Assert.True(plane.TryOpen(peerNew.Seal([7]), out _));
     }
@@ -380,17 +380,17 @@ public class SessionRekeyTests
         return pkt;
     }
 
+    /// <summary>Spec #617: rides the shared <see cref="Wait"/> helper — the magic-ms deadline becomes a
+    /// <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat; the `what` still names the wait on failure.</summary>
     private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs, string what)
     {
-        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (!condition())
+        try
         {
-            if (DateTime.UtcNow > deadline)
-            {
-                throw new TimeoutException($"condition not met in time: {what}");
-            }
-
-            await Task.Delay(20);
+            await Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs));
+        }
+        catch (TimeoutException)
+        {
+            throw new TimeoutException($"condition not met in time: {what}");
         }
     }
 

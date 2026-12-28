@@ -144,7 +144,7 @@ public class JoinLinkTests
     }
 
     [Fact]
-    public void IsLive_Is_Non_Consuming_And_Tracks_Expiry()
+    public async Task IsLive_Is_Non_Consuming_And_Tracks_Expiry()
     {
         var store = new JoinLinkStore();
         var (token, _) = store.Create(Cfg(), ttl: TimeSpan.FromMilliseconds(80));
@@ -156,7 +156,7 @@ public class JoinLinkTests
         Assert.False(store.IsLive(token)); // redeemed -> dead
         Thread.Sleep(120);
         var (expired, _) = store.Create(Cfg("c-late"), ttl: TimeSpan.FromMilliseconds(10));
-        Thread.Sleep(120);
+        await Wait.UntilAsync(() => !store.IsLive(expired), TimingBudget.Beat(6)); // the old 120 ms sleep past the 10 ms TTL — wait for the lazy expiry instead
         Assert.False(store.IsLive(expired)); // expired -> dead (without consuming)
     }
 

@@ -355,11 +355,7 @@ public class BackupWebApiTests : IAsyncLifetime
         try
         {
             var first = http.SendAsync(Req(HttpMethod.Post, "/api/backups"));
-            var deadline = DateTime.UtcNow.AddSeconds(10);
-            while (!gated.Running && DateTime.UtcNow < deadline)
-            {
-                await Task.Delay(10);
-            }
+            await Wait.UntilAsync(() => gated.Running, TimingBudget.Beat(500)); // the old 10 s deadline as a ratio of the 20 ms sampling beat
 
             Assert.True(gated.Running, "the gated run should be in flight");
 

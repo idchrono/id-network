@@ -15,9 +15,9 @@ namespace IdNet.Tests;
 /// fixture pattern), so the Bearer header, the token comparison and the 401 are all production code. The token file
 /// is staged by redirecting <see cref="ConfigPaths.OverrideDirectory"/> at the fixture's temp dir for the duration
 /// of one command (save/restore like CliHelpTests; env writes save/restore like UnixTokenFileTests — process-global
-/// state, hence the serialized engine-session collection). The idle app never connects, so NoClientPlatform — the
+/// state, hence the serialized engine-shared collection). The idle app never connects, so NoClientPlatform — the
 /// DesktopApp default — is never asked for a TUN.</summary>
-[Collection("engine-session")]
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public class OneShotTokenFallbackTests : IAsyncLifetime, IDisposable
 {
     private const string Binary = "idnet-client-test";

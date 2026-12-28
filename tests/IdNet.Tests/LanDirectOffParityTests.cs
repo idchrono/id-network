@@ -22,19 +22,11 @@ public class LanDirectOffParityTests
         return pkt;
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 15_000)
-    {
-        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (!condition())
-        {
-            if (DateTime.UtcNow > deadline)
-            {
-                throw new TimeoutException("condition not met in time");
-            }
-
-            await Task.Delay(20);
-        }
-    }
+    /// <summary>Spec #617: the old hand-rolled sampling loop now rides the shared <see cref="Wait"/> helper —
+    /// the magic-ms deadline becomes a <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat
+    /// (plus the load floor, so the ceiling only ever widens).</summary>
+    private static Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 15_000)
+        => Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs));
 
     [Fact]
     public async Task Direct_Off_Declares_Nothing_And_Dials_Nothing()
@@ -65,7 +57,7 @@ public class LanDirectOffParityTests
         obsA.Write(FakeIpv4(b.OverlayIp!, "parity-1", src: a.OverlayIp));
         obsA.Write(FakeIpv4(b.OverlayIp!, "parity-2", src: a.OverlayIp));
         var arrived = await gotB.Task.WaitAsync(TimeSpan.FromSeconds(15), cts.Token);
-        await Task.Delay(300); // let any stray direct attempt happen — there must be none
+        await Task.Delay(300); // margin beat — let any stray direct attempt happen — there must be none
 
         Assert.Equal(0, a.DirectFramesSent); // zero frames toward any candidate — the pinned off-state contract
         Assert.True(a.UdpFramesSent > relayBefore); // relay-only: today's exact path

@@ -22,7 +22,7 @@ namespace IdNet.Tests;
 /// ports for deterministic transient failures (refused dial), an in-process CoordinationServer that "comes back" on reserved ports for the
 /// self-heal-until-Connected proof, and a live server rejecting an unregistered identity for the fatal class. The injected ~ms-to-2 s
 /// backoff schedules keep every test off production's capped-30 s curve.</summary>
-[Collection("engine-session")] // runs real Engines that log to the process-wide AppLog — serialized with DnsWishIntegrationTests, which counts lines there (same reason as EngineConnectFailureTests)
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public sealed class DesiredConnectionSupervisorTests
 {
     /// <summary>The incident scenario end-to-end: a start-up restore whose registration fails transiently against a dead port self-heals by itself.
@@ -49,15 +49,15 @@ public sealed class DesiredConnectionSupervisorTests
         fx.App.ConnectionState.MarkConnected(p.Id);
         Assert.Null(fx.App.TryRestoreConnection(connectAlreadyRequested: false)); // request accepted (validation passed) — registration dies asynchronously against the dead port
 
-        await ControlClient.WaitUntilAsync(() => Volatile.Read(ref transientFailures) >= 1 && fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the initial restore attempt died on the refused dial (a failure event implies its TUN was created — no separate count assertion: at a constant 2 ms schedule a first retry may already be in flight by now)
+        await Wait.UntilAsync(() => Volatile.Read(ref transientFailures) >= 1 && fx.App.Engine.State == TunnelState.Idle, TimingBudget.Beat(1000)); // the initial restore attempt died on the refused dial (a failure event implies its TUN was created — no separate count assertion: at a constant 2 ms schedule a first retry may already be in flight by now)
 
         var retryLinesBefore = RetryLineCount();
-        await Task.Delay(50); // let several backoff retries land against the still-dead port FIRST (constant 2 ms schedule ⇒ many fit in this window) — "repeated" below is then a deterministic lower bound, not a race with server bind time
+        await Wait.UntilAsync(() => RetryLineCount() - retryLinesBefore >= 2, TimingBudget.Beat(500)); // the repeated backoff attempts really land against the still-dead port FIRST (constant 2 ms schedule ⇒ many fit) — "repeated" below is then a deterministic lower bound, not a race with server bind time
 
         var server = MeshServerFixture.Create(networks, clients, serverKey, tcpPort, udpPort); // THE environment change: the coordination server comes back on exactly those ports (the 2026-10-20 incident's "server returns" moment)
         try
         {
-            await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Connected, CancellationToken.None, 30_000); // a supervisor retry registered against it — no human in between
+            await Wait.UntilAsync(() => fx.App.Engine.State == TunnelState.Connected, TimingBudget.Beat(1500)); // a supervisor retry registered against it — no human in between
 
             Assert.True(fx.Platform.TunCreations >= 2); // at least one attempt beyond the initial restore
             var retries = RetryLineCount() - retryLinesBefore;
@@ -80,20 +80,20 @@ public sealed class DesiredConnectionSupervisorTests
         var p = fx.App.AddProfile(new Profile { Name = "unknown", Host = "127.0.0.1", TcpPort = server.Server.TcpPort, UdpPort = server.Server.UdpPort, ServerPubHex = cfg.ServerPubHex, NodeKeyHex = new string('a', 64), Network = cfg.Network });
 
         Assert.Null(fx.App.RequestConnect(p)); // a NON-restore entry point: the request passes validation and is handed to the engine — the rejection arrives asynchronously
-        await ControlClient.WaitUntilAsync(() => Volatile.Read(ref fatalFailures) >= 1 && fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000);
+        await Wait.UntilAsync(() => Volatile.Read(ref fatalFailures) >= 1 && fx.App.Engine.State == TunnelState.Idle, TimingBudget.Beat(1000));
 
         Assert.Equal($"error: {IdNet.Core.Mesh.MeshNode.HandshakeRefusedMessage}", fx.App.Engine.Status); // the server drops an unknown key's handshake silently (plan per-client-keys) — the status line carries MeshNode's refusal text verbatim
         var stopLines = () => AppLog.Snapshot().Split('\n').Count(l => l.Contains("desired connect will not retry (fatal):"));
-        await ControlClient.WaitUntilAsync(() => stopLines() >= 1, CancellationToken.None, 20_000); // the supervisor's evaluation runs on its own task after this wake-up — wait for it before counting (AC "reason visible in log")
+        await Wait.UntilAsync(() => stopLines() >= 1, TimingBudget.Beat(1000)); // the supervisor's evaluation runs on its own task after this wake-up — wait for it before counting (AC "reason visible in log")
         Assert.Equal(1, stopLines()); // logged ONCE for this generation — the reason rides along verbatim
         Assert.Contains(AppLog.Entries(), e => e.Message.StartsWith("desired connect will not retry (fatal):", StringComparison.Ordinal) && e.Level == IdNet.Core.Logging.LogLevel.Error); // a fatal stop does not heal by itself
 
-        await Task.Delay(300); // well past several backoff periods: a would-be retry had ample opportunity to fire if fatal did not stop it
+        await Wait.SettleAsync(TimingBudget.Beat(15), () => fx.Platform.TunCreations == 1); // well past several backoff periods (5 ms schedule): a would-be retry had ample opportunity to fire if fatal did not stop it — the settle fails at once if one does
         Assert.Equal(1, fx.Platform.TunCreations); // exactly ONE attempt per desire generation (AC) — nothing retried the rejection
 
         Assert.Null(fx.App.RequestConnect(p)); // fixing-then-connecting works again: a NEW user Connect starts a fresh generation…
-        await ControlClient.WaitUntilAsync(() => fx.Platform.TunCreations == 2 && fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // …and it is allowed to attempt (this one rejects too — the point is that nothing blocked user intent)
-        await ControlClient.WaitUntilAsync(() => stopLines() >= 2, CancellationToken.None, 20_000); // its rejection's evaluation lands on the supervisor's task after this wake-up — wait for it before counting
+        await Wait.UntilAsync(() => fx.Platform.TunCreations == 2 && fx.App.Engine.State == TunnelState.Idle, TimingBudget.Beat(1000)); // …and it is allowed to attempt (this one rejects too — the point is that nothing blocked user intent)
+        await Wait.UntilAsync(() => stopLines() >= 2, TimingBudget.Beat(1000)); // its rejection's evaluation lands on the supervisor's task after this wake-up — wait for it before counting
         Assert.Equal(2, stopLines()); // exactly once PER generation: gen-1's rejection logged its line when it landed; this fresh connect's own rejection logs a second one for ITS generation — "one per desire" not "one ever" (AC)
     }
 
@@ -112,13 +112,13 @@ public sealed class DesiredConnectionSupervisorTests
 
         var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort()); // a refused dial — the transient class
         Assert.Null(fx.App.RequestConnect(p));
-        await ControlClient.WaitUntilAsync(() => Volatile.Read(ref transientFailures) >= 1 && fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // first attempt failed; the next one is now parked a full 2 s out (or is being scheduled by this very wake-up — either way it cannot be in flight yet)
+        await Wait.UntilAsync(() => Volatile.Read(ref transientFailures) >= 1 && fx.App.Engine.State == TunnelState.Idle, TimingBudget.Beat(1000)); // first attempt failed; the next one is now parked a full 2 s out (or is being scheduled by this very wake-up — either way it cannot be in flight yet)
 
         int attemptsAtDisconnect = fx.Platform.TunCreations; // == 1: the user's attempt — the parked retry's deadline is 2 s out, and the snapshot-to-press span below is microseconds, so no attempt can fire inside it
         fx.App.RequestDisconnect(); // the user's explicit "no longer wanted" — synchronous desire clear + generation bump kills whatever is pending
         Assert.False(fx.App.ConnectionState.ConnectOnStart); // the desire is gone at the press itself: next start stays idle
 
-        await Task.Delay(2_500); // past the parked retry's 2 s deadline + headroom: a would-be retry had ample opportunity to fire if it were not cancelled
+        await Wait.SettleAsync(TimingBudget.Beat(125), () => fx.Platform.TunCreations == attemptsAtDisconnect && !fx.App.ConnectionState.ConnectOnStart); // past the parked retry's 2 s deadline + headroom (2 s schedule × 1.25): a would-be retry had ample opportunity to fire if it were not cancelled — the settle fails at the first attempt or resurrected desire
         Assert.Equal(attemptsAtDisconnect, fx.Platform.TunCreations); // no attempt fired AFTER the disconnect (AC) — and none can from here on until a new user Connect
         Assert.False(fx.App.ConnectionState.ConnectOnStart); // and the desire never came back during the window — a superseded act must not resurrect it (#589)
     }
@@ -141,7 +141,7 @@ public sealed class DesiredConnectionSupervisorTests
 
         var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
         Assert.Null(fx.App.RequestConnect(p)); // generation 1 — the desire marks
-        await ControlClient.WaitUntilAsync(() => Volatile.Read(ref transientFailures) >= 1 && fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000);
+        await Wait.UntilAsync(() => Volatile.Read(ref transientFailures) >= 1 && fx.App.Engine.State == TunnelState.Idle, TimingBudget.Beat(1000));
 
         // #351: a different-device import REPLACES the profile — the desire dies with it and the generation bumps,
         // synchronously and with no engine involvement (an explicit Disconnect's async teardown would race the
@@ -165,10 +165,10 @@ public sealed class DesiredConnectionSupervisorTests
         Assert.Null(fx.App.RequestConnect(p, expectedDesireGeneration: 1));
         Assert.False(fx.App.ConnectionState.ConnectOnStart); // the guard skipped the mark — synchronously, at the call itself
 
-        await ControlClient.WaitUntilAsync(() => Volatile.Read(ref transientFailures) >= 2 && fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the act's own attempt died on the dead port and settled
+        await Wait.UntilAsync(() => Volatile.Read(ref transientFailures) >= 2 && fx.App.Engine.State == TunnelState.Idle, TimingBudget.Beat(1000)); // the act's own attempt died on the dead port and settled
 
         int tunCreations = fx.Platform.TunCreations;
-        await Task.Delay(300); // 7× the backoff: a resurrected desire would pace several retries by now
+        await Wait.SettleAsync(TimingBudget.Beat(15), () => fx.Platform.TunCreations == tunCreations && !fx.App.ConnectionState.ConnectOnStart); // 7× the 40 ms backoff: a resurrected desire would pace several retries by now — the settle fails at the first one
         Assert.Equal(tunCreations, fx.Platform.TunCreations); // no attempt followed the act — the replaced desire stays dead (AC)
         Assert.False(fx.App.ConnectionState.ConnectOnStart); // the desire never came back
     }
@@ -184,14 +184,14 @@ public sealed class DesiredConnectionSupervisorTests
 
         var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
         Assert.Null(fx.App.RequestConnect(p));
-        await ControlClient.WaitUntilAsync(() => Volatile.Read(ref transientFailures) >= 1 && fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // a retry is now pending at +1 s
+        await Wait.UntilAsync(() => Volatile.Read(ref transientFailures) >= 1 && fx.App.Engine.State == TunnelState.Idle, TimingBudget.Beat(1000)); // a retry is now pending at +1 s
 
         int attemptsAtTeardown = fx.Platform.TunCreations;
         fx.App.Engine.Shutdown(); // ClientHost's teardown order: engine first…
         fx.App.Dispose();         // …app second — the supervisor's token cancels silently, race-free against that shutdown (any racing wake-up dies on its own cancellation checks)
 
         Assert.True(fx.App.DesiredSupervisorStopped); // test seam: from here on no retry can fire, whatever events still arrive
-        await Task.Delay(1_200); // past the pending backoff deadline — nothing may have fired after teardown (AC "Dispose likewise leaves no live task")
+        await Wait.SettleAsync(TimingBudget.Beat(60), () => fx.Platform.TunCreations == attemptsAtTeardown); // past the pending backoff deadline (1 s schedule + 200 ms headroom) — nothing may have fired after teardown (AC "Dispose likewise leaves no live task"); the settle fails at once if something does
         Assert.Equal(attemptsAtTeardown, fx.Platform.TunCreations);
 
         try { Directory.Delete(fx.Dir, true); } catch { /* temp cleanup */ }
@@ -213,7 +213,7 @@ public sealed class DesiredConnectionSupervisorTests
 
         var desired = fx.AddDeadProfile("wanted", FreeLoopbackPort());
         Assert.Null(fx.App.RequestConnect(desired)); // desire now names it…
-        await ControlClient.WaitUntilAsync(() => Volatile.Read(ref transientFailures) >= 1 && fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // first attempt failed; the next one is now parked a full 2 s out (or is being scheduled by this very wake-up — either way it cannot be in flight yet)
+        await Wait.UntilAsync(() => Volatile.Read(ref transientFailures) >= 1 && fx.App.Engine.State == TunnelState.Idle, TimingBudget.Beat(1000)); // first attempt failed; the next one is now parked a full 2 s out (or is being scheduled by this very wake-up — either way it cannot be in flight yet)
 
         int attemptsAtReplace = fx.Platform.TunCreations; // == 1: the user's attempt — the parked retry's deadline is 2 s out, and the snapshot-to-import span below is microseconds, so no attempt can fire inside it
         // …and the user imports a DIFFERENT device — #351 replaces the one profile: the desire keyed to the replaced
@@ -233,7 +233,7 @@ public sealed class DesiredConnectionSupervisorTests
         Assert.NotEqual(desired.Id, replaced.Id);
         Assert.False(fx.App.ConnectionState.ConnectOnStart); // the desire is gone at the import itself: synchronously cleared, before any window below can race it
 
-        await Task.Delay(2_500); // past the parked retry's 2 s deadline + headroom: a would-be retry had ample opportunity to fire if it were not stopped
+        await Wait.SettleAsync(TimingBudget.Beat(125), () => fx.Platform.TunCreations == attemptsAtReplace && !fx.App.ConnectionState.ConnectOnStart); // past the parked retry's 2 s deadline + headroom (2 s schedule × 1.25): a would-be retry had ample opportunity to fire if it were not stopped — the settle fails at the first attempt or resurrected desire
         Assert.Equal(attemptsAtReplace, fx.Platform.TunCreations); // nothing fired AFTER the replacement (AC) — an in-place re-import would have kept the desire; this one replaced its target
         Assert.False(fx.App.ConnectionState.ConnectOnStart); // and the desire never came back during the window — a superseded act must not resurrect it (#589's guard, product side)
     }
@@ -261,7 +261,7 @@ public sealed class DesiredConnectionSupervisorTests
         var a = fx.App.AddProfile(new Profile { Name = "alpha", Host = "127.0.0.1", TcpPort = FreeLoopbackPort(), UdpPort = FreeLoopbackPort(), ServerPubHex = ControlClient.ServerPubHexPlaceholder, NodeKeyHex = new string('b', 64), Network = NetworkInfo.DefaultNetworkId });
 
         Assert.Null(fx.App.RequestConnect(a)); // desire names A; its registration dies on the refused dial
-        await ControlClient.WaitUntilAsync(() => Volatile.Read(ref transientFailures) >= 1 && fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000);
+        await Wait.UntilAsync(() => Volatile.Read(ref transientFailures) >= 1 && fx.App.Engine.State == TunnelState.Idle, TimingBudget.Beat(1000));
 
         // #351: the user imports B's config — a DIFFERENT device replaces the one profile: A's desire dies with its
         // identity (cleared, not re-keyed) and the generation bump kills A's pending retry.
@@ -271,12 +271,12 @@ public sealed class DesiredConnectionSupervisorTests
 
         // …and the user connects with the new profile: a fresh generation retries B until its home comes up.
         Assert.Null(fx.App.RequestConnect(b)); // B dials its still-dead port and fails transiently too…
-        await ControlClient.WaitUntilAsync(() => Volatile.Read(ref transientFailures) >= 2 && fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000);
+        await Wait.UntilAsync(() => Volatile.Read(ref transientFailures) >= 2 && fx.App.Engine.State == TunnelState.Idle, TimingBudget.Beat(1000));
 
         var server = MeshServerFixture.Create(networks, clients, serverKey, bTcp, bUdp); // …then the environment changes: B's home comes up. From here on NOTHING in this test touches the app — only a supervisor retry for desire=B can reach Connected
         try
         {
-            await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Connected, CancellationToken.None, 30_000);
+            await Wait.UntilAsync(() => fx.App.Engine.State == TunnelState.Connected, TimingBudget.Beat(1500));
 
             Assert.Equal("beta", fx.App.Engine.ProfileLabel); // the session that came up is B's — the retargeted desire (AC), reached by a supervisor attempt: A's pending retry died with its generation and no user action followed the switch
             Assert.Equal(3, fx.Platform.TunCreations);        // exactly A#1 + the user's B#2 + ONE supervisor retry for B that connected — nothing retried the abandoned profile after the switch (no stale attempt could even fire: every post-switch decision resolves desire=B)
@@ -303,7 +303,7 @@ public sealed class DesiredConnectionSupervisorTests
         var a = fx.App.AddProfile(new Profile { Name = "alpha", Host = "127.0.0.1", TcpPort = aPort, UdpPort = aPort, ServerPubHex = ControlClient.ServerPubHexPlaceholder, NodeKeyHex = new string('a', 64), Network = NetworkInfo.DefaultNetworkId });
 
         Assert.Null(fx.App.RequestConnect(a));
-        await ControlClient.WaitUntilAsync(() => Volatile.Read(ref transientFailures) >= 1 && fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // A's retry is now pending at +1 s
+        await Wait.UntilAsync(() => Volatile.Read(ref transientFailures) >= 1 && fx.App.Engine.State == TunnelState.Idle, TimingBudget.Beat(1000)); // A's retry is now pending at +1 s
 
         var server = MeshServerFixture.Create(networks, clients, serverKey, FreeLoopbackPort(), FreeLoopbackPort()); // B's live home — ephemeral ports are fine here: the profile reads them from the fixture
         try
@@ -312,9 +312,9 @@ public sealed class DesiredConnectionSupervisorTests
             var b = fx.App.ImportConfig((cfgB with { TcpPort = server.Server.TcpPort, UdpPort = server.Server.UdpPort }).ToJson()); // #351: the user's new-device import REPLACES A — A's desire dies with it and the generation bump kills A's pending retry…
             Assert.Null(fx.App.RequestConnect(b)); // …then the user's own connect goes Connecting…
 
-            await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Connected, CancellationToken.None, 30_000); // …and settles Connected. Every StateChanged frame in between was a wake-up for the supervisor — all of them no-ops on the State gate (AC "zero actions while State ∈ {Connecting, Connected}")
+            await Wait.UntilAsync(() => fx.App.Engine.State == TunnelState.Connected, TimingBudget.Beat(1500)); // …and settles Connected. Every StateChanged frame in between was a wake-up for the supervisor — all of them no-ops on the State gate (AC "zero actions while State ∈ {Connecting, Connected}")
 
-            await Task.Delay(400); // let any stale events drain through the loop after Connected too
+            await Wait.SettleAsync(TimingBudget.Beat(20), () => fx.Platform.TunCreations == 2 && RetryLineCount() - retriesBefore == 0); // let any stale events drain through the loop after Connected too (400 ms) — the settle fails at once if an attempt or a retry line lands
             Assert.Equal(2, fx.Platform.TunCreations); // exactly A#1 + the user's B — NO supervisor attempt fired during or after that Connecting/Connected life (AC "no double-retry")
             var retries = RetryLineCount() - retriesBefore;
             Assert.Equal(0, retries); // …and none was even attempted: the one pending schedule died with its generation before it could fire
@@ -337,7 +337,7 @@ public sealed class DesiredConnectionSupervisorTests
         fx.App.ConnectionState.MarkConnected(p.Id);
         Assert.Null(fx.App.TryRestoreConnection(connectAlreadyRequested: false));
 
-        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Connected && fx.Platform.NatSetups >= 1, CancellationToken.None, 30_000); // the NAT seam rides the same session-start pump that lands Connected — wait for both, then assert exactness
+        await Wait.UntilAsync(() => fx.App.Engine.State == TunnelState.Connected && fx.Platform.NatSetups >= 1, TimingBudget.Beat(1500)); // the NAT seam rides the same session-start pump that lands Connected — wait for both, then assert exactness
         Assert.True(fx.App.Engine.ExitNode, "the restored session must carry the exit role baked from the process flag");
         Assert.Equal(1, fx.Platform.NatSetups); // the exit session ran the NAT path…
         Assert.Equal(0, fx.Platform.FullTunnels); // …and not the full-tunnel one
@@ -357,7 +357,7 @@ public sealed class DesiredConnectionSupervisorTests
         fx.App.ConnectionState.MarkConnected(p.Id); // no role flag this time — the desire is all the process carries
         Assert.Null(fx.App.TryRestoreConnection(connectAlreadyRequested: false));
 
-        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Connected && fx.Platform.FullTunnels >= 1, CancellationToken.None, 30_000); // same pump-order discipline as the exit-role sibling
+        await Wait.UntilAsync(() => fx.App.Engine.State == TunnelState.Connected && fx.Platform.FullTunnels >= 1, TimingBudget.Beat(1500)); // same pump-order discipline as the exit-role sibling
         Assert.False(fx.App.Engine.ExitNode); // every desktop connection is full tunnel unless the launch line says otherwise
         Assert.Equal(0, fx.Platform.NatSetups);
         Assert.Equal(1, fx.Platform.FullTunnels);
@@ -384,7 +384,7 @@ public sealed class DesiredConnectionSupervisorTests
 
         var p = fx.AddDeadProfile("storm", FreeLoopbackPort());
         Assert.Null(fx.App.RequestConnect(p)); // the first attempt is the user's — the supervisor only paces from the failure on
-        await ControlClient.WaitUntilAsync(() => steps.Count >= 6, CancellationToken.None, 20_000); // six scheduled steps ⇒ five supervisor attempts have already fired
+        await Wait.UntilAsync(() => steps.Count >= 6, TimingBudget.Beat(1000)); // six scheduled steps ⇒ five supervisor attempts have already fired
 
         lock (steps)
         {
@@ -428,18 +428,18 @@ public sealed class DesiredConnectionSupervisorTests
 
         var p = fx.AddDeadProfile("pacer", FreeLoopbackPort());
         Assert.Null(fx.App.RequestConnect(p));
-        await ControlClient.WaitUntilAsync(() => attempts.Count >= 3, CancellationToken.None, 20_000);
+        await Wait.UntilAsync(() => attempts.Count >= 3, TimingBudget.Beat(1000));
         Assert.Equal([1, 2, 3], attempts.ToArray().Take(3).ToArray()); // pacing really climbed before the press
 
         Assert.Null(fx.App.RequestConnect(p)); // the user's press = fresh generation: any pending wait dies and the counter resets
         int tailAtReset = 0; // the pacing tail the wait's condition pinned at the moment it turned true (#605: no fixed re-read window can race the next enqueue)
-        await ControlClient.WaitUntilAsync(() =>
+        await Wait.UntilAsync(() =>
         {
             var seen = attempts.ToArray();
             if (seen.Length <= 3 || seen[^1] != 1) { return false; }
             tailAtReset = seen[^1];
             return true;
-        }, CancellationToken.None, 20_000);
+        }, TimingBudget.Beat(1000));
         Assert.Equal(1, tailAtReset); // pacing restarted at the first step for the new generation (AC) — the value the wait itself observed, not a later re-read
     }
 

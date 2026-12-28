@@ -16,7 +16,7 @@ namespace IdNet.Tests;
 /// last one was full tunnel; cleared when the next session starts. These run the real DesktopApp/Engine over the mesh fixture
 /// with a fake platform (the DesktopAlwaysSealedTests pattern) — GetState() serialized with the API's own options IS the
 /// GET /api/state body (TunnelApi renders the identical projection).</summary>
-[Collection("engine-session")] // real Engines against a live CoordinationServer — serialized with the other engine classes
+[Collection("engine-session")] // runs a real Engine/DesktopApp but shares no process-wide static (spec #617 inventory) — the engine-only lane
 public sealed class ExitRoleStateTests
 {
     [Fact]

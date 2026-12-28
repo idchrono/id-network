@@ -111,8 +111,11 @@ public class TunDnsResponderTests
         return new TunDnsResponder(directory, forwarder, sink.Write, pins, diag, null, onForwardedAnswer);
     }
 
-    /// <summary>Consumes <paramref name="queries"/> one by one and waits until the responder wrote that many answers.</summary>
-    private static void ConsumeAll(TunDnsResponder r, Sink sink, IEnumerable<byte[]> queries)
+    /// <summary>Consumes <paramref name="queries"/> one by one and waits until the responder wrote that many answers.
+    /// Spec #617: the old Thread.Sleep sampling loop rides the shared <see cref="Wait"/> helper — the 10 s deadline
+    /// becomes a <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat; a miss throws rather than reaching
+    /// the old assert (the test fails either way).</summary>
+    private static async Task ConsumeAll(TunDnsResponder r, Sink sink, IEnumerable<byte[]> queries)
     {
         var expected = 0;
         foreach (var q in queries)
@@ -121,24 +124,11 @@ public class TunDnsResponderTests
             expected++;
         }
 
-        var deadline = DateTime.UtcNow.AddSeconds(10);
-        while (true)
-        {
-            lock (sink.All)
-            {
-                if (sink.All.Count >= expected)
-                {
-                    return;
-                }
-            }
-
-            Assert.True(DateTime.UtcNow < deadline, "the responder did not answer every query in time");
-            Thread.Sleep(10);
-        }
+        await Wait.UntilAsync(() => { lock (sink.All) { return sink.All.Count >= expected; } }, TimingBudget.Beat(500));
     }
 
     [Fact]
-    public void A_Query_Burst_Logs_No_Per_Query_Success_Lines()
+    public async Task A_Query_Burst_Logs_No_Per_Query_Success_Lines()
     {
         // plan log-levels-serilog (task 08): successful answers (zone, DoH, pinned provider) are never logged per query.
         var sink = new Sink();
@@ -146,7 +136,7 @@ public class TunDnsResponderTests
         using var doh = DohClient(AnswerIp, out _);
         using var r = Responder(sink, doh, pinned: "doh.test", pinnedIps: [IPAddress.Parse("198.51.100.53")], diag: diag.Enqueue);
 
-        ConsumeAll(r, sink, Enumerable.Range(0, 30).Select(i => (i % 3) switch
+        await ConsumeAll(r, sink, Enumerable.Range(0, 30).Select(i => (i % 3) switch
         {
             0 => DnsWire.BuildQuery((ushort)i, $"host{i}.example.com", DnsWire.TypeA),
             1 => DnsWire.BuildQuery((ushort)i, i % 2 == 0 ? "alice-pc.work.idnet" : "ghost.work.idnet", DnsWire.TypeA),
@@ -157,21 +147,21 @@ public class TunDnsResponderTests
     }
 
     [Fact]
-    public void A_Failure_Burst_Logs_One_Throttled_Line()
+    public async Task A_Failure_Burst_Logs_One_Throttled_Line()
     {
         var sink = new Sink();
         var diag = new System.Collections.Concurrent.ConcurrentQueue<string>();
         using var doh = DohClient(AnswerIp, out _, HttpStatusCode.InternalServerError);
         using var r = Responder(sink, doh, diag: diag.Enqueue);
 
-        ConsumeAll(r, sink, Enumerable.Range(0, 20).Select(i => DnsWire.BuildQuery((ushort)i, $"host{i}.example.com", DnsWire.TypeA)));
+        await ConsumeAll(r, sink, Enumerable.Range(0, 20).Select(i => DnsWire.BuildQuery((ushort)i, $"host{i}.example.com", DnsWire.TypeA)));
 
         var line = Assert.Single(diag); // 20 SERVFAILs inside one 30 s window -> one line; the rest wait for the next emission
         Assert.Contains("SERVFAIL (DoH failed", line);
     }
 
     [Fact] // plan dns-forwarding #135: a mixed list answers foreign names on the PLAIN transport, protect() and all
-    public void Mixed_List_Plain_Entry_Answers_On_Protected_Sockets_And_Pins_Stay_Explicit()
+    public async Task Mixed_List_Plain_Entry_Answers_On_Protected_Sockets_And_Pins_Stay_Explicit()
     {
         using var server = new FakePlainDnsServer();
         server.UdpAct = (query, _) => DnsWire.TryParseQuery(query, out var id, out var name, out var qtype, out bool _)
@@ -195,7 +185,7 @@ public class TunDnsResponderTests
         };
         using var r = new TunDnsResponder(new MeshDeviceDirectory(() => peers), forwarder, sink.Write, pins);
 
-        ConsumeAll(r, sink, [
+        await ConsumeAll(r, sink, [
             DnsWire.BuildQuery(1, "foreign.example", DnsWire.TypeA),   // → plain transport
             DnsWire.BuildQuery(2, "doh.test", DnsWire.TypeA),          // → pin map, no dial
             DnsWire.BuildQuery(3, "127.0.0.1", DnsWire.TypeA),         // the plain address is NOT a guard name — forwarded
@@ -373,13 +363,13 @@ public class TunDnsResponderTests
     }
 
     [Fact]
-    public void Zone_Match_Needs_A_Label_Boundary_Foreign_Lookalikes_Go_Over_Doh()
+    public async Task Zone_Match_Needs_A_Label_Boundary_Foreign_Lookalikes_Go_Over_Doh()
     {
         var sink = new Sink();
         using var doh = DohClient(AnswerIp, out var requests);
         using var r = Responder(sink, doh);
 
-        ConsumeAll(r, sink, [
+        await ConsumeAll(r, sink, [
             DnsWire.BuildQuery(1, "foo.rapidnet", DnsWire.TypeA),       // ends in the zone's letters — a foreign label
             DnsWire.BuildQuery(2, "corpidnet", DnsWire.TypeA),
             DnsWire.BuildQuery(3, "alice-pc.net.idnet", DnsWire.TypeA), // a member in the zone
@@ -430,7 +420,7 @@ public class TunDnsResponderTests
         }
 
         await ControlClient.WaitUntilAsync(() => Volatile.Read(ref entered) >= 32, CancellationToken.None, timeoutMs: 10_000);
-        await Task.Delay(200); // a 33rd resolution would have reached the provider by now
+        await Task.Delay(200); // margin beat — a 33rd resolution would have reached the provider by now
         Assert.Equal(32, Volatile.Read(ref entered));
         Assert.Equal(68, r.DroppedQueries);
 
@@ -514,7 +504,7 @@ public class TunDnsResponderTests
     }
 
     [Fact]
-    public void The_Pin_Map_Answers_Every_Provider_Host_Not_Just_One()
+    public async Task The_Pin_Map_Answers_Every_Provider_Host_Not_Just_One()
     {
         // AC (#131): with an ordered multi-provider list the recursion guard must cover EVERY provider host, not
         // just the first one — each answers from its own pin, none of them touches DoH.
@@ -531,42 +521,32 @@ public class TunDnsResponderTests
 
         // One sink collects everything — read answers BY INDEX (WaitFor returns the last write, which races with
         // the next answer when one responder handles several queries).
-        byte[] Await(int n)
+        async Task<byte[]> Await(int n)
         {
-            var deadline = DateTime.UtcNow.AddSeconds(5);
-            while (true)
-            {
-                lock (sink.All)
-                {
-                    if (sink.All.Count >= n)
-                    {
-                        return sink.All[n - 1];
-                    }
-                }
-
-                Assert.True(DateTime.UtcNow < deadline, $"the responder did not write answer #{n} in time");
-                Thread.Sleep(10);
-            }
+            // Spec #617: the old Thread.Sleep sampling loop rides the shared typed Wait helper — the 5 s deadline
+            // becomes a TimingBudget.Beat ratio of the 20 ms sampling beat; a miss throws rather than reaching the
+            // old assert (the test fails either way).
+            return await Wait.UntilAsync<byte[]>(() => { lock (sink.All) { return sink.All.Count >= n ? sink.All[n - 1] : null; } }, _ => true, TimingBudget.Beat(250));
         }
 
         Assert.True(r.Consume(QueryPacket(new IPEndPoint(IPAddress.Parse("192.168.1.50"), 5), DnsWire.BuildQuery(0x16, "dns.test", DnsWire.TypeA))));
-        var (_, rcode, name, answers) = ParseDnsResponse(Await(1));
+        var (_, rcode, name, answers) = ParseDnsResponse(await Await(1));
         Assert.Equal(DnsWire.RcodeNoError, rcode);
         Assert.Equal("dns.test", name);
         Assert.Equal(pin1, Assert.Single(answers).A);
         Assert.Equal(300, Assert.Single(answers).Ttl);
 
         Assert.True(r.Consume(QueryPacket(new IPEndPoint(IPAddress.Parse("192.168.1.50"), 6), DnsWire.BuildQuery(0x17, "adguard.test", DnsWire.TypeA))));
-        (_, rcode, name, answers) = ParseDnsResponse(Await(2));
+        (_, rcode, name, answers) = ParseDnsResponse(await Await(2));
         Assert.Equal(pin2, Assert.Single(answers).A); // the SECOND provider host — the whole point of the map
 
         Assert.True(r.Consume(QueryPacket(new IPEndPoint(IPAddress.Parse("192.168.1.50"), 7), DnsWire.BuildQuery(0x18, "broken.test", DnsWire.TypeA))));
-        (_, rcode, _, _) = ParseDnsResponse(Await(3));
+        (_, rcode, _, _) = ParseDnsResponse(await Await(3));
         Assert.Equal(DnsWire.RcodeServFail, rcode); // known host, empty pin: fail fast, never recurse
 
         Assert.Empty(requests); // none of the pin answers went over DoH — and unknown names still would
         Assert.True(r.Consume(QueryPacket(new IPEndPoint(IPAddress.Parse("192.168.1.50"), 8), DnsWire.BuildQuery(0x19, "www.example.com", DnsWire.TypeA))));
-        (_, rcode, _, answers) = ParseDnsResponse(Await(4));
+        (_, rcode, _, answers) = ParseDnsResponse(await Await(4));
         Assert.Equal(AnswerIp, Assert.Single(answers).A); // foreign names keep flowing through the forwarder
     }
 
@@ -623,7 +603,7 @@ public class TunDnsResponderTests
     // ---- the onForwardedAnswer observation hook (plan android-dns-observation #160) -------------------------
 
     [Fact]
-    public void Forwarded_Answer_Feeds_The_Observer_With_Name_Ips_And_The_Longest_Ttl()
+    public async Task Forwarded_Answer_Feeds_The_Observer_With_Name_Ips_And_The_Longest_Ttl()
     {
         var sink = new Sink();
         var seen = new List<(string Name, IReadOnlyList<IPAddress> Ips, int Ttl)>();
@@ -640,7 +620,7 @@ public class TunDnsResponderTests
         using var doh = new DohClient(DohUrl, TimeSpan.FromSeconds(2), retries: 0, useSocketMark: false, diag: null, handler);
         using var r = Responder(sink, doh, onForwardedAnswer: (n, ips, ttl) => { lock (seen) { seen.Add((n, ips, ttl)); } });
 
-        ConsumeAll(r, sink, [DnsWire.BuildQuery(1, "forwarded.example", DnsWire.TypeA)]);
+        await ConsumeAll(r, sink, [DnsWire.BuildQuery(1, "forwarded.example", DnsWire.TypeA)]);
 
         var rec = Assert.Single(seen);
         Assert.Equal("forwarded.example", rec.Name);
@@ -649,7 +629,7 @@ public class TunDnsResponderTests
     }
 
     [Fact]
-    public void Zone_And_Pinned_Host_Answers_Never_Feed_The_Observer()
+    public async Task Zone_And_Pinned_Host_Answers_Never_Feed_The_Observer()
     {
         var sink = new Sink();
         var seen = new List<string>();
@@ -657,7 +637,7 @@ public class TunDnsResponderTests
         using var r = Responder(sink, doh, pinned: "doh.test", pinnedIps: [IPAddress.Parse("198.51.100.53")],
             onForwardedAnswer: (n, _, _) => { lock (seen) { seen.Add(n); } });
 
-        ConsumeAll(r, sink, [
+        await ConsumeAll(r, sink, [
             DnsWire.BuildQuery(1, "alice-pc.work.idnet", DnsWire.TypeA), // zone answer — the mesh is not an observation
             DnsWire.BuildQuery(2, "doh.test", DnsWire.TypeA),            // the recursion-guard answer is not a forward either
         ]);
@@ -669,7 +649,7 @@ public class TunDnsResponderTests
     }
 
     [Fact]
-    public void Servfail_And_No_A_Answers_Never_Feed_The_Observer()
+    public async Task Servfail_And_No_A_Answers_Never_Feed_The_Observer()
     {
         var sink = new Sink();
         var seen = new List<string>();
@@ -687,7 +667,7 @@ public class TunDnsResponderTests
         using var doh = new DohClient(DohUrl, TimeSpan.FromSeconds(2), retries: 0, useSocketMark: false, diag: null, handler);
         using var r = Responder(sink, doh, onForwardedAnswer: (n, _, _) => { lock (seen) { seen.Add(n); } });
 
-        ConsumeAll(r, sink, [
+        await ConsumeAll(r, sink, [
             DnsWire.BuildQuery(1, "noanswer.example", DnsWire.TypeA),
             DnsWire.BuildQuery(2, "dead.example", DnsWire.TypeA),
         ]);
@@ -699,19 +679,19 @@ public class TunDnsResponderTests
     }
 
     [Fact]
-    public void An_Observer_Fault_Still_Delivers_The_Reply()
+    public async Task An_Observer_Fault_Still_Delivers_The_Reply()
     {
         var sink = new Sink();
         using var doh = DohClient(AnswerIp, out _);
         using var r = Responder(sink, doh, onForwardedAnswer: (_, _, _) => throw new InvalidOperationException("observer blew up"));
 
-        ConsumeAll(r, sink, [DnsWire.BuildQuery(1, "host.example", DnsWire.TypeA)]);
+        await ConsumeAll(r, sink, [DnsWire.BuildQuery(1, "host.example", DnsWire.TypeA)]);
 
         Assert.Equal(AnswerIp.ToString(), ReadFirstA(sink.All[0]).FirstA); // observation is a side channel — the phone's reply is what matters
     }
 
     [Fact]
-    public void Spoofed_Transaction_Id_Never_Reaches_The_Stub()
+    public async Task Spoofed_Transaction_Id_Never_Reaches_The_Stub()
     {
         // spec #278: the provider answers with a foreign transaction id — the forwarder drops the answer before any
         // hand-off, and what the tunnel stub gets is the failure posture (SERVFAIL), never the spoofed address.
@@ -726,7 +706,7 @@ public class TunDnsResponderTests
         using var doh = new DohClient(DohUrl, TimeSpan.FromSeconds(2), retries: 0, useSocketMark: false, diag: null, handler);
         using var r = Responder(sink, doh);
 
-        ConsumeAll(r, sink, [DnsWire.BuildQuery(1, "host.example", DnsWire.TypeA)]);
+        await ConsumeAll(r, sink, [DnsWire.BuildQuery(1, "host.example", DnsWire.TypeA)]);
 
         var ipPacket = sink.All[0];
         var ihl = (ipPacket[0] & 0x0f) * 4;

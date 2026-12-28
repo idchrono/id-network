@@ -14,8 +14,8 @@ namespace IdNet.Tests;
 /// other message carries. Pure-parse facts run through <see cref="CliOptions.Parse"/> with the env seam; the
 /// exit-code proof runs through the real entry point <see cref="ClientHost.RunAsync"/>, whose platform stub
 /// refuses by name — reaching it would fail the test, so a clean exit 2 also proves the refusal happens before
-/// anything kernel-facing. Serialized in engine-session: the exit-code tests capture Console like the host suites.</summary>
-[Collection("engine-session")]
+/// anything kernel-facing. Serialized in engine-shared: the exit-code tests capture Console like the host suites.</summary>
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public class CliOptionsStrictTests
 {
     private const string Binary = "idnet-client-test";

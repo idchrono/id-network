@@ -215,7 +215,7 @@ public class AutoUpdatePathTests
 
         var baseline = LogBaseline();
         await fx.SeedOfferAsync(server.BaseUrl, Sha(payload)); // the SAME offer that applied by itself above…
-        await Task.Delay(500); // …gets a generous quiet window: an unattended run would have started immediately
+        await Task.Delay(500); // margin beat — …gets a generous quiet window: an unattended run would have started immediately
 
         Assert.Equal(UpdateService.Status.UpdateAvailable, fx.App.Updates.State); // state stays UpdateAvailable — waiting for the manual button
         Assert.Empty(fx.Restarts);                                                // nothing reached the install seam…
@@ -326,7 +326,7 @@ public class AutoUpdatePathTests
         svc.SourceProvider = () => server.BaseUrl;
         svc.ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.SignedJson(Newer, ("linux-x64", "idnet-client-linux-x64", Sha(payload))));
         await svc.CheckAsync();
-        await Task.Delay(300); // OFF: the offer just stands — no unattended run started behind anyone's back
+        await Task.Delay(300); // margin beat — OFF: the offer just stands — no unattended run started behind anyone's back
         Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State);
         Assert.Empty(installs);
 

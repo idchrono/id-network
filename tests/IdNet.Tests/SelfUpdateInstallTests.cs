@@ -12,7 +12,7 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>The self-update install + restart half (plan client-auto-update), verified without root and without ever restarting anything: the shared executable-path / leftover-cleanup logic, each platform's PURE restart planner (unit active → service manager vs not → re-exec with this process's own args — asserted through the documented seams ExecutablePathProvider / *ActiveProbe / RestartRunner), and real file operations against throwaway temp dirs only. A non-writable install path must yield an actionable error string, never a crash; real-machine self-update + restart stays on the manual-checks list.</summary>
-[Collection("config-paths")] // #319: the self-update ACL tests swap the process-wide WindowsSecretAcl.InstallDirApplierOverride (and flip the ServiceRuntime.IsServiceMode static) — serialized with ServiceInstallWindowsTests / WindowsSecretAclTests, which swap the same seams
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public class SelfUpdateInstallTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("idnet-selfupdate-").FullName;

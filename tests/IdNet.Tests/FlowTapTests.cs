@@ -228,18 +228,15 @@ public sealed class FlowTapTests
 
     private static async Task<bool> WaitFor(Func<bool> condition)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(10);
-        while (DateTime.UtcNow < deadline)
+        try
         {
-            if (condition())
-            {
-                return true;
-            }
-
-            await Task.Delay(50);
+            await Wait.UntilAsync(condition, TimingBudget.Beat(500)); // the old 10 s deadline as a ratio of the 20 ms sampling beat
+            return true;
         }
-
-        return false;
+        catch (TimeoutException)
+        {
+            return false; // the caller's assertions report what was missing
+        }
     }
 
     private sealed class Collector

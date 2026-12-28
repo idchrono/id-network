@@ -259,36 +259,42 @@ public class AdminTokenLogTests
     /// over the same file shares the WAL with the child (per-op pooled connections + busy timeout), so committed inserts show up live.</summary>
     private static async Task<List<LogEntry>> ReadEntriesAsync(string dbPath, string mustContain, int timeoutMs = 10_000)
     {
-        var deadline = Environment.TickCount64 + timeoutMs;
         SqliteLogStore? store = null;
         List<LogEntry> entries = [];
-        while (true)
+        try
         {
-            if (File.Exists(dbPath))
+            // Spec #617: the old poll-until-match-or-deadline loop now rides the shared Wait helper — the
+            // condition polls the child's log store (collecting what it has so far) and the budget is the old
+            // timeout as a ratio of the 20 ms sampling beat.
+            await Wait.UntilAsync(() =>
             {
-                try
+                if (File.Exists(dbPath))
                 {
-                    store ??= new SqliteLogStore(dbPath); // opens once the child has created the file; a momentary lock just retries below.
-                    entries = [.. store.Query()];
-                }
-                catch (Exception)
-                {
-                    // The child is still attaching its own store: poll again.
+                    try
+                    {
+                        store ??= new SqliteLogStore(dbPath); // opens once the child has created the file; a momentary lock just retries below.
+                        entries = [.. store.Query()];
+                    }
+                    catch (Exception)
+                    {
+                        // The child is still attaching its own store: poll again.
+                    }
+
+                    if (entries.Any(en => en.Message.Contains(mustContain, StringComparison.Ordinal)))
+                    {
+                        return true;
+                    }
                 }
 
-                if (entries.Any(en => en.Message.Contains(mustContain, StringComparison.Ordinal)))
-                {
-                    return entries;
-                }
-            }
-
-            if (Environment.TickCount64 >= deadline)
-            {
-                return entries; // let the caller's assertions report what was missing.
-            }
-
-            await Task.Delay(100);
+                return false;
+            }, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs));
         }
+        catch (TimeoutException)
+        {
+            // fall through: let the caller's assertions report what was missing.
+        }
+
+        return entries;
     }
 
     /// <summary>Runs the built idnet-server binary as a child process and captures its console output line by line (LogLevelConfigTests'
@@ -338,18 +344,15 @@ public class AdminTokenLogTests
 
         public async Task<bool> WaitOut(Func<string, bool> match, int timeoutMs)
         {
-            var deadline = Environment.TickCount64 + timeoutMs;
-            while (Environment.TickCount64 < deadline)
+            try
             {
-                if (_out.Any(match))
-                {
-                    return true;
-                }
-
-                await Task.Delay(50);
+                await Wait.UntilAsync(() => _out.Any(match), TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs));
+                return true;
             }
-
-            return false;
+            catch (TimeoutException)
+            {
+                return false; // the caller's assertions report what was missing
+            }
         }
 
         public List<string> OutSnapshot() => [.. _out];

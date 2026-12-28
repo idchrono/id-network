@@ -112,13 +112,9 @@ public sealed class ExitRttProbeTests
         await WaitUntilAsync(() => client2.GetPeers().Count(p => p.Gateway) == 2, 10_000);
         await WaitUntilAsync(() => client2.ExitRtt is { AvgMs: not null } r2 && r2.NodeIdHex == gw2.NodeIdHex, 15_000);
 
-        // …then watch: while the new exit answers, the old node never reappears in the snapshot.
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
-        while (DateTime.UtcNow < deadline)
-        {
-            Assert.NotEqual(gw1.NodeIdHex, client2.ExitRtt?.NodeIdHex);
-            await Task.Delay(50);
-        }
+        // …then watch: while the new exit answers, the old node never reappears in the snapshot — a settle over the
+        // 2 s window fails at once if the old node does reappear.
+        await Wait.SettleAsync(TimingBudget.Beat(100), () => gw1.NodeIdHex != client2.ExitRtt?.NodeIdHex, cts.Token);
     }
 
     /// <summary>No advertised gateway → no probes, and the snapshot is null: nothing may be measured or claimed.</summary>
@@ -186,17 +182,9 @@ public sealed class ExitRttProbeTests
         return gw;
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs)
-    {
-        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (!condition())
-        {
-            if (DateTime.UtcNow > deadline)
-            {
-                throw new TimeoutException("condition not met in time");
-            }
-
-            await Task.Delay(20);
-        }
-    }
+    /// <summary>Spec #617: the old hand-rolled sampling loop now rides the shared <see cref="Wait"/> helper —
+    /// the magic-ms deadline becomes a <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat
+    /// (plus the load floor, so the ceiling only ever widens).</summary>
+    private static Task WaitUntilAsync(Func<bool> condition, int timeoutMs)
+        => Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs));
 }

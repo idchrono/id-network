@@ -504,11 +504,7 @@ public class RoutingSettingsTests
             File.WriteAllText(path + ".tmp", """{"Rules":[{"Id":"r1","Kind":"domain","Match":"example\\.ru$","Action":"gateway","NodeId":"gw-3"}],"Default":"gw-2"}""");
             File.Move(path + ".tmp", path, overwrite: true);
 
-            var deadline = DateTime.UtcNow.AddSeconds(5); // watcher debounce is 150 ms — allow slow CI filesystems
-            while (r.Default != "gw-2" && DateTime.UtcNow < deadline)
-            {
-                await Task.Delay(50);
-            }
+            await Wait.UntilAsync(() => r.Default == "gw-2", TimingBudget.Beat(250)); // the watcher debounce is 150 ms — the old 5 s deadline as a ratio of the sampling beat, allow slow CI filesystems
 
             Assert.Equal("gw-2", r.Default); // the live store picked up the external edit…
             Assert.Equal(1, r.Policy.RuleCount); // …without a reconnect or re-read by anyone else…
@@ -517,7 +513,7 @@ public class RoutingSettingsTests
 
             // A corrupt rewrite keeps the last good state (a partial write in flight).
             File.WriteAllText(path, "{ not json at all");
-            await Task.Delay(700);
+            await Task.Delay(700);  // a documented margin beat
             Assert.Equal("gw-2", r.Default);
         }
         finally
@@ -713,11 +709,7 @@ public class RoutingSettingsTests
             File.WriteAllText(path + ".tmp", """{"Rules":[],"Transport":"tcp"}""");
             File.Move(path + ".tmp", path, overwrite: true);
 
-            var deadline = DateTime.UtcNow.AddSeconds(5); // watcher debounce is 150 ms — allow slow CI filesystems
-            while (r.Transport != DataTransport.Tcp && DateTime.UtcNow < deadline)
-            {
-                await Task.Delay(50);
-            }
+            await Wait.UntilAsync(() => r.Transport == DataTransport.Tcp, TimingBudget.Beat(250)); // the watcher debounce is 150 ms — the old 5 s deadline as a ratio of the sampling beat, allow slow CI filesystems
 
             Assert.Equal(DataTransport.Tcp, r.Transport);
         }
@@ -868,11 +860,11 @@ public class RoutingSettingsTests
 
             r.Changed += () => Interlocked.Increment(ref fired);
             await HandEditAsync(path, """{"Rules":[],"Default":"gw-9"}""", () => r.Default == "gw-9");
-            await Task.Delay(300); // let any stray second event land before counting
+            await Task.Delay(300); // margin beat — let any stray second event land before counting
             Assert.Equal(1, fired);
 
             await HandEditAsync(path, "{ corrupt", () => r.Default == "gw-9"); // no change of state — the last-good reload never fires
-            await Task.Delay(500);
+            await Task.Delay(500);  // a documented margin beat
             Assert.Equal(1, fired);
         }
         finally
@@ -941,11 +933,7 @@ public class RoutingSettingsTests
     {
         File.WriteAllText(path + ".tmp", json);
         File.Move(path + ".tmp", path, overwrite: true);
-        var deadline = DateTime.UtcNow.AddSeconds(5); // watcher debounce is 150 ms — allow slow CI filesystems
-        while (!reloaded() && DateTime.UtcNow < deadline)
-        {
-            await Task.Delay(50);
-        }
+        await Wait.UntilAsync(reloaded, TimingBudget.Beat(250)); // the watcher debounce is 150 ms — the old 5 s deadline as a ratio of the sampling beat, allow slow CI filesystems
 
         Assert.True(reloaded(), "the watcher did not reload the hand edit in time");
     }

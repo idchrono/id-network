@@ -92,16 +92,18 @@ public class TunSelfTestTests
         Assert.False(await sut.ProbeAsync(Local, TimeSpan.FromMilliseconds(300), CancellationToken.None));
     }
 
+    /// <summary>Spec #617: rides the shared <see cref="Wait"/> helper — the ct-only wait (no deadline of its own; the
+    /// caller's cts bounds it) becomes a <see cref="TimingBudget.Beat"/> ceiling far past any test's cts, with the
+    /// cancellation still reading as the <see cref="TimeoutException"/> this helper's callers have always seen.</summary>
     private static async Task WaitUntil(Func<bool> cond, CancellationToken ct)
     {
-        while (!cond())
+        try
         {
-            if (ct.IsCancellationRequested)
-            {
-                throw new TimeoutException("WaitUntil timed out");
-            }
-
-            await Task.Delay(10);
+            await Wait.UntilAsync(cond, TimingBudget.Beat(3000), ct); // 60 s + floor — the caller's cts always fires first
+        }
+        catch (OperationCanceledException)
+        {
+            throw new TimeoutException("WaitUntil timed out");
         }
     }
 }

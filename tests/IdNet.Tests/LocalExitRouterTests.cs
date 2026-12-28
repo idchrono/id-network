@@ -438,7 +438,7 @@ public sealed class LocalExitRouterTests : IDisposable
     }
 
     [Fact]
-    public void Grace_Expiry_Fires_On_Its_Own_Timer_Without_A_New_Map_Event()
+    public async Task Grace_Expiry_Fires_On_Its_Own_Timer_Without_A_New_Map_Event()
     {
         var p = new FakePlatform();
         using var map = new IpDomainMap(minTtlSeconds: 1, maxTtlSeconds: 2);
@@ -450,7 +450,7 @@ public sealed class LocalExitRouterTests : IDisposable
         r.Apply();           // …and the sweep's Changed (here: this explicit apply) registers the departure — route stays, deadline = now + 2s
         Assert.DoesNotContain("remove-direct", string.Join("\n", p.Calls));
 
-        Thread.Sleep(2_600); // NO further map event — the router's own timer must fire the removal at the deadline
+        await Wait.UntilAsync(() => p.Calls.Contains("remove-direct 198.51.100.7"), TimingBudget.Beat(130)); // NO further map event — wait for the router's own timer to fire the removal at the deadline (the old 2.6 s sleep)
         Assert.Contains("remove-direct 198.51.100.7", p.Calls);
         Assert.Contains("remove-carve 198.51.100.7", p.Calls);
         Assert.False(r.HasDirectRoute(RuIp));

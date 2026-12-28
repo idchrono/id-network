@@ -43,17 +43,6 @@ internal static class MeshEgressTestSupport
 
     /// <summary>Waits until the fixture's own data-plane readiness condition holds: the server has observed every node's UDP
     /// endpoint and every node's directory knows the others' overlay addresses.</summary>
-    public static async Task WaitRelayReadyAsync(MeshServerFixture fx, params MeshNode[] nodes)
-    {
-        var deadline = DateTime.UtcNow.AddSeconds(10);
-        while (!fx.RelayReady(nodes))
-        {
-            if (DateTime.UtcNow > deadline)
-            {
-                throw new TimeoutException("relay not ready in time");
-            }
-
-            await Task.Delay(20);
-        }
-    }
+    public static Task WaitRelayReadyAsync(MeshServerFixture fx, params MeshNode[] nodes)
+        => Wait.UntilAsync(() => fx.RelayReady(nodes), TimingBudget.Beat(500)); // the old 10 s deadline as a ratio of the 20 ms sampling beat
 }

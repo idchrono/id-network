@@ -144,10 +144,14 @@ public sealed class EventsSseRevocationTests : IAsyncLifetime
         Assert.Contains("event: presence", await ReadUntilAsync(reader, "data:"));
 
         var pings = 0;
-        var deadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(700); // ≥ 3 keepalive ticks at 200 ms
-        while (DateTime.UtcNow < deadline)
+        // #617 follow-up: outcome-based instead of a fixed 700 ms window — a contended box (cap=8 on a small
+        // runner) can space the 200 ms keepalive pings out past a fixed window (the 4-core sim saw 1 ping in
+        // 700 ms). Read until the 2nd ping lands: healthy runs exit after ~400 ms; the budget below is load-safe
+        // slack for a starved box; a stream that closes still fails Assert.NotNull inside the loop.
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(8);
+        while (pings < 2 && DateTime.UtcNow < deadline)
         {
-            var line = await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            var line = await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5));
             Assert.NotNull(line); // the stream stays open across every tick
             if (line == ": ping")
             {

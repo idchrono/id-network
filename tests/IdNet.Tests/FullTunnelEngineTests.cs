@@ -20,7 +20,7 @@ namespace IdNet.Tests;
 /// per-destination routing (Android-like) a <c>local</c> target turns into a per-app tunnel when an app group uses the tunnel
 /// (no fallback warning) and falls back to the full-tunnel base with a warning when none does ("this device" groups don't
 /// count, plan traffic-rules-app-groups). End-to-end against a real CoordinationServer behind a recording platform.</summary>
-[Collection("engine-session")] // a real Engine logging to the process-wide AppLog — and these tests count AppLog lines
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public sealed class FullTunnelEngineTests
 {
     /// <summary>What the fake DoH provider answers for every name — the address observation would record.</summary>
@@ -75,7 +75,7 @@ public sealed class FullTunnelEngineTests
             var before2 = CountLog(ReapplyLine);
             policy.Set([new RouteRule("r1", true, RouteMatchKind.Domain, "^direct\\.", RouteActionKind.Local)], Gateway.Local, observeDns: true);
             await WaitUntilAsync(() => CountLog(ReapplyLine) > before2, cts.Token);
-            await Task.Delay(200, cts.Token); // give a wrong base switch the chance to happen
+            await Task.Delay(200, cts.Token); // margin beat — give a wrong base switch the chance to happen
             Assert.Equal(target, engine.ConnectTarget);
             Assert.Equal(0, platform.Count("remove-global")); // still the TUN-default base
             Assert.NotEqual(Gateway.Local, engine.ActiveGatewayNodeId);
@@ -135,7 +135,7 @@ public sealed class FullTunnelEngineTests
             var before = CountLog(ReapplyLine);
             engine.ExitRouting.Set(rules, Gateway.Local, observeDns: true);
             await WaitUntilAsync(() => CountLog(ReapplyLine) > before, cts.Token);
-            await Task.Delay(200, cts.Token); // give a wrong base switch the chance to happen
+            await Task.Delay(200, cts.Token); // margin beat — give a wrong base switch the chance to happen
             Assert.Equal("gw-eu", engine.ConnectTarget);
             Assert.NotEqual(Gateway.Local, engine.ActiveGatewayNodeId);
             Assert.Equal(0, platform.Count("remove-global"));
@@ -232,7 +232,7 @@ public sealed class FullTunnelEngineTests
 
         // A stored flip to "this device" mid-session: the session keeps its frozen tunnel target…
         Assert.Null(app.App.Routing.MergeRules([], setDefault: true, defaultRaw: Gateway.Local));
-        await Task.Delay(300, cts.Token); // the routing event settles — give a wrong lift the chance to happen
+        await Task.Delay(300, cts.Token); // margin beat — the routing event settles — give a wrong lift the chance to happen
         Assert.Equal(0, platform.Removes); // …the block stands
         Assert.NotEqual(Gateway.Local, app.App.Engine.ActiveGatewayNodeId);
 
@@ -630,7 +630,7 @@ public sealed class FullTunnelEngineTests
             await QueryAsync(engine.DnsStatus.Port, "direct.example");
             await QueryAsync(engine.DnsStatus.Port, "mail.example");
             await WaitUntilAsync(() => engine.DnsStatus!.CapturedDomainCount >= 2, cts.Token); // #353: the count rides the status — the list surface is retired
-            await Task.Delay(300, cts.Token); // the router applies on the map's Changed event — give a wrong add the chance to happen
+            await Task.Delay(300, cts.Token); // margin beat — the router applies on the map's Changed event — give a wrong add the chance to happen
             Assert.Equal(0, platform.Count("add-direct"));
             Assert.Equal(0, platform.Count("add-tunnel"));
 
@@ -639,7 +639,7 @@ public sealed class FullTunnelEngineTests
             var reapplyBefore = CountLog(ReapplyLine);
             policy.Set(rules, target is null ? Gateway.Local : null, observeDns: true);
             await WaitUntilAsync(() => CountLog(ReapplyLine) > reapplyBefore, cts.Token);
-            await Task.Delay(200, cts.Token); // give a wrong flip the chance to happen
+            await Task.Delay(200, cts.Token); // margin beat — give a wrong flip the chance to happen
             Assert.Equal(target, engine.ConnectTarget); // still the frozen one
             Assert.Equal(target == Gateway.Local, engine.ActiveGatewayNodeId == Gateway.Local);
 
@@ -833,19 +833,11 @@ public sealed class FullTunnelEngineTests
 
     private static string TempFile() => Path.Combine(TestTempDir.Create("fulltunnel"), $"idnet-fulltunnel-{Guid.NewGuid():N}.json");
 
-    private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken ct, int timeoutMs = 5_000)
-    {
-        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (!condition())
-        {
-            if (DateTime.UtcNow > deadline)
-            {
-                throw new TimeoutException("condition not met in time");
-            }
-
-            await Task.Delay(20, ct);
-        }
-    }
+    /// <summary>Spec #617: the old hand-rolled sampling loop now rides the shared <see cref="Wait"/> helper —
+    /// the magic-ms deadline becomes a <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat.
+    /// Cancellation still surfaces as <see cref="OperationCanceledException"/>, the deadline as <see cref="TimeoutException"/>.</summary>
+    private static Task WaitUntilAsync(Func<bool> condition, CancellationToken ct, int timeoutMs = 5_000)
+        => Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs), ct);
 
     private static async Task<(int Rcode, List<(ushort Type, int Ttl, IPAddress? A, string? CnameTarget)> Answers)> QueryAsync(int port, string name)
     {

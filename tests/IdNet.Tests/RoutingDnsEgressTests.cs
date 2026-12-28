@@ -16,7 +16,7 @@ namespace IdNet.Tests;
 /// same predicate is fed to the node's tail so a <c>Default=block</c> refuses them neither (AC6 — it reaches the tail
 /// as <c>Options.RouteDefaultExempt</c>). Refusals here ride both paths: block ROWS and the block
 /// <c>Default</c>. Real CoordinationServer behind a loopback TUN pair, in the FullTunnelEngineTests discipline.</summary>
-[Collection("engine-session")] // a real Engine logging to the process-wide AppLog — serialized with the other engine suites
+[Collection("engine-session")] // runs a real Engine/DesktopApp but shares no process-wide static (spec #617 inventory) — the engine-only lane
 public sealed class RoutingDnsEgressTests
 {
     /// <summary>What the fake DoH provider's host resolves to (the pin the leak guard and the exemption share).</summary>
@@ -113,19 +113,11 @@ public sealed class RoutingDnsEgressTests
 
     private static string TempFile() => Path.Combine(TestTempDir.Create("dns-egress"), $"idnet-dns-egress-{Guid.NewGuid():N}.json");
 
-    private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken ct, int timeoutMs = 5_000)
-    {
-        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (!condition())
-        {
-            if (DateTime.UtcNow > deadline)
-            {
-                throw new TimeoutException("condition not met in time");
-            }
-
-            await Task.Delay(20, ct);
-        }
-    }
+    /// <summary>Spec #617: the old hand-rolled sampling loop now rides the shared <see cref="Wait"/> helper —
+    /// the magic-ms deadline becomes a <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat.
+    /// Cancellation still surfaces as <see cref="OperationCanceledException"/>, the deadline as <see cref="TimeoutException"/>.</summary>
+    private static Task WaitUntilAsync(Func<bool> condition, CancellationToken ct, int timeoutMs = 5_000)
+        => Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs), ct);
 
     /// <summary>A 20-byte-header TCP packet with the given ports (PSH+ACK — a full header is what a real dial carries).</summary>
     private static byte[] Tcp(IPAddress src, int srcPort, IPAddress dst, int dstPort)

@@ -587,18 +587,15 @@ public sealed class ServerWebHostCliTests
 
         public async Task<bool> WaitOut(Func<string, bool> match, int timeoutMs)
         {
-            var deadline = Environment.TickCount64 + timeoutMs;
-            while (Environment.TickCount64 < deadline)
+            try
             {
-                if (_out.Any(match))
-                {
-                    return true;
-                }
-
-                await Task.Delay(50);
+                await Wait.UntilAsync(() => _out.Any(match), TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs));
+                return true;
             }
-
-            return false;
+            catch (TimeoutException)
+            {
+                return false; // the caller's assertions report what was missing
+            }
         }
 
         /// <summary>Waits for the process to exit (the bad-option paths never serve); false on timeout, so the caller's

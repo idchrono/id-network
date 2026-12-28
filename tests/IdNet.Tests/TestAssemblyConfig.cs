@@ -1,10 +1,13 @@
-using Xunit;
-
-// The suite is heavy on FileSystemWatchers (RoutingSettings and every
-// DesktopApp/web-server fixture, plus ASP.NET's own config watchers), and this sandbox shares the kernel's
-// per-USER inotify-instance budget (fs.inotify.max_user_instances = 128, not raisable without root) with
-// unrelated platform daemons that permanently hold ~60% of it. Unbounded collection parallelism stacks dozens
-// of live watchers and exhausts the budget mid-run — unrelated fixtures then die with "inotify instances has
-// been reached" inside ClientWebServer's ctor, and stores silently start without a watcher (hot-reload tests
-// then time out). 2-way keeps the live-watcher peak small at a small wall-clock cost.
-[assembly: CollectionBehavior(MaxParallelThreads = 2)]
+// The suite's collection parallelism is HOST-ADAPTIVE: there is no compile-time MaxParallelThreads cap, so xunit
+// runs test collections up to its default bound — Environment.ProcessorCount, the host's core count. The old hard
+// cap (2, then 8 for #617) existed because unbounded parallelism exhausted the per-user inotify budget on the old
+// ubuntu-dev host (fs.inotify.max_user_instances = 128, unrelated daemons holding ~60% of it): "inotify instances
+// has been reached" inside ClientWebServer's ctor, and stores silently started without a watcher. The current fleet
+// does not carry that constraint (github-runner-1 reports 65536 instances; the dev host 1024), so ProcessorCount
+// parallelism is inotify-safe there, and it removes the manual step-0 host gate — the cap simply tracks the host.
+//
+// What makes a host-adaptive cap safe at any core count is the suite's load-tolerance, not a ceiling: the timing
+// families, SessionSoak and the SSE-keepalive test assert outcomes under load-safe budgets (TimingBudget + the
+// load floor measured by scripts/tests/load-verify.sh) rather than sampled wall-clock windows, so contention delays
+// them instead of failing them. If a low-inotify host ever joins the fleet, bound it there via xunit.runner.json
+// (maxParallelThreads) rather than reintroducing a compile-time ceiling for every host.

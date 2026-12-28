@@ -12,7 +12,7 @@ namespace IdNet.Tests;
 /// GitHub install bootstraps can resolve every platform from the same signed manifest. The golden pins the canonical
 /// bytes byte-exact so the published document can never drift; the signature half proves the document verifies against
 /// the seed's public half — the key <see cref="UpdateFeeds.OfficialReleasePublicKeyHex"/> carries.</summary>
-[Collection("engine-session")] // the golden test captures the shared Console.Error — serialized with the other Console-capturing suites (cf. CliUsageTests)
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public class ReleaseManifestToolTests
 {
     private const string Version = "2027.01.15.1200"; // the spec's example tag — no 'v' prefix, the stamp clients compare ordinally

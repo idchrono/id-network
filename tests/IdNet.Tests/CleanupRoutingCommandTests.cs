@@ -17,8 +17,8 @@ namespace IdNet.Tests;
 /// <c>ExecStopPost=… cleanup-routing --keep-leak-guard</c> line the next task installs must stay honest there) and exits
 /// 1 naming sudo for a plain run whose removal was not permitted. Real <see cref="ClientHost.RunAsync"/> one-shot runs
 /// against a recording platform + the pure Linux parser over realistic <c>iptables -S</c> text (no root).
-/// Serialized in engine-session: RunAsync seeds the process-wide AppLog level statics those classes own.</summary>
-[Collection("engine-session")]
+/// Serialized in engine-shared: RunAsync seeds the process-wide AppLog level statics the other classes in that collection own.</summary>
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public sealed class CleanupRoutingCommandTests
 {
     private const string Binary = "idnet-client-test";
