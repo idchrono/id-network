@@ -31,6 +31,7 @@
     <Content Include="wintun.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="IdNet.Tests" />
+    <!-- Spec #621: the own pair only. -->
+    <InternalsVisibleTo Include="IdNet.Client.Windows.Tests" />
   </ItemGroup>
 </Project>

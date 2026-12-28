@@ -343,12 +343,14 @@ cat > "$D/repo/IdNet.slnx" <<'EOF'
   <Project Path="src/IdNet.Client.Linux/IdNet.Client.Linux.csproj" />
   <Project Path="src/IdNet.Client.Mac/IdNet.Client.Mac.csproj" />
   <Project Path="src/IdNet.Client.OpenWrt/IdNet.Client.OpenWrt.csproj" />
-  <Project Path="tests/IdNet.Tests/IdNet.Tests.csproj" />
+  <Project Path="tests/IdNet.Core.Tests/IdNet.Core.Tests.csproj" />
+  <Project Path="tests/IdNet.Client.Droid.Tests/IdNet.Client.Droid.Tests.csproj" />
+  <Project Path="tests/IdNet.Client.Linux.Tests/IdNet.Client.Linux.Tests.csproj" />
 </Solution>
 EOF
 git -C "$D/repo" add -- IdNet.slnx
 stage_one_hunk IdNet.slnx '<Solution>
-  <Project Path="src/IdNet.Client.Windows/IdNet.Client.Windows.csproj" />
+  <Project Path="tests/IdNet.Storage.Tests/IdNet.Storage.Tests.csproj" />
   <Project Path="src/IdNet.Storage/IdNet.Storage.csproj" />
   <Project Path="src/IdNet.Server/IdNet.Server.csproj" />
   <Project Path="src/IdNet.Client.Core/IdNet.Client.Core.csproj" />
@@ -356,6 +358,8 @@ stage_one_hunk IdNet.slnx '<Solution>
   <Project Path="src/IdNet.Client.Linux/IdNet.Client.Linux.csproj" />
   <Project Path="src/IdNet.Client.Mac/IdNet.Client.Mac.csproj" />
   <Project Path="src/IdNet.Client.OpenWrt/IdNet.Client.OpenWrt.csproj" />
+  <Project Path="tests/IdNet.Core.Tests/IdNet.Core.Tests.csproj" />
+  <Project Path="tests/IdNet.Client.Droid.Tests/IdNet.Client.Droid.Tests.csproj" />
   <Project Path="tools/IdNet.ReleaseManifest/IdNet.ReleaseManifest.csproj" />
 </Solution>'
 run_hook

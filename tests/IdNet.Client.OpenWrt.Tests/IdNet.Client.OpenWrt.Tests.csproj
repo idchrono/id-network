@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Spec #621: one test project per product project. The ONLY product reference is the project under test
+       (tests/Testing/TestProjectBoundaryGuard.cs pins this per project); shared test infrastructure lives in
+       ../Testing and is linked in as plain sources — never a compiled helper assembly. -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\IdNet.Client.OpenWrt\IdNet.Client.OpenWrt.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Linked test infrastructure (tests/Testing) — plain sources compiled into this assembly, never an assembly reference. -->
+    <Compile Include="..\Testing\TestClientApp.cs" Link="Testing\TestClientApp.cs" />
+    <Compile Include="..\Testing\TestManifests.cs" Link="Testing\TestManifests.cs" />
+    <Compile Include="..\Testing\TestReleaseKeyInit.cs" Link="Testing\TestReleaseKeyInit.cs" />
+    <Compile Include="..\Testing\LibcImportGuard.cs" Link="Testing\LibcImportGuard.cs" />
+    <Compile Include="..\Testing\TestProjectBoundaryGuard.cs" Link="Testing\TestProjectBoundaryGuard.cs" />
+  </ItemGroup>
+
+</Project>

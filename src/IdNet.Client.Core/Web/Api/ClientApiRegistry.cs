@@ -4,7 +4,7 @@ namespace IdNet.Client.Web.Api;
 /// serve from — the desktop Kestrel adapter (<c>Web/AspNetApiAdapter.cs</c>) maps each area onto routes preserving today's token check
 /// and wire bytes, and the future Android dispatcher resolves intercepted requests through <see cref="TryFind"/>. Task 02 moved the tunnel
 /// trio; task 03 completed the table with every remaining REST area, so after this only SSE stays hand-mapped on both hosts (task 04 decides
-/// the Android event transport). The golden contract tests (tests/IdNet.Tests/goldens) pin every entry's response shapes through the desktop
+/// the Android event transport). The golden contract tests (tests/IdNet.Client.Core.Tests/goldens) pin every entry's response shapes through the desktop
 /// adapter so host drift fails loudly.</summary>
 public static class ClientApiRegistry
 {

@@ -25,13 +25,18 @@ RUNS="${1:-${LOAD_VERIFY_RUNS:-5}}"
 CORES="$(nproc 2>/dev/null || echo 8)"
 BUSY="${2:-${LOAD_VERIFY_BUSY:-$CORES}}"
 FILTER="${LOAD_VERIFY_FILTER:-FullyQualifiedName~HeartbeatClock|FullyQualifiedName~BackupService|FullyQualifiedName~ControlLinkLossOverlay|FullyQualifiedName~DesiredConnectionSupervisor|FullyQualifiedName~EngineConnectFailure|FullyQualifiedName~MeshLiveness}"
+# The six rebuilt timing families live in three test projects after the #621 per-project split: HeartbeatClock and
+# MeshLiveness in IdNet.Core.Tests, BackupService in IdNet.Server.Tests, the rest in IdNet.Client.Core.Tests.
+PROJECTS=(tests/IdNet.Core.Tests tests/IdNet.Server.Tests tests/IdNet.Client.Core.Tests)
 
 # ---- build once so every run measures the test, not the compile ------------------------------------
-echo "==> building tests/IdNet.Tests (Release)"
-if ! dotnet build tests/IdNet.Tests -c Release --nologo -v q; then
-  echo "FAIL build"
-  exit 2
-fi
+for proj in "${PROJECTS[@]}"; do
+  echo "==> building $proj (Release)"
+  if ! dotnet build "$proj" -c Release --nologo -v q; then
+    echo "FAIL build"
+    exit 2
+  fi
+done
 
 # ---- busy-loop CPU burners -------------------------------------------------------------------------
 PIDS=()
@@ -59,14 +64,20 @@ failed=0
 run=1
 while [ "$run" -le "$RUNS" ]; do
   echo "==> run $run/$RUNS under load"
-  out="$(dotnet test tests/IdNet.Tests -c Release --no-build --filter "$FILTER" 2>&1)"
-  code=$?
-  echo "$out" | tail -4
-  if [ "$code" -ne 0 ]; then
-    echo "FAIL run $run"
-    failed=$((failed + 1))
-  else
+  run_failed=0
+  for proj in "${PROJECTS[@]}"; do
+    out="$(dotnet test "$proj" -c Release --no-build --filter "$FILTER" 2>&1)"
+    code=$?
+    echo "$out" | tail -4
+    if [ "$code" -ne 0 ]; then
+      echo "FAIL run $run ($proj)"
+      run_failed=1
+    fi
+  done
+  if [ "$run_failed" -eq 0 ]; then
     echo "PASS run $run"
+  else
+    failed=$((failed + 1))
   fi
   run=$((run + 1))
 done

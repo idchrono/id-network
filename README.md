@@ -77,8 +77,8 @@ Details: [architecture](knowledge-base/core/architecture.md), [crypto and handsh
 | `src/IdNet.Client.Windows` | **`idnet-client-win.exe`** — Wintun, IP Helper routing, LocalSystem service |
 | `src/IdNet.Client.Droid` | Android app — a WebView shell over the shared client stack (built separately; needs the .NET Android workload) |
 | `packages/ui` | **`@idnet/ui`** — the shared web-UI kit (primitives, design tokens, Storybook stories) behind the server admin and the client SPA |
-| `tests/IdNet.Tests` | xUnit: unit, contract, golden-vector and in-process end-to-end tests |
-| `tools/IdNet.ReleaseManifest` | build-side signer of the official update feed's `manifest.json` (`.github/workflows/release.yml`) — referenced by the test project only, never shipped |
+| `tests/` | ten per-product xUnit test projects — one per product project, shared test infrastructure linked from `tests/Testing/` (unit, contract, golden-vector and in-process end-to-end tests) |
+| `tools/IdNet.ReleaseManifest` | build-side signer of the official update feed's `manifest.json` (`.github/workflows/release.yml`) — referenced by its test project only, never shipped |
 
 All binaries are self-contained single files — no .NET install is needed on the target.
 

@@ -4,7 +4,7 @@ title: macOS client (idnet-client-mac)
 description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, the session resolver on loopback:53 with the active network service''s DNS pointed at it (snapshotted to dns-override.json, restored on teardown/crash, proven through the system resolver), runtime pf anchors (leak guard, exit-node NAT; the app-direct pair and the retired DNS rdr anchor are cleanup-only), per-app routing by socket-owner lookup, userspace termination relay for "this device", launchd service.'
 tags: [macos, client]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T07:06:29+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-28T05:21:34+05:00 }
 ---
 
 # macOS client (`idnet-client-mac`) — architecture
@@ -240,7 +240,7 @@ now. Full mechanics: [full tunnel — macOS owner lookup and the local relay](..
   (`CFBundleIdentifier`; helpers inside the bundle count as the app). Outside a bundle the real executable path is the id.
   So assignable app ids are bundle ids (`com.google.Chrome`) or absolute paths (`/usr/bin/curl`). Root suffices — no
   entitlement, kext, NetworkExtension or Full Disk Access. The xnu layout the parser cites is proven by **sanitized real
-  macOS 26.6.2 dumps** committed under `tests/IdNet.Tests/Fixtures/` (recorded non-root; lengths/kinds/counts/ports
+  macOS 26.6.2 dumps** committed under `tests/IdNet.Client.Mac.Tests/Fixtures/` (recorded non-root; lengths/kinds/counts/ports
   verbatim, addresses/pids synthetic — `MacSocketOwnerTests`); the delegated `so_e_pid ≠ so_last_pid` entry is not among
   them (an unprivileged setter cannot create one on 26.6.2 — a root re-record stands as a manual check).
 - **Picker.** `/api/apps` lists the `.app` bundles of `/Applications`, `/Applications/Utilities`, `/System/Applications`,

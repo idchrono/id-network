@@ -324,8 +324,8 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
     public bool GuardInstalled => WinLeakGuard.IsInstalled(GuardStatePath);
 
     // ---- per-destination guard allows (spec #373) -----------------------------------------------------------
-    // Both forward to WinLeakGuard's public statics (IdNet.Core exposes its internals only to IdNet.Tests, so the
-    // flows live there — the same shape Linux' NetConfig and macOS' MacNetConfig take). NO ResyncCarveAllows override
+    // Both forward to WinLeakGuard's public statics (IdNet.Core maps its internals to test-assembly grants only, so
+    // the flows live there — the same shape Linux' NetConfig and macOS' MacNetConfig take). NO ResyncCarveAllows override
     // is needed: the guard's convergence deletes ONLY the literal -DisplayGroup 'idnet leak guard' — a literal match
     // never reaches the carve-out group — so its contents outlive every arm/refresh natively (the spec's invariant
     // line: Windows keeps the default no-op, like Linux' IDNETCARVE chains). The drain lives in CleanupRouting above;

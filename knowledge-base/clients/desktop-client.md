@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: ONE profile per device (import-only, a re-import replaces it), embedded React web UI, service mode, full-tunnel connections over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T07:06:29+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-28T05:21:34+05:00 }
 ---
 
 # Linux desktop client (`idnet-client-linux`) — architecture
@@ -161,7 +161,7 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
 handlers themselves live in an OS-neutral route table (`Web/Api/*Api.cs`,
 `ClientApiRegistry`) and this section is served through `AspNetApiAdapter` — the same registry the Android WebView
 dispatcher resolves intercepted requests against, pinned byte-for-byte by golden contract tests
-(`tests/IdNet.Tests/goldens`). The profile goldens pin the import-only contract: `profiles-empty` (no profile),
+(`tests/IdNet.Client.Core.Tests/goldens`). The profile goldens pin the import-only contract: `profiles-empty` (no profile),
 `profiles-idle` (one fixture profile), `profile-create-gone` (the desktop 405 for `POST /api/profiles`), the retired
 routes' 405 — `selection-gone`, `profile-update-gone`, `profile-delete-gone` — and `connect-no-profile` (the 400) plus
 `connect-stale-profile-id` (202 — a stale or unknown id resolves to the ONE profile);

@@ -26,7 +26,8 @@ namespace IdNet.Client.Droid;
 ///
 /// #211 adds a confirmation dialog BEFORE the first request: the fetch consumes the one-time token, and any web page
 /// can fire the deep link, so the user confirms the named target host first — Cancel/Back finishes with zero requests
-/// sent. The wording and host extraction are the Android-free <see cref="JoinConfirm"/> (unit-tested in IdNet.Tests).</summary>
+/// sent. The wording and host extraction are the Android-free <see cref="JoinConfirm"/> (unit-tested in
+/// tests/IdNet.Client.Droid.Tests).</summary>
 [Activity(NoHistory = true, Exported = true, Theme = "@android:style/Theme.Translucent.NoTitleBar")]
 [IntentFilter(new[] { Intent.ActionView }, Categories = new[] { Intent.CategoryDefault, Intent.CategoryBrowsable },
     DataScheme = "idnet", DataHost = "join")]

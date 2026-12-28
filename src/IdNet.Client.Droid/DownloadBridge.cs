@@ -5,7 +5,7 @@ namespace IdNet.Client.Droid;
 /// <c>/__idnet/dl-open|dl-chunk|dl-commit|dl-abort</c> — payloads ride the query string base64-chunked because request
 /// bodies are unreliable on this WebView build (ApiDispatcher header, task-04 gotcha 3). This file is the session store
 /// behind those routes and deliberately stays free of any Android type so it compiles into the host test project too
-/// (tests/IdNet.Tests links this file — the <see cref="ApkUpdate"/> pattern): one source of truth compiled for both
+/// (tests/IdNet.Client.Droid.Tests links this file — the <see cref="ApkUpdate"/> pattern): one source of truth compiled for both
 /// targets, real use cases (open/append/commit/abort with realistic chunk sequences) running on the host test runner.
 /// The HTTP half — query parsing off the plan-#2 V3 RequestSnapshot, base64 decode, 200/400 JSON answers — lives in
 /// <c>ApiDispatcher.Download</c>; the bytes land here already decoded.</summary>

@@ -4,7 +4,7 @@ title: macOS network-service DNS override (system DNS redirection; the pf rdr is
 description: 'The macOS form of system-DNS redirection: the session resolver holds loopback :53 (127.0.0.1, else 127.0.0.2–127.0.0.9) and the ACTIVE network service''s DNS server list is pointed at it through networksetup for the session — snapshot first to dns-override.json, restored on teardown, on a failed install and by cleanup-routing — and the install is proven by fresh .idnet probe names resolved through the system resolver (re-issued within the 2 s budget). The pf rdr anchor that once did this is retired; only an older build''s leftover is flushed.'
 tags: [core, macos, dns, net]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T04:08:49+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-28T05:21:34+05:00 }
 ---
 
 # Purpose
@@ -145,7 +145,7 @@ and `PfDnsRedirect.Install`/`InstallWith` proved the pf layer in order (pf repor
 `-E`; the live main ruleset's `pfctl -s rules` attaches both stock `com.apple/*` anchor points,
 `MissingAppleAnchorPoints`; the `-s rules`/`-s nat` read-back carries the `rdr` signatures) before loading it, with
 the loopback self-test as the fourth layer. Those members still exist and are still pinned by
-`tests/IdNet.Tests/PfDnsRedirectTests.cs` (the block shapes, the proof order, each failing layer), but **nothing on the
+`tests/IdNet.Core.Tests/PfDnsRedirectTests.cs` (the block shapes, the proof order, each failing layer), but **nothing on the
 macOS observation path calls them**: `MacPlatform.SetupDnsRedirect` is the service override. `PfDnsRedirect.Remove()` is
 its only production caller now, from `MacPlatform.CleanupRouting`, and `EnsurePfEnabled` is still shared by the leak
 guard and exit-NAT roles.

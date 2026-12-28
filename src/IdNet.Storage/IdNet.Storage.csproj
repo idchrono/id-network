@@ -18,8 +18,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Let the test project reach internal test seams (fake-clock retention hooks). -->
-    <InternalsVisibleTo Include="IdNet.Tests" />
+    <!-- Let the test project reach internal test seams (fake-clock retention hooks). Spec #621: the own pair only. -->
+    <InternalsVisibleTo Include="IdNet.Storage.Tests" />
   </ItemGroup>
 
 </Project>

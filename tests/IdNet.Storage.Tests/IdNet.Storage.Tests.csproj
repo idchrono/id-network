@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Spec #621: one test project per product project. The ONLY product reference is the project under test
+       (tests/Testing/TestProjectBoundaryGuard.cs pins this per project); shared test infrastructure lives in
+       ../Testing and is linked in as plain sources — never a compiled helper assembly. -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\IdNet.Storage\IdNet.Storage.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Linked test infrastructure (tests/Testing) — plain sources compiled into this assembly, never an assembly reference. -->
+    <Compile Include="..\Testing\TestProjectBoundaryGuard.cs" Link="Testing\TestProjectBoundaryGuard.cs" />
+  </ItemGroup>
+
+</Project>
