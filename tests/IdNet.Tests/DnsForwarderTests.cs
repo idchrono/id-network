@@ -96,7 +96,12 @@ public class DnsForwarderTests
             (p, d) => p.Endpoint is { } ep
                 ? new PlainDnsClient(ep, TimeSpan.FromMilliseconds(250), retries: plainRetries, useSocketMark: false, d)
                 : new DohClient(p.Entry, TimeSpan.FromMilliseconds(120), retries: 0, useSocketMark: false, d, handler: doh),
-            clock.Get);
+            clock.Get,
+            // The subjects are the breaker/failover semantics, NOT the production total deadline — that is pinned by
+            // the dedicated deadline tests, which build their own forwarder with an explicit deadline. Under runner
+            // contention a silent plain-slot walk can stretch past the default 5 s cap, and the deadline then cuts
+            // the walk before the DoH slot answers; decoupling keeps these tests about their subject.
+            queryDeadline: TimeSpan.FromMinutes(1));
         return (fwd, doh);
     }
 
