@@ -43,6 +43,25 @@ jobs:
   dotnet-tests:
     runs-on: [self-hosted, linux, x64, idnet]
     timeout-minutes: 30
+    # Spec #621: one job per test project — the split turned the single all-seeing assembly into ten per-product
+    # projects, and the matrix mirrors that one-to-one, so a failure is isolated to the project that caused it and
+    # the ten jobs run in parallel on the idle fleet (GitHub assigns each queued job to an idle runner). fail-fast
+    # stays false so one red project never hides the others' verdicts. The project list below is the ONE knob: if
+    # fleet contention ever dominates, collapsing to grouped jobs (≤4) is a one-list edit — nothing else changes.
+    strategy:
+      fail-fast: false
+      matrix:
+        project:
+          - IdNet.Core
+          - IdNet.Storage
+          - IdNet.Server
+          - IdNet.Client.Core
+          - IdNet.Client.Linux
+          - IdNet.Client.Mac
+          - IdNet.Client.Windows
+          - IdNet.Client.OpenWrt
+          - IdNet.Client.Droid
+          - IdNet.ReleaseManifest
     steps:
       # The profile-store tests chmod their temp directory 0700 and the runner's /tmp is root-owned, so TMPDIR must
       # point at a directory this job owns. Job-level env can't reference the runner context, so pin it via GITHUB_ENV.
@@ -55,19 +74,22 @@ jobs:
         with:
           global-json-file: global.json
 
-      # Required even though the suite never builds the APK: IdNet.Tests project-references IdNet.Client.Core, which
-      # multi-targets net10.0 and net10.0-android, and this job sets no RuntimeIdentifier, so both TFMs sit in the
-      # restore graph and restore fails NETSDK1147 without the workload (#395 dropped it once and the gate went red).
-      # Installed only when missing: a bare `dotnet workload install` queries the workload feed for updates on every
-      # run, and on the self-hosted runner the SDK (~/.dotnet) keeps the workload between runs.
+      # Required only where the job's test project restore graph walks IdNet.Client.Core's android TFM — the five
+      # jobs whose project references Client.Core directly or transitively (Client.Core + the four desktop platform
+      # projects). NOT in the Core/Storage/Server/Droid/ReleaseManifest jobs: those reference no Client.Core, and
+      # IdNet.Client.Droid.Tests deliberately references nothing Android-related (it links the five pure Droid sources
+      # instead), so its job runs without the workload. Installed only when missing: a bare `dotnet workload install`
+      # queries the workload feed for updates on every run, and on the self-hosted runner the SDK (~/.dotnet) keeps
+      # the workload between runs.
       - name: Android workload (the test restore graph walks Client.Core's android TFM)
+        if: contains(fromJSON('["IdNet.Client.Core", "IdNet.Client.Linux", "IdNet.Client.Mac", "IdNet.Client.Windows", "IdNet.Client.OpenWrt"]'), matrix.project)
         run: dotnet workload list | grep -qiE '^[[:space:]]*android[[:space:]]' || dotnet workload install android
 
       # No actions/cache for NuGet here: on the self-hosted runner ~/.nuget/packages persists across jobs, so the
       # suite restores from the local global-packages folder. The GitHub cache would only download its ~135 MB
       # archive into that same folder on every run (pure traffic) and upload a fresh archive whenever the key changes.
       - name: dotnet test suite
-        run: dotnet test tests/IdNet.Tests -c Release
+        run: dotnet test tests/${{ matrix.project }}.Tests -c Release
 
   web-ui-tests:
     runs-on: [self-hosted, linux, x64, idnet]

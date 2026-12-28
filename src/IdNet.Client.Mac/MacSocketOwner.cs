@@ -72,7 +72,7 @@ internal sealed partial class MacSocketOwner
     //   uid_t so_uid @64, pid_t so_last_pid @68, pid_t so_e_pid @72, u64 so_gencnt @76, … xso_filter_flags @100.
     // These offsets agree with independent readers of the same sysctl (e.g. Clash's process_darwin.go: lport @18, vflag @44,
     // laddr @76, so_last_pid at xsocket_n+68). They are verified against sanitized real macOS 26.6.2 dumps recorded on a host
-    // (tests/IdNet.Tests/Fixtures, parsed by MacSocketOwnerTests).
+    // (tests/IdNet.Client.Mac.Tests/Fixtures, parsed by MacSocketOwnerTests).
     internal const int XinpgenLen = 24;
     internal const uint XsoSocket = 0x001;
     internal const uint XsoInpcb = 0x010;

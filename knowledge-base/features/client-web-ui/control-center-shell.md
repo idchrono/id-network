@@ -4,7 +4,7 @@ title: Client web UI control-center shell
 description: 'The shared client SPA shell: four first-level views (Connection, Traffic, Devices, Diagnostics) — the Profiles page is retired (the device''s one profile renders as a static ProfileCard on Connection), the DNS page is retired (DNS egress is fixed), the Traffic page is the rules table only (the Local network card is retired), and Devices (id `devices`) is a pure peer list (its access-rule and port-forward cards are retired); the Connection control-center layout, an always-visible inline Updates panel with the desktop auto-update switch, and the @idnet/ui primitives behind them.'
 tags: [client, web-ui, react, storybook, design-system]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T04:08:49+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-28T05:21:34+05:00 }
 ---
 
 # Purpose
@@ -69,7 +69,7 @@ New in `packages/ui/src/components/` with stories: `Switch`, `SegmentedControl`,
 # Verification
 
 - `npm run test --workspace @idnet/client-ui` — 52 files / 423 tests (2026-12-18, the slot-capacity panel suite included).
-- `npm run build --workspace @idnet/client-ui`, `npm run build-storybook`, `scripts/ui-build.sh` and `dotnet test tests/IdNet.Tests -c Release` are the release gates.
+- `npm run build --workspace @idnet/client-ui`, `npm run build-storybook`, `scripts/ui-build.sh` and `dotnet test IdNet.slnx -c Release` are the release gates.
 
 
 # Visual layer

@@ -4,7 +4,7 @@ title: Deploy and run
 description: 'End-to-end deployment: server install (INSTALL.md one-liner or install-service by hand), the GitHub Actions release (the official update feed — the only update source; the one-time manifest-key and APK release keystore mint), VPS hardening, client join, verification, revocation, transport and log-level choice, backups, update/rollback (the server updates itself from the web UI), and the one-time move to GitHub-only updates.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T07:06:29+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-28T05:21:34+05:00 }
 ---
 
 # Deploy and run
@@ -61,8 +61,12 @@ release (the one `releases/latest` serves); a tag on `develop` — or any other 
 Pull requests instead get a **verification build + tests with no publishing** — `.github/workflows/ci.yml`, which also
 re-verifies `develop` on every push (post-merge, and it seeds the default-branch caches every PR run can restore) and
 runs on manual dispatch: the gates run as parallel
-jobs — `dotnet-tests` (the android workload + the TMPDIR-pinned `dotnet test` behind a NuGet cache; the suite's restore graph walks `IdNet.Client.Core`'s android TFM — no RID in this
-job, so both TFMs sit in the graph — and restore fails NETSDK1147 without the workload), `web-ui-tests`
+jobs — `dotnet-tests` (a matrix of one job per test project — the ten per-product projects under `tests/`,
+`fail-fast: false` so one red project never hides the others' verdicts — each running its TMPDIR-pinned
+`dotnet test tests/<Project>.Tests` behind a NuGet cache; the android workload step runs only in the five jobs whose
+restore graph walks `IdNet.Client.Core`'s android TFM — no RID in these jobs, so both TFMs sit in the graph — and
+restore fails NETSDK1147 without it; the Droid job references nothing Android-related (it links the five Android-free
+Droid sources instead), so it runs without the workload), `web-ui-tests`
 (both vitest suites concurrently, Node 24, then the two eslint gates — `npm run lint --workspace
 @idnet/client-ui` and `npm run lint --workspace @idnet/server-ui`: the lint debt grew invisible while
 it lived outside CI),
@@ -187,7 +191,8 @@ ancestry, because the `develop` → `master` release PR makes every `develop` co
 sync PR the reverse — so a plain-ancestry check would publish a `develop` tag, or a re-run of one, as stable) →
 the pinned gh CLI step (a sha256-checked tarball of gh 2.108.0 installed into a runner-owned dir via `GITHUB_PATH`
 only when `PATH` lacks `gh` — the fleet does not guarantee it; it runs before the guards, so a bad install fails the
-run before the build starts) → `dotnet test tests/IdNet.Tests -c Release` + the two vitest suites +
+run before the build starts) → `dotnet test IdNet.slnx -c Release` (the ten per-product test projects under `tests/`)
++ the two vitest suites +
 `scripts/tests/run-all.sh` (the release gate — the SDK from `global.json`, Node 24; `TMPDIR` is pinned to the
 runner-owned temp dir as a belt-and-braces — every
 state-file test fixture creates its own owned subdirectory under the temp root (`TestTempDir`), so the stores' 0700

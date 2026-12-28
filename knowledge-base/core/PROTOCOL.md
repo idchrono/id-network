@@ -4,12 +4,12 @@ title: Wire protocol (v1) normative spec
 description: Byte-level wire protocol specification for second implementations, pinned by golden test vectors — the client ↔ server session layer (Noise IK, session-sealed control / UDP / data-link) and the inner relay envelope.
 tags: [protocol, wire-format, spec, session, noise-ik]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T06:12:00+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-28T05:21:34+05:00 }
 ---
 
 # idnet wire protocol (v1) — normative spec for second implementations
 
-Everything here is implemented in `src/IdNet.Core` (`Protocol/ControlSession.cs`, `Crypto/SessionCipher.cs`, `Crypto/SessionKeys.cs`, `Crypto/DatagramPlane.cs`, `Crypto/Tai64N.cs`, `Crypto/NoiseIK.cs`, `Crypto/Elligator2.cs`, `Wire.cs`, `Noise.cs`, `Crypto.cs`, `CipherState.cs`, `Control.cs`, `DataLinkFraming.cs`, `Identity.cs`) and pinned by golden tests in `tests/IdNet.Tests/ProtocolVectorsTests.cs`. A new client (Android/Kotlin, iOS) must match this byte-for-byte.
+Everything here is implemented in `src/IdNet.Core` (`Protocol/ControlSession.cs`, `Crypto/SessionCipher.cs`, `Crypto/SessionKeys.cs`, `Crypto/DatagramPlane.cs`, `Crypto/Tai64N.cs`, `Crypto/NoiseIK.cs`, `Crypto/Elligator2.cs`, `Wire.cs`, `Noise.cs`, `Crypto.cs`, `CipherState.cs`, `Control.cs`, `DataLinkFraming.cs`, `Identity.cs`) and pinned by golden tests in `tests/IdNet.Core.Tests/ProtocolVectorsTests.cs`. A new client (Android/Kotlin, iOS) must match this byte-for-byte.
 
 Two layers, nested:
 

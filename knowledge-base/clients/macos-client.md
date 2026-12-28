@@ -243,7 +243,7 @@ now. Full mechanics: [full tunnel — macOS owner lookup and the local relay](..
   (`CFBundleIdentifier`; helpers inside the bundle count as the app). Outside a bundle the real executable path is the id.
   So assignable app ids are bundle ids (`com.google.Chrome`) or absolute paths (`/usr/bin/curl`). Root suffices — no
   entitlement, kext, NetworkExtension or Full Disk Access. The xnu layout the parser cites is proven by **sanitized real
-  macOS 26.6.2 dumps** committed under `tests/IdNet.Tests/Fixtures/` (recorded non-root; lengths/kinds/counts/ports
+  macOS 26.6.2 dumps** committed under `tests/IdNet.Client.Mac.Tests/Fixtures/` (recorded non-root; lengths/kinds/counts/ports
   verbatim, addresses/pids synthetic — `MacSocketOwnerTests`); the delegated `so_e_pid ≠ so_last_pid` entry is not among
   them (an unprivileged setter cannot create one on 26.6.2 — a root re-record stands as a manual check).
 - **Picker.** `/api/apps` lists the `.app` bundles of `/Applications`, `/Applications/Utilities`, `/System/Applications`,

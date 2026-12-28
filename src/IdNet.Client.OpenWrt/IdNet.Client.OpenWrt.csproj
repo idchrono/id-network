@@ -20,6 +20,7 @@
     <ProjectReference Include="..\IdNet.Storage\IdNet.Storage.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="IdNet.Tests" />
+    <!-- Spec #621: the own pair only. -->
+    <InternalsVisibleTo Include="IdNet.Client.OpenWrt.Tests" />
   </ItemGroup>
 </Project>

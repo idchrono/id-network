@@ -4,7 +4,7 @@ title: Wire protocol
 description: UDP data-plane envelope, TCP data-link carrier and TCP control-plane framing with all message types and fields, all carried inside the per-client Noise IK session to the server.
 tags: [protocol, wire-format, udp, tcp]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T07:06:29+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-28T05:21:34+05:00 }
 ---
 
 # Wire protocol
@@ -124,7 +124,7 @@ visible, not silent: a one-in-N throttled diagnostic (N = 64: first occurrence +
 rides the reader's diag sink. Skipping cannot desync the stream — the sealed session decrypts and sequence-checks
 the frame before any JSON decode. The deserializer *itself* still throws on required-member shapes (pinned by
 `ProtocolVectorsTests`); live-session survival and the throttled diagnostic are covered by
-`tests/IdNet.Tests/UndecodableControlFrameTests.cs`.
+`tests/IdNet.Core.Tests/UndecodableControlFrameTests.cs`.
 
 ### `PeerEntry` (directory record)
 ```jsonc

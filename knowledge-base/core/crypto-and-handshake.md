@@ -4,14 +4,14 @@ title: Cryptography & handshake
 description: Primitives, the peer ↔ peer XK-like key exchange, the client ↔ server Noise IK session (Elligator2, session ciphers, rekey), transport frames, replay protection.
 tags: [crypto, handshake, security]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T04:08:49+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-28T05:21:34+05:00 }
 ---
 
 # Cryptography & handshake
 
 All protocol crypto lives in `src/IdNet.Core/Crypto/Crypto.cs` (primitives), `Noise.cs` (handshake) and `CipherState.cs` (transport framing). The primitives are vetted libraries; the *protocol* around them is purpose-built for idnet. `NoiseIK.cs` and `Elligator2.cs` add a standard Noise IK handshake and Elligator2 key hiding; together with `SessionKeys.cs`, `SessionCipher.cs`, `DatagramPlane.cs`, `ReplayWindow.cs`, `Tai64N.cs` and `Protocol/ControlSession.cs` they form the **client ↔ server session** that seals everything a node exchanges with the server (see [Noise IK](#noise-ik-client--server), [Session layer](#session-layer-built-on-noise-ik) and [Elligator2](#elligator2-encoding) below).
 
-> ⚠️ This handshake was designed from first principles for this project. It has unit tests (`tests/IdNet.Tests/HandshakeTests.cs`) covering mutual authentication, tamper rejection and replay — but it has **not** had an external security audit. See [security-and-limitations.md](security-and-limitations.md).
+> ⚠️ This handshake was designed from first principles for this project. It has unit tests (`tests/IdNet.Core.Tests/HandshakeTests.cs`) covering mutual authentication, tamper rejection and replay — but it has **not** had an external security audit. See [security-and-limitations.md](security-and-limitations.md).
 
 ## Primitives (`Crypto` class)
 
@@ -138,7 +138,7 @@ Messages are capped at 65535 bytes as in the spec; an oversized outgoing payload
 
 **Constant time.** Secrets only flow through X25519 (BouncyCastle, constant time), HMAC-SHA256 and ChaCha20-Poly1305; branches depend only on lengths, state and step success. Not thread-safe (one handshake per thread).
 
-**Test vectors** (`tests/IdNet.Tests/Vectors/NoiseIKVectors.cs`, `NoiseIKTests.cs`): every `Noise_IK_25519_ChaChaPoly_SHA256` entry of the official vector files as shipped by snow — <https://github.com/mcginty/snow> at commit `8ac60f51cfe3e010c84f0a454cc575ad9204fa12`, `tests/vectors/cacophony.txt` (1 entry; cacophony is released under the Unlicense) and `tests/vectors/snow.txt` (1 entry; snow is Apache-2.0 OR MIT). Both run with `IdentityCodec`: m1/m2 byte-exact, payloads, the cacophony handshake hash, crosswise split keys and all 6 transport messages. Property and negative tests cover the Elligator2-codec round trip, every-byte tampering of m1/m2, wrong responder static, truncation, reuse, low-order points and zeroing after a failure.
+**Test vectors** (`tests/IdNet.Core.Tests/Vectors/NoiseIKVectors.cs`, `tests/IdNet.Core.Tests/NoiseIKTests.cs`): every `Noise_IK_25519_ChaChaPoly_SHA256` entry of the official vector files as shipped by snow — <https://github.com/mcginty/snow> at commit `8ac60f51cfe3e010c84f0a454cc575ad9204fa12`, `tests/vectors/cacophony.txt` (1 entry; cacophony is released under the Unlicense) and `tests/vectors/snow.txt` (1 entry; snow is Apache-2.0 OR MIT). Both run with `IdentityCodec`: m1/m2 byte-exact, payloads, the cacophony handshake hash, crosswise split keys and all 6 transport messages. Property and negative tests cover the Elligator2-codec round trip, every-byte tampering of m1/m2, wrong responder static, truncation, reuse, low-order points and zeroing after a failure.
 
 **Measured cost** (full handshake = both objects, m1, m2, both `Split`, including generating both ephemerals; 100 iterations on the x86 dev machine, Debug build): **≈ 5 ms with `Elligator2Codec`** (4.8–5.2 ms; 5.9 ms in one Release run) and **≈ 1 ms with `IdentityCodec`** (0.8–1.0 ms). The planning estimate was 0.5–1 ms; the Elligator codec is about 5× over it. The extra ~4 ms is the two hidden key pairs (rejection sampling plus `BigInteger` field arithmetic, ~0.5–0.9 ms CPU each). Timings are noisy on that machine and not yet measured on ARM.
 
@@ -164,7 +164,7 @@ One deliberate difference from Monocypher's C code: `TryEncode` **rejects u = �
 
 **Variable time on public values only.** GF(2^255−19) arithmetic uses `System.Numerics.BigInteger` and is **variable-time on purpose**. The private scalar only goes through BouncyCastle's constant-time X25519; the `BigInteger` code works on the clean point P, P + [8]B, the dirty point D and the cofactor c, all of which anyone can compute from the published dirty key, so timing reveals nothing about the scalar modulo the group order. Keys that fail to encode are discarded and never published. The only branch on raw secret bits not in Monocypher is the clamped-scalar overflow case, taken with probability 2^-252. Cost: ~0.5–0.9 ms CPU per hidden key pair on the x86 dev machine.
 
-**Test vectors** (`tests/IdNet.Tests/Elligator2Tests.cs`, data inline with source, commit and licence in the header), all from Monocypher at `f5f0a19`:
+**Test vectors** (`tests/IdNet.Core.Tests/Elligator2Tests.cs`, data inline with source, commit and licence in the header), all from Monocypher at `f5f0a19`:
 - direct map: 92 (representative, u) pairs — `tests/gen/vectors/elligator_dir` plus the deterministic output of `tests/gen/elligator-direct.py` (seed 12345), the same `elligator_dir.all.vec` upstream's `test.c` uses;
 - inverse map: 77 (u, tweak, status, representative) vectors, 9 of them "no representative" — `tests/gen/vectors/elligator_inv` plus `tests/gen/elligator-inverse.py` (seed 12345);
 - dirty keys: 36 vectors from `tests/gen/elligator_scalarmult.py` (Monocypher ships none for `crypto_x25519_dirty_fast` / `crypto_elligator_key_pair`; its `test.c` checks them only by properties).

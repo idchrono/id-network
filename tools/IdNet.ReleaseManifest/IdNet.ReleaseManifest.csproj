@@ -16,8 +16,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Let the test project reach the manifest builder (golden-pinned canonical bytes + signature verification). -->
-    <InternalsVisibleTo Include="IdNet.Tests" />
+    <!-- Let the test project reach the manifest builder (golden-pinned canonical bytes + signature verification). Spec #621: the own pair only. -->
+    <InternalsVisibleTo Include="IdNet.ReleaseManifest.Tests" />
   </ItemGroup>
 
 </Project>

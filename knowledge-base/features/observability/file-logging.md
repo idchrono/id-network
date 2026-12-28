@@ -4,7 +4,7 @@ title: Log storage + incident analysis (client & server)
 description: Leveled logging on a Serilog engine persisted into SQLite (<data|config>/idnet.db, 7-day retention) on the server and desktop clients, live level control, the /api/logs query/download/clean/archive routes and the shared LogConsole.
 tags: [logging, observability, web-ui, diagnostics]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T07:06:29+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-28T05:21:34+05:00 }
 ---
 
 # Purpose
@@ -129,7 +129,7 @@ To debug one node later, flip it back to `debug` from the Logs UI, or start it w
 
 ## The SQLite stores (`src/IdNet.Storage/`, namespace `IdNet.Storage`)
 
-One assembly, referenced **only** by `IdNet.Server`, `IdNet.Client.{Linux,Mac,Windows}` and `IdNet.Tests`
+One assembly, referenced **only** by `IdNet.Server`, `IdNet.Client.{Linux,Mac,Windows,OpenWrt}` and `IdNet.Storage.Tests`
 (`Microsoft.Data.Sqlite` 10.0.9 + `SQLitePCLRaw.bundle_e_sqlite3` 3.0.3). Every store opens its file with
 `journal_mode=WAL` (persists in the header), re-applies `synchronous=NORMAL` + `busy_timeout=5000` on each pooled
 connection checkout, creates schema idempotently, and coexists safely with the others on the same database file.

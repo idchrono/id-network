@@ -161,7 +161,7 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
 handlers themselves live in an OS-neutral route table (`Web/Api/*Api.cs`,
 `ClientApiRegistry`) and this section is served through `AspNetApiAdapter` — the same registry the Android WebView
 dispatcher resolves intercepted requests against, pinned byte-for-byte by golden contract tests
-(`tests/IdNet.Tests/goldens`). The profile goldens pin the import-only contract: `profiles-empty` (no profile),
+(`tests/IdNet.Client.Core.Tests/goldens`). The profile goldens pin the import-only contract: `profiles-empty` (no profile),
 `profiles-idle` (one fixture profile), `profile-create-gone` (the desktop 405 for `POST /api/profiles`), the retired
 routes' 405 — `selection-gone`, `profile-update-gone`, `profile-delete-gone` — and `connect-no-profile` (the 400) plus
 `connect-stale-profile-id` (202 — a stale or unknown id resolves to the ONE profile);

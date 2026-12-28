@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Spec #621: one test project per product project. The ONLY product reference is the project under test
+       (tests/Testing/TestProjectBoundaryGuard.cs pins this per project); shared test infrastructure lives in
+       ../Testing and is linked in as plain sources — never a compiled helper assembly. -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\IdNet.Client.Core\IdNet.Client.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Linked test infrastructure (tests/Testing) — plain sources compiled into this assembly, never an assembly reference. -->
+    <Compile Include="..\Testing\ControlClient.cs" Link="Testing\ControlClient.cs" />
+    <Compile Include="..\Testing\TestClientApp.cs" Link="Testing\TestClientApp.cs" />
+    <Compile Include="..\Testing\TestTempDir.cs" Link="Testing\TestTempDir.cs" />
+    <Compile Include="..\Testing\MeshEgressTestSupport.cs" Link="Testing\MeshEgressTestSupport.cs" />
+    <Compile Include="..\Testing\TestManifests.cs" Link="Testing\TestManifests.cs" />
+    <Compile Include="..\Testing\TestReleaseKeyInit.cs" Link="Testing\TestReleaseKeyInit.cs" />
+    <Compile Include="..\Testing\Wait.cs" Link="Testing\Wait.cs" />
+    <Compile Include="..\Testing\TimingBudget.cs" Link="Testing\TimingBudget.cs" />
+    <Compile Include="..\Testing\TestSourceScanner.cs" Link="Testing\TestSourceScanner.cs" />
+    <Compile Include="..\Testing\FakePlainDnsServer.cs" Link="Testing\FakePlainDnsServer.cs" />
+    <Compile Include="..\Testing\RouteTraceFakes.cs" Link="Testing\RouteTraceFakes.cs" />
+    <Compile Include="..\Testing\LibcImportGuard.cs" Link="Testing\LibcImportGuard.cs" />
+    <Compile Include="..\Testing\TestProjectBoundaryGuard.cs" Link="Testing\TestProjectBoundaryGuard.cs" />
+  </ItemGroup>
+
+</Project>

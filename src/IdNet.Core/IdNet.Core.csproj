@@ -17,8 +17,19 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Let the test project reach internal test seams (UtunFraming, MacNetConfig command builders). -->
-    <InternalsVisibleTo Include="IdNet.Tests" />
+    <!-- Spec #621: internals are visible per test-assembly pair. IdNet.Core.Tests is the own pair; the extra
+         grants are mapped to actual internals usage (the spec's IVT audit): the update-feed test seams
+         (UpdateFeeds.ReleasePublicKeyHexOverride / UpdateHttp.FetchGuard — set by tests/Testing/TestReleaseKeyInit.cs
+         and by a few tests directly) and a handful of internal types (ControlPlaneLink, AdapterSnapshot,
+         SockaddrInet) reached from the owning project's neighbours' tests. -->
+    <InternalsVisibleTo Include="IdNet.Core.Tests" />
+    <InternalsVisibleTo Include="IdNet.Client.Core.Tests" />
+    <InternalsVisibleTo Include="IdNet.Server.Tests" />
+    <InternalsVisibleTo Include="IdNet.Client.Linux.Tests" />
+    <InternalsVisibleTo Include="IdNet.Client.Mac.Tests" />
+    <InternalsVisibleTo Include="IdNet.Client.Windows.Tests" />
+    <InternalsVisibleTo Include="IdNet.Client.OpenWrt.Tests" />
+    <InternalsVisibleTo Include="IdNet.Client.Droid.Tests" />
   </ItemGroup>
 
 </Project>

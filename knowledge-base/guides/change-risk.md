@@ -4,7 +4,7 @@ title: Change risk assessment
 description: 'How to classify a planned or staged change before editing a symbol or committing a diff — risk area from the component map, blast radius by text search, test protection, git churn — and the pre-edit / pre-commit rituals this replaces in the removed GitNexus workflow.'
 tags: [process, quality, guide]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T04:08:49+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-28T05:21:34+05:00 }
 ---
 
 # Change risk assessment
@@ -22,7 +22,7 @@ What the change touches decides the starting level; the later factors only move 
 
 | Base | Area | Why |
 |---|---|---|
-| HIGH | Wire protocol, crypto, key handling — `IdNet.Core` (`Wire`, `Crypto`, handshake, Noise IK), anything [PROTOCOL.md](../core/PROTOCOL.md) describes | Pinned by golden vectors in `tests/IdNet.Tests/Vectors`; a byte-level break silently kills every old build (no compat shims by policy) |
+| HIGH | Wire protocol, crypto, key handling — `IdNet.Core` (`Wire`, `Crypto`, handshake, Noise IK), anything [PROTOCOL.md](../core/PROTOCOL.md) describes | Pinned by golden vectors in `tests/IdNet.Core.Tests/Vectors`; a byte-level break silently kills every old build (no compat shims by policy) |
 | HIGH | Control plane / presence state machine — `MeshNode` control loop, `CoordinationServer` registry/reaper, reconnect paths | FM3/FM6-class incidents lived here: a silently dead loop or a reaped-but-not-disposed member costs a process restart in the field |
 | HIGH | Platform integration — TUN setup, route/rule install, DNS redirection, NAT, service install (per-OS code in `Client.*`, embedded mesh node in `IdNet.Server`) | Failures are host-state changes; self-DoS and inert-rules incidents (FM2, FM9) came from here |
 | HIGH | Auth & secret surface — registration/join links, tokens, 2FA, stored keys/PSKs | A break either locks everyone out or lets strangers in |
@@ -49,8 +49,9 @@ count as radius — every implementation and every call through the interface is
 
 ### 3. Test protection — is the behaviour pinned?
 
-`rg -n SymbolName tests/` plus a scoped run (`dotnet test tests/IdNet.Tests -c Release --filter
-<area>`; protocol changes must touch `tests/IdNet.Tests/Vectors` / `goldens`).
+`rg -n SymbolName tests/` plus a scoped run (`dotnet test tests/<Project>.Tests -c Release --filter
+<area>` — one test project per product, under `tests/`; protocol changes must touch
+`tests/IdNet.Core.Tests/Vectors` / `tests/IdNet.Client.Core.Tests/goldens`).
 
 - A test names the changed behaviour (or an existing suite exercises it through its production
   entry point) → +0
@@ -80,7 +81,7 @@ protection, churn — and state the level. Never edit a HIGH target blind.
 
 **Pre-commit** (replaces `detect-changes`): read the full diff, run factor 2 for each changed
 *public or shared* symbol, re-judge protection for the net effect, and run the full suite
-(`dotnet test tests/IdNet.Tests -c Release`) — the commit skill already mandates the suite; this
+(`dotnet test IdNet.slnx -c Release`) — the commit skill already mandates the suite; this
 adds the radius sweep. A HIGH result goes into the commit body and the PR description as a named
 risk, not buried.
 

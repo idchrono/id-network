@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Spec #621: one test project per product project. The ONLY product reference is the project under test
+       (tests/Testing/TestProjectBoundaryGuard.cs pins this per project); shared test infrastructure lives in
+       ../Testing and is linked in as plain sources — never a compiled helper assembly. -->
+  <ItemGroup>
+    <!-- The ONLY reference, and it is not Android-related: the five linked pure sources below use IdNet.Core's
+         public types (UpdateAnnouncement, ClientConfig, …), so the host test project needs Core to compile them.
+         IdNet.Client.Droid itself (net10.0-android) is never referenced — the Droid matrix job runs without the
+         Android workload (spec #621). -->
+    <ProjectReference Include="..\..\src\IdNet.Core\IdNet.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Linked test infrastructure (tests/Testing) — plain sources compiled into this assembly, never an assembly reference. -->
+    <Compile Include="..\Testing\TestManifests.cs" Link="Testing\TestManifests.cs" />
+    <Compile Include="..\Testing\Wait.cs" Link="Testing\Wait.cs" />
+    <Compile Include="..\Testing\TimingBudget.cs" Link="Testing\TimingBudget.cs" />
+    <Compile Include="..\Testing\TestProjectBoundaryGuard.cs" Link="Testing\TestProjectBoundaryGuard.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The five Android-free IdNet.Client.Droid pure files, linked directly (the pattern the old single suite used): the Droid app itself is net10.0-android and cannot be referenced from a host test project, so its deliberately Android-free logic files compile for both targets — one source of truth. -->
+    <Compile Include="..\..\src\IdNet.Client.Droid\ApkUpdate.cs" Link="Droid\ApkUpdate.cs" />
+    <Compile Include="..\..\src\IdNet.Client.Droid\DownloadBridge.cs" Link="Droid\DownloadBridge.cs" />
+    <Compile Include="..\..\src\IdNet.Client.Droid\JoinConfirm.cs" Link="Droid\JoinConfirm.cs" />
+    <Compile Include="..\..\src\IdNet.Client.Droid\JoinErrors.cs" Link="Droid\JoinErrors.cs" />
+    <Compile Include="..\..\src\IdNet.Client.Droid\NetworkResetWhy.cs" Link="Droid\NetworkResetWhy.cs" />
+  </ItemGroup>
+
+</Project>

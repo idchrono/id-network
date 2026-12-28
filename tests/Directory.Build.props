@@ -1,0 +1,19 @@
+<Project>
+  <!-- Spec #621: the ten per-product test projects share one package/using baseline. The SDK takes the NEAREST
+       Directory.Build.props, so this file chain-imports the repository root's (TFM/nullable/implicit usings/lang
+       version/invariant globalization) instead of replacing it, and carries what the old single IdNet.Tests.csproj
+       repeated: the xunit + Test.Sdk + coverlet references and the global `using Xunit`. -->
+  <Import Project="../Directory.Build.props" />
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="6.0.4" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+</Project>

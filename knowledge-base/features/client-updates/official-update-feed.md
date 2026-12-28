@@ -4,7 +4,7 @@ title: Official update feed (GitHub Releases)
 description: 'A release is built and published by GitHub Actions: pushing a version tag builds every release platform in one pass and publishes a GitHub Release whose signed manifest.json is the OFFICIAL UPDATE FEED — the ONLY update source: every client check and the server''s own self-update check fetch it and verify it against the built-in release key (UpdateFeeds.OfficialRoot + ReleasePublicKeyHex, the signature rule fail-closed; no announcement, no per-server key). This page also holds the manifest shape and the signature format (moved here from the retired downloads-endpoint page). The manifest carries absolute releases/download URLs (DownloadArtifact.Url); tools/IdNet.ReleaseManifest signs it in CI with the IDNET_RELEASE_SIGN_KEY secret; it lists the desktop/Android clients, the OpenWrt arm64 client and the Linux x64 server, and the static GitHub install scripts under install/ + INSTALL.md read it. The repository must stay public.'
 tags: [client, server, updates, releases, ci, github-actions, security]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T07:06:29+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-28T05:21:34+05:00 }
 ---
 
 # Purpose
@@ -142,8 +142,9 @@ First-parent, not ancestry: the `develop` → `master` release PR makes every `d
 so a plain-ancestry check would publish a `develop` tag as stable.
 `ubuntu-latest` (every platform cross-compiles from Linux via `scripts/build.sh`), `permissions: contents: write`, a
 60-minute job ceiling. Steps: checkout (full history) + tag-shape guard → channel guard → setup-dotnet from the root
-`global.json` + `dotnet workload install android` → `dotnet test tests/IdNet.Tests -c Release` (`TMPDIR` pinned to the
-runner-owned temp dir) → setup-node 24 + `npm ci` + the two vitest suites → `scripts/tests/run-all.sh` (the hermetic
+`global.json` + `dotnet workload install android` → `dotnet test IdNet.slnx -c Release` — the ten per-product
+test projects under `tests/` (`TMPDIR` pinned to the runner-owned temp dir) → setup-node 24 + `npm ci` + the two
+vitest suites → `scripts/tests/run-all.sh` (the hermetic
 script harnesses: the `build.sh --release` layout, the GitHub install bootstraps, `open-firewall.sh`) → the APK release
 keystore decoded from the `IDNET_ANDROID_KEYSTORE_B64` secret (unset → `::error::`, the run fails) → ONE
 `./scripts/build.sh --release --version "$TAG" --android --sign-android --out release` pass (signer pinned by the

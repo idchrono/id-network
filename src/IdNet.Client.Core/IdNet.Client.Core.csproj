@@ -73,6 +73,13 @@
     <EmbeddedResource Include="Web\static\**\*" />
   </ItemGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="IdNet.Tests" />
+    <!-- Spec #621: the own pair (IdNet.Client.Core.Tests) plus the platform test projects, which reach the
+         internal test-construction seams (DesktopApp.CreateForTests, the Engine resolver-bind-port constructor)
+         through tests/Testing/TestClientApp.cs — the spec's IVT audit anticipates exactly these grants. -->
+    <InternalsVisibleTo Include="IdNet.Client.Core.Tests" />
+    <InternalsVisibleTo Include="IdNet.Client.Linux.Tests" />
+    <InternalsVisibleTo Include="IdNet.Client.Mac.Tests" />
+    <InternalsVisibleTo Include="IdNet.Client.Windows.Tests" />
+    <InternalsVisibleTo Include="IdNet.Client.OpenWrt.Tests" />
   </ItemGroup>
 </Project>

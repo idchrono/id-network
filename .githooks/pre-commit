@@ -74,15 +74,15 @@ echo "pre-commit: dotnet format whitespace (${#include[@]} staged .cs file(s), 0
 dotnet format IdNet.slnx whitespace ${inc[@]+"${inc[@]}"} || fail
 
 # The style pass needs a restored, semantic workspace. IdNet.Client.Core also targets net10.0-android, so restoring
-# IdNet.slnx fails ("Restore operation failed", NETSDK1147) on hosts without the android workload. There, restore the
-# desktop projects for net10.0 only and style-check each non-Android project separately (a project's workspace does
+# IdNet.slnx fails ("Restore operation failed", NETSDK1147) on hosts without the android workload. There, restore
+# every project for net10.0 only and style-check each non-Android project separately (a project's workspace does
 # not format the projects it references, so the solution cannot be covered through the test project alone).
 if dotnet workload list 2>/dev/null | grep -qiE '^[[:space:]]*android[[:space:]]'; then
     echo "pre-commit: dotnet format style (solution)..."
     dotnet format IdNet.slnx style ${inc[@]+"${inc[@]}"} || fail
 else
     echo "pre-commit: no android workload — style-checking the non-Android projects (net10.0 only)..."
-    dotnet restore tests/IdNet.Tests/IdNet.Tests.csproj -p:TargetFrameworks=net10.0 -v q || fail # references every desktop project
+    dotnet restore IdNet.slnx -p:TargetFrameworks=net10.0 -v q || fail # IdNet.slnx references every project; the property keeps Client.Core's android TFM out of the restore
     while IFS= read -r proj; do
         [ -n "$proj" ] || continue
         dir="${proj%/*}/"
@@ -92,14 +92,14 @@ else
             for f in "${include[@]}"; do
                 case "$f" in
                     "$dir"*) owns=1 ;;
-                    src/IdNet.Client.Droid/*) if [ "$dir" = "tests/IdNet.Tests/" ]; then owns=1; fi ;;
+                    src/IdNet.Client.Droid/*) if [ "$dir" = "tests/IdNet.Client.Droid.Tests/" ]; then owns=1; fi ;;
                 esac
             done
             [ $owns -eq 1 ] || continue
         fi
         echo "  - $proj"
         dotnet format "$proj" style --no-restore ${inc[@]+"${inc[@]}"} || fail
-    done < <(grep -oE 'Path="[^"]+\.csproj"' IdNet.slnx | cut -d'"' -f2 | grep -v 'IdNet\.Client\.Droid')
+    done < <(grep -oE 'Path="[^"]+\.csproj"' IdNet.slnx | cut -d'"' -f2 | grep -v '^src/IdNet\.Client\.Droid/')
 fi
 
 # Re-stage only the staged .cs files whose working tree differs after formatting: the refusal above guarantees none

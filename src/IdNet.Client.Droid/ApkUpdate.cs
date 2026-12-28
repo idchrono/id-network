@@ -6,7 +6,7 @@ namespace IdNet.Client.Droid;
 
 /// <summary>Pure (Android-free) half of the Android APK update flow — plan client-auto-update task 13. The Droid app hosts the shared
 /// DesktopApp via AppHost and DOES reference IdNet.Client.Core, but this file deliberately stays free of any Android type so it compiles
-/// into the host test project too (tests/IdNet.Tests links this file): offer selection for the "android" platform key from the selected
+/// into the host test project too (tests/IdNet.Client.Droid.Tests links this file): offer selection for the "android" platform key from the selected
 /// update source's manifest.json — the only origin of new versions (plan #38; a registration announcement is never an offer) — the
 /// announcement hash cross-check for that offer, SHA-256 verification of a downloaded artifact against THE hash the offer carries, and the
 /// PackageInstaller session result mapping. Real-device glue lives in UpdateFlow.cs / ApkInstaller.cs / MainActivity.</summary>
