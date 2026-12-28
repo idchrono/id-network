@@ -191,6 +191,31 @@ public sealed class RouteTracerTests
         Assert.Equal("fail", trace.Hops.Single(h => h.Kind == "layer").Status);
     }
 
+    [Fact]
+    public async Task A_Prefix_Carved_Destination_Rides_Its_Row_Without_A_False_Local_Carve_Mismatch()
+    {
+        // Issue #622 Q1: under the LOCAL base an ip→gateway row's CIDR rides the tunnel as a PREFIX rule — the
+        // destination has no /32 of its own, yet the kernel hands it to the tunnel, so the engine's kernel-local
+        // reason is null (LocalExitRouter.HasTunnelPrefixRoute — pinned engine-side in LocalExitRouterTestsKernelLocal)
+        // and the trace predicts the row's gateway and the engine rides it: no false "local carve missing".
+        var host = TraceFakeHost.DomainRowToX();
+        host.Rows = [new(0, true, "ip", "203.0.113.0/24", "gateway", TraceFakeHost.X)];
+        host.SessionDns = _ => new DnsResolution(DnsResolution.Forwarder, "https://dns.example/dns-query", false, [IPAddress.Parse("203.0.113.42")], null);
+        host.Explain = _ => new RouteExplanation("gateway", "row", 0, TraceFakeHost.X, [(0, "ip 203.0.113.0/24", $"gateway {TraceFakeHost.X} chosen")]);
+        host.Kernel = _ => null; // the fixed engine: the prefix rule carries the CIDR — the kernel hands it to the tunnel
+
+        var trace = await TraceAsync(host, new TraceFakeProbe());
+
+        Assert.Equal(TracePrediction.LayerTunnel, trace.Predicted.Layer);
+        Assert.Equal("gateway", trace.Predicted.Action);
+        Assert.Equal(TraceFakeHost.X, trace.Predicted.NodeId);
+        Assert.True(trace.Observed.SeenByEngine);
+        Assert.Equal(TraceFakeHost.X, trace.Observed.NodeId);
+        Assert.Equal(TraceVerdict.Ok, trace.Verdict.Status);
+        Assert.Empty(trace.Verdict.Problems);
+        Assert.DoesNotContain(trace.Verdict.Problems, p => p.StartsWith(RouteTracer.LocalCarveMissing, StringComparison.Ordinal));
+    }
+
     // ---- probe answers ----------------------------------------------------------------------------------------------
 
     [Fact]

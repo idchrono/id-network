@@ -691,6 +691,31 @@ public sealed class LocalExitRouterTests : IDisposable
     }
 
     [Fact]
+    public void HasTunnelPrefixRoute_Asked_About_An_Ip_The_Applied_Prefix_Rule_Carries()
+    {
+        // Issue #622 Q1 + the route trace's kernel-local reason (spec #300): the prefix set is the third applied set —
+        // the read-only query Engine.KernelLocalReason consults for a destination the /32 sets do not carry, so a
+        // prefix-carved address is not answered "the local default — no route carves it".
+        var p = new FakePlatform();
+        var policy = new RoutePolicy([new RouteRule("i1", true, RouteMatchKind.Ip, "203.0.113.0/24", RouteActionKind.Gateway, "gw-1")], Gateway.Local);
+        using var r = new LocalExitRouter(p, () => policy, null, () => null, _ => { }, _statePath, initialLocalMode: true, connectDefault: Gateway.Local);
+        r.Apply();
+
+        Assert.True(r.HasTunnelPrefixRoute(IPAddress.Parse("203.0.113.42")));  // inside the applied CIDR — the kernel hands it to the tunnel
+        Assert.True(r.HasTunnelPrefixRoute(IPAddress.Parse("203.0.113.0")));   // the CIDR's own network address rides it too
+        Assert.False(r.HasTunnelPrefixRoute(IPAddress.Parse("203.0.114.5")));  // the next /24 over — outside every applied CIDR
+        Assert.False(r.HasTunnelPrefixRoute(IPAddress.Parse("198.51.100.7")));
+        Assert.False(r.HasTunnelPrefixRoute(IPAddress.Parse("2001:db8::1")));  // IPv6 — the defensive guard: the data plane is IPv4, so the query answers false for it
+
+        // TUN base: the prefix set is LOCAL-only (the catch-all supersedes every prefix rule) — the query stays false
+        var p2 = new FakePlatform();
+        using var r2 = new LocalExitRouter(p2, () => policy, null, () => null, _ => { }, _statePath + "-tun", initialLocalMode: false);
+        r2.Apply();
+        Assert.DoesNotContain("add-tunnel-prefix", string.Join("\n", p2.Calls));
+        Assert.False(r2.HasTunnelPrefixRoute(IPAddress.Parse("203.0.113.42")));
+    }
+
+    [Fact]
     public void Prefix_Rules_Are_Tunnel_Bound_And_Need_No_Carve_Allow()
     {
         // parity with the /32 tunnel set: a prefix rule sends INTO the tunnel — nothing to allow out past the guard
@@ -807,4 +832,84 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.False(File.Exists(_statePath));           // ...and still clears the garbage so it cannot confuse a later run
     }
 
+}
+
+/// <summary>Issue #622 Q1 (the route trace's kernel-local reason): under the LOCAL base an ip→gateway row's CIDR rides
+/// the tunnel as a PREFIX rule — a destination inside it has no /32 of its own, yet the kernel hands it to the tunnel,
+/// so <see cref="Engine.KernelLocalReason"/> must answer null for it (not "the local default — no route carves it") and
+/// the tracer's kernel-local layer stays off (no false <c>LocalCarveMissing</c>). A real Engine connected to a real
+/// fixture server behind a recording platform (the FullTunnelEngineTests discipline) — the prefix set is table-derived,
+/// so no DNS observation is needed.</summary>
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
+public sealed class LocalExitRouterTestsKernelLocal
+{
+    [Fact]
+    public async Task A_Prefix_Carved_Destination_Is_Not_Answered_The_Local_Default()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60)); // headroom for full-suite starvation; every wait below is condition-bounded
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform();
+        var engine = TestClientApp.CreateEngine(platform);
+        var dir = TestTempDir.Create("kernel-local");
+        engine.LocalExitStatePath = Path.Combine(dir, "local-exit-routes.json");      // never the real client state dir
+        engine.DirectRoutesStatePath = Path.Combine(dir, "mesh-direct-routes.json");  // …nor the LAN-direct mirror's
+        engine.ExitRouting = new RoutePolicy([new RouteRule("i1", true, RouteMatchKind.Ip, "203.0.113.0/24", RouteActionKind.Gateway, "gw-1")], Gateway.Local);
+        try
+        {
+            var (cfg, _) = fx.Mint();
+            Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort,
+                Convert.FromHexString(cfg.ServerPubHex), cfg.NodeKeyHex, cfg.Network, null, DnsMode: ClientDnsMode.System)));
+            await Wait.UntilAsync(() => engine.State == TunnelState.Connected, TimingBudget.Beat(750), cts.Token); // 15 s as a ratio of the 20 ms sampling beat — the FullTunnelEngineTests wait
+
+            // The LOCAL base came up and the ip row's CIDR rides it as a prefix rule — no /32 (the prefix carries the whole CIDR)…
+            Assert.Equal(Gateway.Local, engine.ConnectTarget);
+            Assert.Equal(1, platform.Count("setup-local-exit-base"));
+            Assert.Contains("add-tunnel-prefix 203.0.113.0/24", platform.Calls);
+            Assert.DoesNotContain("add-tunnel 203.0.113.42", platform.Calls);
+
+            // …so the kernel-local reason for a destination INSIDE the CIDR is null — the kernel hands it to the
+            // tunnel (the prefix rule carves it in), not "the local default — no route carves it" (issue #622 Q1).
+            Assert.Null(engine.KernelLocalReason(IPAddress.Parse("203.0.113.42")));
+
+            // …while a destination OUTSIDE every CIDR still names the local default — the fix did not widen the null.
+            Assert.Equal("the local default — no route carves it into the tunnel", engine.KernelLocalReason(IPAddress.Parse("198.51.100.7")));
+
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    /// <summary>Records every kernel-facing call and hands out a loopback TUN — the kernel surface the engine's
+    /// connect drives; per-destination routing is supported, so the LOCAL base comes up as usual.</summary>
+    private sealed class RecordingPlatform : IClientPlatform
+    {
+        private readonly object _gate = new();
+        private readonly List<string> _calls = [];
+
+        public string Name => "recording";
+        public ITun CreateTun() { Log("create-tun"); return LoopbackTun.CreatePair().A; }
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet) => Log($"configure-interface {ip}");
+        public void SetupFullTunnel(TunnelRouting r) => Log("setup-full-tunnel");
+        public void TeardownFullTunnel(TunnelRouting r) => Log("teardown-full-tunnel");
+        public string? ExitNodeUnsupported => "not needed in this test";
+        public void SetupExitNodeNat() => throw new NotSupportedException();
+        public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null) => Log($"dns-redirect :{localPort}");
+        public void TeardownDnsRedirect() => Log("teardown-dns-redirect");
+        public string? LocalExitUnsupported => null; // per-destination routing: the LOCAL base comes up
+        public void SetupLocalExitBase(TunnelRouting r) => Log("setup-local-exit-base");
+        public void InstallGlobalTunnelDefault() => Log("install-global");
+        public void RemoveGlobalTunnelDefault() => Log("remove-global");
+        public void AddDirectRoute(IPAddress d) => Log($"add-direct {d}");
+        public void AddTunnelRoute(IPAddress d) => Log($"add-tunnel {d}");
+        public void RemoveDirectRoute(IPAddress d) => Log($"remove-direct {d}");
+        public void RemoveTunnelRoute(IPAddress d) => Log($"remove-tunnel {d}");
+        public void AddTunnelPrefixRoute(string cidr) => Log($"add-tunnel-prefix {cidr}");   // issue #622: the ip-row prefix rule
+        public void RemoveTunnelPrefixRoute(string cidr) => Log($"remove-tunnel-prefix {cidr}");
+        public void CleanupRouting() => Log("cleanup-routing");
+        public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null);
+
+        private void Log(string what) { lock (_gate) { _calls.Add(what); } }
+        public IReadOnlyList<string> Calls { get { lock (_gate) { return [.. _calls]; } } }
+        public int Count(string prefix) { lock (_gate) { return _calls.Count(c => c.StartsWith(prefix, StringComparison.Ordinal)); } }
+    }
 }

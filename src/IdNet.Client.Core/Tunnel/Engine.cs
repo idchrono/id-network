@@ -691,8 +691,9 @@ public sealed class Engine
     /// <summary>The kernel-layer fact for <paramref name="dest"/> (spec #300 decision 3): why the OS sends it out this device
     /// before the tunnel sees it — inside a leading <c>local</c> ip row's CIDR (<see cref="RoutingPlan.DirectCidrs"/>, as the
     /// session carved them at connect), a <see cref="LocalExitRouter"/> per-destination bypass route, or the local default
-    /// with no into-tunnel route for it — or null when the kernel hands it to the tunnel. An app-mode session installs no
-    /// carve-out (direct verdicts are reflected per flow), so it always answers null; so does an idle engine.</summary>
+    /// with no into-tunnel route for it — neither a /32 nor an issue #622 prefix rule carving its CIDR in — or null when the
+    /// kernel hands it to the tunnel. An app-mode session installs no carve-out (direct verdicts are reflected per flow), so
+    /// it always answers null; so does an idle engine.</summary>
     public string? KernelLocalReason(IPAddress dest)
     {
         var s = LiveSession();
@@ -718,7 +719,7 @@ public sealed class Engine
                 return "a per-destination bypass route sends it out this device";
             }
 
-            if (le.IsLocalDefault && !le.HasTunnelRoute(dest))
+            if (le.IsLocalDefault && !le.HasTunnelRoute(dest) && !le.HasTunnelPrefixRoute(dest))
             {
                 return "the local default — no route carves it into the tunnel";
             }

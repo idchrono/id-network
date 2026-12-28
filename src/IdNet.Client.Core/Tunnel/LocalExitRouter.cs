@@ -96,6 +96,33 @@ public sealed class LocalExitRouter : IDisposable
     /// <paramref name="ip"/> (local-default mode carves only these into the tunnel).</summary>
     public bool HasTunnelRoute(IPAddress ip) { lock (_gate) { return _appliedTunnel.Contains(ip); } }
 
+    /// <summary>Read-only (spec #300 route trace): whether the last apply installed an into-tunnel PREFIX rule whose
+    /// CIDR contains <paramref name="ip"/> (issue #622: under the LOCAL base an ip→gateway row's whole CIDR rides the
+    /// tunnel as one prefix rule, so a destination inside it has no /32 of its own — <see cref="HasTunnelRoute"/> stays
+    /// false for it, yet the kernel still hands it to the tunnel). IPv4 only — the data plane is IPv4; the prefix set is
+    /// LOCAL-only, so this answers false under the TUN base.</summary>
+    public bool HasTunnelPrefixRoute(IPAddress ip)
+    {
+        lock (_gate)
+        {
+            if (ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+            {
+                return false;
+            }
+
+            var u = Ipv4Cidr.ToUInt32(ip);
+            foreach (var cidr in _appliedTunnelPrefixes)
+            {
+                if (Ipv4Cidr.TryParse(cidr, out var parsed) && Ipv4Cidr.Contains(parsed, u))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
     /// <summary>Spec #373: the applied DIRECT set — every destination whose bypass route AND guard allow are live,
     /// grace-retained departures included (they are kernel state until removed). The leak guard's arm/refresh
     /// re-syncs the platform's carve-out surface (macOS' pf runtime table) from it; read-only.</summary>
