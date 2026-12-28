@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: ONE profile per device (import-only, a re-import replaces it), embedded React web UI, service mode, full-tunnel connections over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T07:06:29+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-28T03:05:00+05:00 }
 ---
 
 # Linux desktop client (`idnet-client-linux`) — architecture
@@ -633,9 +633,10 @@ commonly taken, e.g. by Chrome/mDNS on macOS) answering **`<device>.<network>.id
 resolve; names matched through `DnsServer.NormalizeName` on both sides, network-strict; a peer without an overlay IP
 doesn't resolve). What happens to every OTHER name is **FIXED**:
 the session forwards foreign names out **this machine's own connection through this device's detected DNS servers** —
-the `system` chain alias alone, expanded at connect (the alias mechanism) into plain :53 forwarders (ordered failover,
-per-entry breaker + response cache; plain entries ride their own UDP/TCP transport — the list IS the policy, never an
-*automatic* plaintext fallback) — and the platform's system-DNS redirection is **always armed** for the session
+the `system` chain alias alone, expanded at connect (the alias mechanism) into plain forwarders (ordered failover,
+per-entry breaker + response cache, the whole walk inside one total per-query deadline; plain entries ride their own
+UDP/TCP transport — the list IS the policy, never an *automatic* plaintext fallback) — and the platform's system-DNS
+redirection is **always armed** for the session
 (Linux `IDNETDNS` chain, macOS active-service DNS override with the resolver on loopback:53, Windows adapter-DNS
 override), so `*.idnet` resolves system-wide too. Every failure (detection answering nothing, resolver bind, redirect
 install after retries) degrades the session to the engine-internal `system` shape with a loud log line — names keep
@@ -1050,17 +1051,24 @@ rules, a surviving Windows block).
   `Shutdown()`'s `Cts.Cancel()` wakes the pump's `finally`, which reaches `TornDown` first). The owner always completes its signal from
   a `finally` — nobody hangs on it. The flip itself happens under the session's install lock (next bullet).
 - **Setup and teardown share the session's install lock** — every pump setup step (the interface address, the
-  exit-node NAT, the whole routing block, the DNS bring-up, the overlay-IP reconfigure inside the reassignment watch) and
+  exit-node NAT, the whole routing block, the overlay-IP reconfigure inside the reassignment watch) and
   the **Connected publication itself** run under the per-session `Session.InstallLock` through `Engine.RunInstallStep`, and
   `TeardownAsync`'s single-flight entry takes the same lock to flip `TornDown` — nothing else locks the session object. A
   stop landing mid-setup therefore waits for the step in progress instead of removing beside it, and every later step sees
   the flip (or the session's cancelled CTS) and is skipped: no route or NAT lands after the removals, and no `StateChanged`
-  frame observes Connected after the Idle one. Lock order
-  is `InstallLock` → `_dnsGate` → `_gate` (`EnsureLocalDns` takes `_dnsGate` inside the step, and the frame it fires runs
+  frame observes Connected after the Idle one. The **DNS bring-up** is the exception: its blocking half (`EnsureLocalDns`
+  — install/proof/teardown, which can block for seconds: proof budgets, 2 s retry delays, a synchronous uci + dnsmasq
+  restart) is enqueued to the engine's **dedicated DNS-gate thread** (`idnet-dns-gate`) and awaited by the pump OUTSIDE
+  the install lock — the step under the lock only flips `DnsRoutingReady` — so a starved or slow platform command never
+  occupies a pool thread nor the session's teardown lock; the gate thread takes `_dnsGate` itself and never takes
+  `InstallLock`, so a pump awaiting a gate item cannot deadlock with teardown. Lock order
+  is `InstallLock` → `_dnsGate` → `_gate` (the frame a gate item fires runs
   handlers that read `_gate`); `TeardownAsync` takes `InstallLock` while holding nothing else, no code takes `InstallLock`
   while holding `_gate` or `_dnsGate`, and the Connected frame fires **after** the lock is released so its handlers never
-  run under it. The trade-off: a wedged platform command inside a step now holds that session's teardown until it returns —
-  the bounded wait below still caps the stop, and each command keeps its own bounds. Covered by
+  run under it. The trade-off: a wedged platform command inside a (non-DNS) step now holds that session's teardown until it returns —
+  the bounded wait below still caps the stop, and each command keeps its own bounds; a wedged DNS-gate item holds the gate
+  thread and every DNS-gate item queued behind it (teardown's removal is awaited through the queue), but never a pool
+  thread. Covered by
   `EngineSetupCancellationTests` (a recording platform parks `ConfigureInterface` / `SetupFullTunnel` /
   `SetupExitNodeNat` on a test-controlled gate while a real session runs against a live in-process server; the three facts
   fail on `f4a65376`).
@@ -1076,6 +1084,9 @@ rules, a surviving Windows block).
   before it reads `_session`, so a connect build still resolving — or the armed loop's next attempt — is refused at the session swap
   ("connect superseded — a disconnect or shutdown came first") and the stopped loop settles the engine to Idle from its `finally`:
   nothing installs behind the process exit.
+- **The [hang watchdog](../features/observability/hang-watchdog.md) stands down for the teardown** — `ClientHost` runs the
+  watchdog for the whole run (a dedicated monitor thread sampling the resolver's DNS query counter + thread-pool latency
+  probes) and stops it at the TOP of this shutdown closure: a stall mid-shutdown is the exit's business, not a restart's.
 
 Covered by `ShutdownTeardownCompletionTests` (gated recording platform proves the signal against the real teardown order, plus the
 parked-wedge cap behavior and the ride-over, no root); the live Ctrl+C / SCM host checks are deployment-time verification per the issue.

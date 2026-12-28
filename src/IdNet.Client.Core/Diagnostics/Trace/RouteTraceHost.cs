@@ -119,7 +119,11 @@ internal sealed class AppRouteTraceHost(DesktopApp app) : IRouteTraceHost
 
     public IReadOnlyList<string> SystemDnsServers()
     {
-        try { return [.. app.Engine.Platform.DetectSystemDns().Select(s => s.Address)]; }
+        // Spec #619 F6: name each detected server at its OWN port wherever the port is not the :53 default — the
+        // OpenWrt `system` expansion's 127.0.0.1#5053/#5054 pair would otherwise render as two bare 127.0.0.1
+        // entries (the doctor's doh-reachability label carries the port the same way). Naming only: the trace
+        // never dials these, so the fact keeps its shape — a list of server texts.
+        try { return [.. app.Engine.Platform.DetectSystemDns().Select(s => s.Port == DnsForwarderGrammar.DefaultPlainPort ? s.Address : $"{s.Address}:{s.Port}")]; }
         catch { return []; } // detection is best effort — the trace says "not detected"
     }
 

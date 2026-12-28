@@ -96,7 +96,12 @@ public class DnsForwarderTests
             (p, d) => p.Endpoint is { } ep
                 ? new PlainDnsClient(ep, TimeSpan.FromMilliseconds(250), retries: plainRetries, useSocketMark: false, d)
                 : new DohClient(p.Entry, TimeSpan.FromMilliseconds(120), retries: 0, useSocketMark: false, d, handler: doh),
-            clock.Get);
+            clock.Get,
+            // The subjects are the breaker/failover semantics, NOT the production total deadline — that is pinned by
+            // the dedicated deadline tests, which build their own forwarder with an explicit deadline. Under runner
+            // contention a silent plain-slot walk can stretch past the default 5 s cap, and the deadline then cuts
+            // the walk before the DoH slot answers; decoupling keeps these tests about their subject.
+            queryDeadline: TimeSpan.FromMinutes(1));
         return (fwd, doh);
     }
 
@@ -638,6 +643,85 @@ public class DnsForwarderTests
             {
                 Assert.Contains(lines, l => l.Contains("dropped") && l.Contains("p0.test")); // one log-once line naming the upstream
             }
+        }
+    }
+
+    // ---- the total per-query deadline (spec #619 item 4) ---------------------------------------------------------
+
+    /// <summary>The black-holed provider: never answers, only observes the cancellation — the worst-case upstream
+    /// the total deadline exists for (the sequential worst case it bounds: 5 s per attempt × retries × providers).</summary>
+    private sealed class BlackHoleTransport : IDnsTransport
+    {
+        public int Attempts;
+
+        public async Task<byte[]?> ResolveAsync(byte[] query, CancellationToken ct)
+        {
+            Interlocked.Increment(ref Attempts);
+            try { await Task.Delay(Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { /* cut short by the total deadline — null, never a provider failure */ }
+            return null;
+        }
+
+        public DohStats Stats => new(null, 0, null);
+        public void Dispose() { }
+    }
+
+    [Fact]
+    public async Task Black_Holed_List_Returns_Within_The_Total_Deadline_And_Releases_The_Slot()
+    {
+        // Spec #619 item 4: with every provider black-holed, a forwarded query must not hold its in-flight slot for
+        // the providers' sequential worst case — it returns (null → the caller's SERVFAIL) within the total deadline
+        // + ε, and the single-flight slot is released with it: the NEXT identical query dials afresh instead of
+        // joining a dead leader forever. A dial cut short by the deadline is not a provider failure — the breaker
+        // keeps its own truth (both queries still dial provider 1).
+        var transports = new List<BlackHoleTransport>();
+        var fwd = new DnsForwarder(
+            [new DnsForwarder.Provider("https://blackhole.test/dns-query"), new DnsForwarder.Provider("https://blackhole2.test/dns-query")],
+            null,
+            (p, d) => { var t = new BlackHoleTransport(); lock (transports) { transports.Add(t); } return t; },
+            queryDeadline: TimeSpan.FromMilliseconds(400));
+        using (fwd)
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            Assert.Null(await fwd.ForwardAsync(Query(1, "stall.test")).WaitAsync(TimeSpan.FromSeconds(5)));
+            sw.Stop();
+            Assert.True(sw.ElapsedMilliseconds < 400 + 2000, $"the black-holed query took {sw.ElapsedMilliseconds} ms — the total deadline did not bound it");
+
+            // The slot is released: the same query again, bounded the same way (a stuck leader hangs this forever).
+            Assert.Null(await fwd.ForwardAsync(Query(1, "stall.test")).WaitAsync(TimeSpan.FromSeconds(5)));
+
+            lock (transports)
+            {
+                Assert.Equal(2, transports[0].Attempts); // both queries dialed provider 1 — the breaker stayed closed
+                Assert.Equal(0, transports.Count > 1 ? transports[1].Attempts : 0); // the deadline stopped the walk before provider 2
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Failover_Within_The_Deadline_Still_Answers()
+    {
+        // The deadline bounds the walk, it does not disable failover: provider 1 fails fast, provider 2 answers
+        // inside the shared budget — the answer lands (the "next provider" half of the expiry contract).
+        var fast = new FakeProvider();
+        var slow = new FakeProvider();
+        Dead(fast);
+        Answer(slow, "192.0.2.77");
+        var fwd = new DnsForwarder(
+            [new DnsForwarder.Provider("https://fast.test/dns-query"), new DnsForwarder.Provider("https://slow.test/dns-query")],
+            null,
+            (p, d) => new DohClient(p.Entry, TimeSpan.FromMilliseconds(300), retries: 0, useSocketMark: false, d,
+                handler: p.Entry == "https://fast.test/dns-query" ? fast : slow),
+            null,
+            queryDeadline: TimeSpan.FromSeconds(2));
+        using (fwd)
+        {
+            var answer = await fwd.ForwardAsync(Query(1, "fail.test")).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.NotNull(answer);
+            Assert.True(DnsWire.TryParseResponse(answer!, out _, out _, out _, out var parsed));
+            Assert.Equal(IPAddress.Parse("192.0.2.77"), Assert.Single(parsed).A); // provider 2 answered within the budget
+            Assert.Equal(1L, fwd.ProviderForwards[0].Forwards); // provider 1 was dialed (and failed fast)
+            Assert.Equal(1L, fwd.ProviderForwards[1].Forwards);
         }
     }
 }

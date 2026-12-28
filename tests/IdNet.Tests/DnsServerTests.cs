@@ -189,6 +189,85 @@ public class DnsServerTests
     }
 
     [Fact]
+    public async Task Receive_Loop_Runs_On_A_Dedicated_Thread_Not_The_Pool()
+    {
+        // Spec #619 item 1, the mechanism half: the drain loop is no longer a pool continuation — the seam runs on
+        // the loop's OWN thread, and that thread must not be a pool worker. (The behavioural half — the socket
+        // keeps draining while the pool is wall-to-wall blocked work — is Pool_Load_Keeps_The_Resolver_Socket_Draining.)
+        // The seam is armed BEFORE Start (the #171 test's pattern): a started loop is already blocked on the real
+        // socket and only re-reads the seam between datagrams.
+        var reg = new InMemoryNetworkRegistry();
+        reg.UpsertDevice(new DeviceStatus("aa11", "alice", "100.64.0.10", true, DateTime.UtcNow));
+        var dns = new DnsServer(reg, 0);
+        var seen = new System.Threading.ManualResetEventSlim(false);
+        var ranOnPool = true;
+        dns.ReceiveSeam = _ =>
+        {
+            ranOnPool = Thread.CurrentThread.IsThreadPoolThread;
+            seen.Set();
+            dns.ReceiveSeam = null; // disarm — later iterations hit the real socket (the #171 posture)
+            return Task.FromResult(new System.Net.Sockets.UdpReceiveResult([1, 2, 3], new IPEndPoint(IPAddress.Loopback, 0)));
+        };
+        dns.Start();
+        await using var _dns = dns;
+        Assert.True(seen.Wait(5_000), "the receive loop never reached the seam");
+        Assert.False(ranOnPool, "the receive loop ran on a pool thread — the drain must survive pool starvation");
+        Assert.Equal(DnsWire.RcodeNoError, Query(dns, "alice.work.idnet").Rcode); // still answering on the real socket
+    }
+
+    [Fact]
+    public async Task Pool_Load_Keeps_The_Resolver_Socket_Draining_And_Every_Datagram_Answered_Or_Dropped()
+    {
+        // Spec #619 item 1 acceptance: under simulated pool starvation, the resolver socket keeps draining —
+        // datagrams are answered or cheaply dropped (counted), the kernel backlog does not grow, and queriers get
+        // answers/drops, never silence.
+        //
+        // The simulation is HERMETIC on purpose: a global ThreadPool.SetMaxThreads cap proved unreliable inside the
+        // test host (host machinery occupies pool workers unpredictably — the capped run measured workers parked on
+        // framework work, so neither the saturation nor the post-release drain could be told apart from interference).
+        // Instead the pool is loaded wall-to-wall: a core-scaled backlog of blocked tasks (4× cores — every worker
+        // gets one and the backlog keeps the pool mustering all of them) while the burst lands. The count scales
+        // because a fixed 200 made the pool muster ~200 blocked threads, and on a core-bound runner that balloon
+        // stalled the whole pool-based test host (xunit schedules on the pool) for the storm's duration — every
+        // pending budget across the suite expired with it. Scaled, the saturation is wall-to-wall on any runner
+        // and the balloon stays bounded. What the test then pins is exactly what must survive ANY pool state: the
+        // dedicated receive thread drains all 100 datagrams (Received — the backlog cannot grow), and every one of
+        // them ends ANSWERED or CHEAPLY DROPPED AT THE BOUND (counted) — answered + dropped == received, never
+        // silence. The regression pin for the dedicated-thread design itself is Receive_Loop_Runs_On_A_Dedicated_Thread_Not_The_Pool.
+        var reg = new InMemoryNetworkRegistry();
+        reg.UpsertDevice(new DeviceStatus("aa11", "alice", "100.64.0.10", true, DateTime.UtcNow));
+        var dns = new DnsServer(reg, 0);
+        dns.Start();
+        await using var _dns = dns;
+
+        // Load the pool: tasks that hold every worker they get until the release below — enough of a backlog that
+        // the pool musters every worker it has onto them, on any core count (see the header comment for the scaling).
+        using var gate = new System.Threading.ManualResetEventSlim(false);
+        var blockers = Enumerable.Range(0, Environment.ProcessorCount * 4).Select(_ => Task.Run(() => gate.Wait())).ToArray();
+        await Task.Delay(500); // let the pool muster its workers onto the blockers
+
+        // The burst: 100 queries, each with its own id, fire-and-forget from one client.
+        const int burst = 100;
+        using var client = new System.Net.Sockets.UdpClient();
+        var resolverEp = new IPEndPoint(IPAddress.Loopback, dns.Port);
+        for (var i = 1; i <= burst; i++)
+        {
+            var pkt = DnsWire.BuildQuery((ushort)i, "alice.work.idnet", DnsWire.TypeA);
+            client.Send(pkt, pkt.Length, resolverEp);
+        }
+
+        // The dedicated receive thread drains all 100 even though the pool is wall-to-wall blocked work: the
+        // socket keeps being read — the kernel backlog cannot grow.
+        await ControlClient.WaitUntilAsync(() => dns.Received == burst, CancellationToken.None, 10_000);
+
+        // The release: every queued handler runs. Each datagram ends answered or dropped at the bound — the
+        // dichotomy IS the contract (a dropped one stays silent by design; DNS clients retry).
+        gate.Set();
+        await ControlClient.WaitUntilAsync(() => dns.Counters.AnsweredLocal + dns.DroppedAtBound == burst, CancellationToken.None, 10_000);
+        Assert.Equal(burst, dns.Received); // every datagram was read — the backlog never grew
+    }
+
+    [Fact]
     public async Task Bound_Socket_Reaches_The_Tuning_Seam_In_Both_Construction_Shapes()
     {
         // Plan #171: the Windows bind turns SIO_UDP_CONNRESET off on the listening socket (SIO_UDP_CONNRESET semantics
