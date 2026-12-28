@@ -244,6 +244,22 @@ public static class NetConfig
     public static void AddTunnelRoute(IPAddress ip) { RunIpcQuiet(TunnelRouteDeleteCommand(ip)); RunIpc(TunnelRouteCommand(ip)); } // delete-then-add: idempotent over stale state
     public static void RemoveTunnelRoute(IPAddress ip) => RunIpcQuiet(TunnelRouteDeleteCommand(ip));
 
+    // ---- per-destination PREFIX tunnel rules (issue #622): the ip-row half of the LOCAL base ------------------------
+    // An ip→gateway row sends a whole CIDR into the tunnel under Default = "local" — the same slot family as the /32
+    // tunnel rules above (both PrioTunnel, same table): both send into table 200 and the walk resolves the node by
+    // table order, so a /32 never conflicts with the prefix that contains it. A /32 DIRECT carve-out (PrioDirect 98)
+    // still outranks the prefix rule — an observed IP whose first match says local stays out of the tunnel.
+
+    /// <summary>The <c>ip</c> arguments sending a whole CIDR INTO the tunnel — LOCAL-default mode, for ip rows that
+    /// name a real node (issue #622).</summary>
+    internal static string TunnelPrefixRouteCommand(string cidr) => $"rule add to {cidr} priority {Rt.PrioTunnel} lookup {Rt.Table}";
+
+    /// <summary>Its delete (by destination, so nothing else in the slot is touched).</summary>
+    internal static string TunnelPrefixRouteDeleteCommand(string cidr) => $"rule del to {cidr} priority {Rt.PrioTunnel} lookup {Rt.Table}";
+
+    public static void AddTunnelPrefixRoute(string cidr) { RunIpcQuiet(TunnelPrefixRouteDeleteCommand(cidr)); RunIpc(TunnelPrefixRouteCommand(cidr)); } // delete-then-add: idempotent over stale state
+    public static void RemoveTunnelPrefixRoute(string cidr) => RunIpcQuiet(TunnelPrefixRouteDeleteCommand(cidr));
+
     // ---- per-destination guard allows (spec #373): the leak guard's carve-out chains ----------------------------
     // The guard's catch-all DROP would kill the very traffic AddDirectRoute sends out this device, so every DIRECT
     // carve-out rides an ACCEPT in the guard's carve-out chain (LeakGuard.CarveChain, jumped from the guard chain

@@ -492,6 +492,8 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
     public void AddTunnelRoute(IPAddress destination) => throw new PlatformNotSupportedException(LocalExitUnsupported);
     public void RemoveDirectRoute(IPAddress destination) { }
     public void RemoveTunnelRoute(IPAddress destination) { }
+    public void AddTunnelPrefixRoute(string cidr) => throw new PlatformNotSupportedException(LocalExitUnsupported); // issue #622: the whole per-destination family stays refused here — ip rows are accepted-but-inert on Android
+    public void RemoveTunnelPrefixRoute(string cidr) { }
 
     public void SetupExitNodeNat() => throw new PlatformNotSupportedException(ExitNodeUnsupported); // Engine refuses the role earlier; belt + braces
 

@@ -138,6 +138,8 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
     public void AddTunnelRoute(IPAddress ip) => Routing.AddTunnelRoute(ip);
     public void RemoveDirectRoute(IPAddress ip) => NetConfig.RemoveDirectRoute(ip);
     public void RemoveTunnelRoute(IPAddress ip) => NetConfig.RemoveTunnelRoute(ip);
+    public void AddTunnelPrefixRoute(string cidr) => NetConfig.AddTunnelPrefixRoute(cidr);       // issue #622: the ip-row half of the LOCAL base — a whole CIDR into the tunnel
+    public void RemoveTunnelPrefixRoute(string cidr) => NetConfig.RemoveTunnelPrefixRoute(cidr);
     public void AddCarveAllow(IPAddress ip) => NetConfig.AddCarveAllow(ip);   // spec #373: the guard's IDNETCARVE allow rides with the direct route — the chain the guard chain jumps to before its DROP
     public void RemoveCarveAllow(IPAddress ip) => NetConfig.RemoveCarveAllow(ip);
 

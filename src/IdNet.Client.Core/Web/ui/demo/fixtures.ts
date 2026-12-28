@@ -392,7 +392,7 @@ export function createDemoState(platformKey = "linux"): DemoState {
             { id: "w3", kind: "domain", match: pat("zoom.us"), action: "gateway", nodeId: id(8), enabled: true },
             ...appRows.slice(0, 1),
           ]
-        : [...directRows, ...streamRows, ...workRows, ...offlineRows, { id: "x1", kind: "domain", match: "(?:^|\\.)doubleclick\\.net$", action: "block", nodeId: null, enabled: true }, { id: "x2", kind: "ip", match: "203.0.113.0/24", action: "block", nodeId: null, enabled: true }, ...(slotRows.length > 0 ? slotRows : appRows)];
+        : [...directRows, ...streamRows, { id: "ip1", kind: "ip", match: "198.51.100.0/24", action: "gateway", nodeId: id(0), enabled: true }, ...workRows, ...offlineRows, { id: "x1", kind: "domain", match: "(?:^|\\.)doubleclick\\.net$", action: "block", nodeId: null, enabled: true }, { id: "x2", kind: "ip", match: "203.0.113.0/24", action: "block", nodeId: null, enabled: true }, ...(slotRows.length > 0 ? slotRows : appRows)];
 
   return {
     st: {

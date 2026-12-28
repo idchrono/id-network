@@ -265,6 +265,8 @@ public sealed class DiagChecksLeakGuardTests
         public void AddTunnelRoute(System.Net.IPAddress d) { }
         public void RemoveDirectRoute(System.Net.IPAddress d) { }
         public void RemoveTunnelRoute(System.Net.IPAddress d) { }
+        public void AddTunnelPrefixRoute(string cidr) { }
+        public void RemoveTunnelPrefixRoute(string cidr) { }
         public void CleanupRouting() { }
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null);
 

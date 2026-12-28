@@ -37,12 +37,14 @@ const STATE = {
   platform: { name: "Linux", apps: true, localExit: true, routeTrace: true, networkReset: true }, // spec #300/#337: a desktop host — Diagnostics carries Route trace and the Network settings card
 } satisfies StateFrame & Record<string, unknown>;
 
-// The routing wire fixture (plan one-routing-table #283): the DIRECT pair leading, a gateway domain row, a block row
-// and a disabled app row — the shape GET /api/routing answers, Default auto (the key absent).
+// The routing wire fixture (plan one-routing-table #283): the DIRECT pair leading, a gateway domain row, an
+// ip→gateway row (issue #622 — the CIDR rides the same node's band), a block row and a disabled app row —
+// the shape GET /api/routing answers, Default auto (the key absent).
 const TABLE_ROWS = [
   { id: "a1", kind: "ip", match: "192.168.1.0/24", action: "local", nodeId: null, enabled: true },
   { id: "a2", kind: "ip", match: "10.0.0.0/8", action: "local", nodeId: null, enabled: true },
   { id: "a3", kind: "domain", match: "mail\\.", action: "gateway", nodeId: "gw1", enabled: true },
+  { id: "a6", kind: "ip", match: "203.0.113.0/24", action: "gateway", nodeId: "gw1", enabled: true },
   { id: "a4", kind: "domain", match: "(?:^|\\.)tracker\\.net$", action: "block", nodeId: null, enabled: true },
   { id: "a5", kind: "app", match: "org.mozilla.firefox", action: "gateway", nodeId: "gw1", enabled: false },
 ] as const;

@@ -146,6 +146,27 @@ public class CliRulesTests : IDisposable
     }
 
     [Fact]
+    public void Add_Ip_Gateway_RoundTrips_Through_List_And_Test()
+    {
+        // issue #622: the CLI inherits the lifted ban — `rules add ip … gateway:<id>` stores the row and
+        // `rules test --ip …` answers it (the spec's usage example, end to end through the real entry point).
+        var path = TempPath("ipgw");
+        var (o, e, code) = Run(path, "add", "ip", "203.0.113.0/24", "gateway:7b508c3f3076b473cba99cfc0fda4c51");
+        Assert.Equal(0, code);
+        Assert.Contains("added: ip “203.0.113.0/24” → gateway 7b508c3f3076b473cba99cfc0fda4c51", o);
+
+        (o, e, code) = Run(path, "test", "--ip", "203.0.113.5");
+        Assert.Equal(0, code);
+        Assert.Contains("→ gateway 7b508c3f3076b473cba99cfc0fda4c51 (rule #2) — ip 203.0.113.5", o);
+
+        // the row is stored in the table and listed with its node
+        Assert.Contains("gateway 7b508c3f3076b473cba99cfc0fda4c51", Run(path, "list").Out);
+        var row = new RoutingSettings(path).Rules.Single(r => r.Kind == "ip" && r.Match == "203.0.113.0/24");
+        Assert.Equal("gateway", row.Action);
+        Assert.Equal("7b508c3f3076b473cba99cfc0fda4c51", row.NodeId);
+    }
+
+    [Fact]
     public void Add_Before_Places_The_Row_And_Unknown_Flags_Ids_And_Kinds_Fail_Loudly()
     {
         var path = TempPath("before");

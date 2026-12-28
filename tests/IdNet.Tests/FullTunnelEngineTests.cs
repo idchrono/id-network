@@ -983,6 +983,8 @@ public sealed class FullTunnelEngineTests
         public void AddTunnelRoute(IPAddress d) => Log($"add-tunnel {d}");
         public void RemoveDirectRoute(IPAddress d) => Log($"remove-direct {d}");
         public void RemoveTunnelRoute(IPAddress d) => Log($"remove-tunnel {d}");
+        public void AddTunnelPrefixRoute(string cidr) => Log($"add-tunnel-prefix {cidr}");   // issue #622: the ip-row prefix rule
+        public void RemoveTunnelPrefixRoute(string cidr) => Log($"remove-tunnel-prefix {cidr}");
         public void CleanupRouting() => Log("cleanup-routing");
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null);
 

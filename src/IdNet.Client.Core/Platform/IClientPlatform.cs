@@ -178,6 +178,14 @@ public interface IClientPlatform
     void RemoveDirectRoute(IPAddress destination);
     void RemoveTunnelRoute(IPAddress destination);
 
+    /// <summary>Add a PREFIX route sending a whole CIDR into the tunnel — LOCAL-default mode, for ip rows
+    /// that name a real node (issue #622). <paramref name="cidr"/> is the canonical "a.b.c.d/prefix". Idempotent
+    /// (delete-then-add); throws on failure (the router retries on its next change).</summary>
+    void AddTunnelPrefixRoute(string cidr);
+
+    /// <summary>Remove one (best effort, never throws) — session teardown and crash recovery go through it too.</summary>
+    void RemoveTunnelPrefixRoute(string cidr);
+
     /// <summary>Allow this IP through the platform's leak guard (spec #373): the per-destination guard allow-list half of a
     /// DIRECT carve-out — without it the guard's catch-all DROP kills the very traffic the per-destination route above sends
     /// out this device. Idempotent (the platform's rule add is check-then-add); throws on failure (the caller retries on its
@@ -370,6 +378,8 @@ public sealed class NoClientPlatform : IClientPlatform
     public void AddTunnelRoute(IPAddress destination) => throw new PlatformNotSupportedException(Reason);
     public void RemoveDirectRoute(IPAddress destination) { }
     public void RemoveTunnelRoute(IPAddress destination) { }
+    public void AddTunnelPrefixRoute(string cidr) => throw new PlatformNotSupportedException(Reason);
+    public void RemoveTunnelPrefixRoute(string cidr) { }
     public void CleanupRouting() { }
     public string? NetworkResetUnavailableReason => Reason;
     public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => throw new PlatformNotSupportedException(Reason); // refuses by name like its other kernel-touching members — a host without a platform cannot replace itself

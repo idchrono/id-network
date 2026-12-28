@@ -58,6 +58,8 @@ public sealed class EngineSetupCancellationTests
         public void AddTunnelRoute(IPAddress destination) => Log($"add-tunnel {destination}");
         public void RemoveDirectRoute(IPAddress destination) => Log($"remove-direct {destination}");
         public void RemoveTunnelRoute(IPAddress destination) => Log($"remove-tunnel {destination}");
+        public void AddTunnelPrefixRoute(string cidr) => Log($"add-tunnel-prefix {cidr}");   // issue #622: the ip-row prefix rule
+        public void RemoveTunnelPrefixRoute(string cidr) => Log($"remove-tunnel-prefix {cidr}");
         public void CleanupRouting() => Log("cleanup-routing");
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null);
 

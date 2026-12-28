@@ -129,8 +129,8 @@ export function gatewayLabel(nodeId: string, gateways: { nodeId: string; name?: 
 // ---- the routing table (plan one-routing-table #283) -----------------------------------------------------
 // One ordered table replaces app assignments, the internet filter, domain rules, the target and the LAN list.
 // The client draft mirrors the server's laws so what you edit is what the PUT will send: local rows lead the
-// flow rows (they are applied by the OS before the tunnel), an ip row never sends to a node (its actions are
-// local and block — the gateway action is not in this cut).
+// flow rows (they are applied by the OS before the tunnel). Issue #622: an ip row may name an exit node like
+// any other row — its actions are gateway, local and block.
 
 // The table's display grouping (issue #368): partition the flat draft order into contiguous sections — one band per
 // contiguous run of rows sharing the same (action, nodeId). Display-only: the flat order stays the single source of

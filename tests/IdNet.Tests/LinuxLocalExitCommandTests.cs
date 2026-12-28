@@ -33,6 +33,18 @@ public class LinuxLocalExitCommandTests
         Assert.Equal($"rule add to 198.51.100.7/32 priority {Rt.PrioTunnel} lookup {Rt.Table}", NetConfig.TunnelRouteCommand(Dest));
 
     [Fact]
+    public void Prefix_Tunnel_Route_Shares_The_32_Routes_Slot_Family()
+    {
+        // issue #622: the ip-row prefix rule — a whole CIDR at the SAME slot as the /32 tunnel rules (both
+        // PrioTunnel, same table): both send into table 200 and the walk resolves the node by table order,
+        // so a /32 never conflicts with the prefix that contains it.
+        Assert.Equal("rule add to 203.0.113.0/24 priority 100 lookup 200", NetConfig.TunnelPrefixRouteCommand("203.0.113.0/24"));
+        Assert.Equal("rule del to 203.0.113.0/24 priority 100 lookup 200", NetConfig.TunnelPrefixRouteDeleteCommand("203.0.113.0/24"));
+        Assert.Equal(NetConfig.TunnelRouteCommand(Dest).Split(" priority ")[1], NetConfig.TunnelPrefixRouteCommand("203.0.113.0/24").Split(" priority ")[1]); // the same slot family as the /32 tunnel rules
+        Assert.True(Rt.PrioDirect < Rt.PrioTunnel); // a /32 DIRECT carve-out (98) still outranks the prefix rule (100)
+    }
+
+    [Fact]
     public void Direct_And_Tunnel_Routes_Use_Distinct_Priority_Slots() =>
         Assert.NotEqual(NetConfig.DirectRouteCommand(Dest), NetConfig.TunnelRouteCommand(Dest)); // the same destination can never match both at once — a mode switch is just remove-one/add-other
 

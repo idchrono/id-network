@@ -286,6 +286,8 @@ public sealed class ServiceModeBootstrapTests : IDisposable
         public void AddTunnelRoute(IPAddress destination) => throw new PlatformNotSupportedException();
         public void RemoveDirectRoute(IPAddress destination) { }
         public void RemoveTunnelRoute(IPAddress destination) { }
+        public void AddTunnelPrefixRoute(string cidr) => throw new PlatformNotSupportedException();
+        public void RemoveTunnelPrefixRoute(string cidr) { }
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => throw new PlatformNotSupportedException();
     }
 }

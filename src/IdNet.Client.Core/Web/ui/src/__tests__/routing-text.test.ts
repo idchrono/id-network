@@ -1,7 +1,7 @@
 // The text mode's grammar (issue #366), pinned in both directions against the pure module:
 // - the round-trip PROPERTY the spec asks for: for every demo fixture table (all three postures × every platform
 //   seed), parse(serialize(t)) equals t — order, kind, match, action, node, enabled, plus the Default;
-// - every error case in the spec's exact wording (ip-under-node, the order law, unknown node, kind/match/regex/CIDR
+// - every error case in the spec's exact wording (the order law, unknown node, kind/match/regex/CIDR
 //   shapes, the column-0 contract), each on its 1-based line;
 // - node target resolution: case-insensitive name → id, all-hex token → the id itself (offline nodes stay id-stable),
 //   `auto` → no node (the editor's not-picked-yet gateway row round-trips), else the unknown-node error;
@@ -63,10 +63,11 @@ describe("the round-trip property over the demo fixture tables (issue #366 AC)",
 });
 
 describe("parse errors — the spec's exact wording, on the row's line", () => {
-  it("an ip row under a node section: the store's own sentence", () => {
+  it("an ip row under a node section parses — issue #622 lifted the ban, the row rides the node", () => {
     const res = parseRoutingText("node frankfurt\n  ip 10.0.0.0/8\n", GW);
-    expect(res.ok).toBe(false);
-    expect(res.errors).toEqual([{ line: 2, message: "an ip row cannot send traffic to a gateway — ip rows go local or block" }]);
+    expect(res.ok).toBe(true);
+    expect(res.errors).toEqual([]);
+    expect(res.rows).toEqual([{ line: 2, kind: "ip", match: "10.0.0.0/8", action: "gateway", nodeId: "aabbccdd00112233", enabled: true }]);
   });
 
   it("a `this device` section after a flow section — the order law, mirroring the store's wording", () => {

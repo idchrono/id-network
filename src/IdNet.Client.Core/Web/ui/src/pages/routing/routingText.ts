@@ -76,8 +76,7 @@ const RESERVED = new Set(["auto", "local", "block"]);
 // section's name — "this device" IS the local action.
 const LOCAL_ORDER_ERROR =
   'a "this device" row must come before every flow row — the OS carves local routes before the tunnel, so this row would never win';
-const IP_GATEWAY_ERROR = "an ip row cannot send traffic to a gateway — ip rows go local or block"; // RoutingApi.ValidateDraftRow's own words
-const EMPTY_MATCH_ERROR = "the match must not be empty"; // …and its neighbour's
+const EMPTY_MATCH_ERROR = "the match must not be empty"; // RoutingApi.ValidateDraftRow's own words…
 const UNKNOWN_KIND_ERROR = "kind must be app, domain or ip";
 const UNKNOWN_NODE = (tok: string) => `unknown node "${tok}" — use a name from the exit-node list or the node's id`;
 const NO_SECTION_ERROR = 'a row needs a section above it — "this device", "node <name>" or "block"';
@@ -148,10 +147,6 @@ export function parseRoutingText(text: string, gateways: { nodeId: string; name?
       }
       if (match === "") {
         errors.push({ line, message: EMPTY_MATCH_ERROR });
-        continue;
-      }
-      if (section.action === "gateway" && kind === "ip") {
-        errors.push({ line, message: IP_GATEWAY_ERROR });
         continue;
       }
       if (kind === "domain") {

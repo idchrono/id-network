@@ -370,6 +370,52 @@ public static class WinNetConfig
         catch { /* teardown/cleanup path */ }
     }
 
+    /// <summary>The forward entry sending a whole CIDR INTO the tunnel — LOCAL-default mode, for ip rows that name a
+    /// real node (issue #622). No next hop: on the Wintun LUID that means "the driver takes whole packets" (same as the
+    /// /32 tunnel rows and the /1 halves); the CIDR's prefix length beats the /1 halves by longest-prefix alone.</summary>
+    internal static RouteEntry TunnelPrefixRoute(NetLuid tunIf, string cidr) => new(tunIf.AsUlong, cidr, IPAddress.Any, 0);
+
+    /// <summary>Add a prefix tunnel entry (delete-then-add: idempotent over stale state). Throws on failure — the
+    /// caller (<c>LocalExitRouter</c>) retries it on its next change.</summary>
+    public static void AddTunnelPrefixRoute(NetLuid tunIf, string cidr)
+    {
+        DeletePrefixRowQuietly(tunIf.AsUlong, cidr); // a stale row (crashed run / mode switch) must not make the add fail with ERROR_IP_ENTRY_ALREADY_EXISTS
+        InstallRoute(TunnelPrefixRoute(tunIf, cidr));
+    }
+
+    /// <summary>Remove a prefix tunnel entry (best effort, never throws). Matched by DESTINATION+PREFIX on any
+    /// interface — the same semantics as <see cref="RemoveHostRoute"/> at the row's own prefix length.</summary>
+    public static void RemoveTunnelPrefixRoute(string cidr)
+    {
+        try
+        {
+            if (!TryParseCidr(cidr, out var netAddr, out var prefixLength)) { return; } // not a CIDR we could ever have installed — nothing to match
+            foreach (var r in ForwardTable4())
+            {
+                if (r.DestinationPrefix.PrefixLength == prefixLength && netAddr.Equals(r.DestinationPrefix.Prefix.Address()))
+                {
+                    DeleteRowCopyQuietly(r); // the exact table row — unambiguous match, whatever interface it sits on
+                }
+            }
+        }
+        catch { /* teardown/cleanup path */ }
+    }
+
+    private static void DeletePrefixRowQuietly(ulong ifLuid, string cidr)
+    {
+        try
+        {
+            if (!TryParseCidr(cidr, out var netAddr, out var prefixLength)) { return; }
+            var row = new MibIpForwardRow2();
+            InitializeIpForwardEntry(ref row); // OS defaults (wireguard's Init()) — only LUID + destination identify the route for deletion
+            row.InterfaceLuid = ifLuid;
+            row.DestinationPrefix.Prefix.SetAddress(netAddr);
+            row.DestinationPrefix.PrefixLength = (byte)prefixLength;
+            DeleteIpForwardEntry2(ref row); // absent → ERROR_IP_ENTRY_NOT_FOUND(4890): fine, the add below converges anyway
+        }
+        catch { /* best effort — a leftover is re-deleted here on every retry */ }
+    }
+
     private static void DeleteRowQuietly(ulong ifLuid, IPAddress ip)
     {
         try
