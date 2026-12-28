@@ -33,6 +33,13 @@ public sealed class DnsForwarder : IDisposable
     public static readonly TimeSpan CooldownCap = TimeSpan.FromMinutes(5);
     public const int FailuresToOpen = 2;
 
+    /// <summary>Spec #619 item 4: the TOTAL deadline one forwarded query may spend across the whole provider list —
+    /// the sequential worst case (5 s per attempt × retries × providers, ~30 s with three slow providers) could hold
+    /// one of the resolver's 32 in-flight slots that long, and a full slot set drops every query. One query, one
+    /// deadline: expiry stops the walk (the stale cache may still answer), the caller answers SERVFAIL and the slot
+    /// is released. Configurable per forwarder; the Engine keeps the default.</summary>
+    public static readonly TimeSpan DefaultQueryDeadline = TimeSpan.FromSeconds(5);
+
     // Cache constants (plan dns-doh-failover-cache): LRU bound; stored TTL cap matching IpDomainMap's 3600 s;
     // NXDOMAIN negatives 30 s, never stale-served; positive stale-grace max(30 s, TTL) capped at 30 min.
     public const int LruCapacity = 2048;
@@ -74,6 +81,7 @@ public sealed class DnsForwarder : IDisposable
     private readonly DiagThrottle _diagThrottle = new();
     private readonly TimeSpan _cooldownFirst;
     private readonly TimeSpan _cooldownCap;
+    private readonly TimeSpan _queryDeadline; // spec #619 item 4: the total per-query deadline across the provider list
     private readonly object _gate = new();
     private long _cacheHits;
     private long _staleHits;
@@ -97,12 +105,14 @@ public sealed class DnsForwarder : IDisposable
         Func<DateTime>? clock = null,
         TimeSpan? cooldownFirst = null,
         TimeSpan? cooldownCap = null,
-        int? lruCapacity = null)
+        int? lruCapacity = null,
+        TimeSpan? queryDeadline = null)
     {
         _diag = diag;
         _clock = clock ?? (() => DateTime.UtcNow);
         _cooldownFirst = cooldownFirst ?? CooldownFirst;
         _cooldownCap = cooldownCap ?? CooldownCap;
+        _queryDeadline = queryDeadline ?? DefaultQueryDeadline;
         _lruCapacity = lruCapacity ?? LruCapacity;
         transportFactory ??= (p, d) => p.Endpoint is { } ep
             ? new PlainDnsClient(ep, TimeSpan.FromSeconds(5), retries: 1, useSocketMark: OperatingSystem.IsLinux(), d)
@@ -213,6 +223,10 @@ public sealed class DnsForwarder : IDisposable
 
     private async Task<(byte[]? Answer, string? AnsweredBy, bool FromCache)> RunProvidersAsync(byte[] query, ushort id, string name, ushort qtype)
     {
+        // Spec #619 item 4: ONE deadline for the whole walk — a dial cut short by it is not a provider failure
+        // (the breaker keeps its own per-provider truth and the clients' own timeouts), so expiry simply stops the
+        // walk: the stale cache below may still answer, and the caller's in-flight slot is released either way.
+        using var deadline = new CancellationTokenSource(_queryDeadline);
         Slot? lastFailed = null;
         var dialed = 0; // successful-failover words for the log: > 1 means earlier providers were tried first
         foreach (var slot in _slots)
@@ -227,7 +241,7 @@ public sealed class DnsForwarder : IDisposable
             try
             {
                 Interlocked.Increment(ref slot.Attempts);
-                bytes = await slot.Client.ResolveAsync(query, CancellationToken.None).ConfigureAwait(false);
+                bytes = await slot.Client.ResolveAsync(query, deadline.Token).ConfigureAwait(false);
             }
             catch (ObjectDisposedException)
             {
@@ -236,6 +250,11 @@ public sealed class DnsForwarder : IDisposable
             catch (Exception)
             {
                 bytes = null; // a throwing client is a failed dial; the breaker sees it as such
+            }
+
+            if (bytes is null && deadline.IsCancellationRequested)
+            {
+                break; // the total deadline expired mid-walk — SERVFAIL (or a stale answer) below, slot released
             }
 
             // The answer must answer OUR query: same transaction id, same question name (spec #278). A mismatch — spoofed,

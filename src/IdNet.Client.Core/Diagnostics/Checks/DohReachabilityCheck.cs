@@ -108,8 +108,12 @@ public sealed class DohReachabilityCheck : IDiagCheck
                     continue;
                 }
 
-                labels[slot] = $"system ({string.Join(", ", detected.Select(s => s.Address))})";
-                var servers = detected.Select(s => new IPEndPoint(IPAddress.Parse(s.Address), DnsForwarderGrammar.DefaultPlainPort)).ToList();
+                // Spec #619 item 6: the detected entries carry their OWN port (the OpenWrt `system` expansion reads
+                // the operator's dnsmasq upstreams — https-dns-proxy's 127.0.0.1#5053/#5054 pair included), so the
+                // probe dials each endpoint on its own port exactly like the engine's expansion does, and the label
+                // carries a port wherever the entry's is not the plain default.
+                var servers = detected.Select(s => new IPEndPoint(IPAddress.Parse(s.Address), s.Port)).ToList();
+                labels[slot] = $"system ({string.Join(", ", servers.Select(s => s.Port == DnsForwarderGrammar.DefaultPlainPort ? s.Address.ToString() : $"{s.Address}:{s.Port}"))})";
                 running.Add(ProbeAsync(slot, async () =>
                 {
                     var failures = new List<string>();

@@ -357,6 +357,27 @@ public class DiagChecksDnsTests
         Assert.Equal(0, probedPlain); // nothing was probed because there is nothing to probe
     }
 
+    [Fact] // spec #619 item 6 (F3): the detected entries carry their OWN port — the probe dials each endpoint on its
+    // own port (the engine's expansion shape, never a hardcoded :53), and the label carries every non-default port
+    public async Task Doh_System_Alias_Dials_Each_Detected_Endpoints_Own_Port()
+    {
+        // The https-dns-proxy pair: two upstreams on ONE loopback address, non-default ports. The probe throws on the
+        // first endpoint (after recording it) — the slot's detail then rides the LABEL, the one place the label
+        // surfaces when nothing answers, so one run pins both halves: the endpoint dialed on its OWN port, and the
+        // label carrying both ports.
+        var probed = new List<System.Net.IPEndPoint>();
+        var handler = new StubHandler(_ => throw new HttpRequestException("the alias must not probe DoH"));
+        var ctx = DohCtx(ClientDnsModes.DnsForwarding, ClientDnsModes.DnsForwarding, ["system"], handler,
+            plainProbe: (ep, ct) => { lock (probed) { probed.Add(ep); } throw new InvalidOperationException("the probe seam refused"); },
+            platform: new SystemDnsPlatform([new SystemDnsServer("127.0.0.1", "dnsmasq (uci)", 5053), new SystemDnsServer("127.0.0.1", "dnsmasq (uci)", 5054)]));
+
+        var result = await new DohReachabilityCheck().RunAsync(ctx, CancellationToken.None);
+
+        Assert.Equal(DiagStatus.Fail, result.Status);
+        Assert.Equal([new System.Net.IPEndPoint(IPAddress.Loopback, 5053)], probed); // the throw ends the slot at the first endpoint — dialed on 5053, never :53
+        Assert.Contains("system (127.0.0.1:5053, 127.0.0.1:5054): the probe seam refused", result.Detail); // the label carries both ports
+    }
+
     [Fact] // plan dns-forwarding #135: mixed list — the plain entry rides a REAL udp exchange, the dead DoH entry is named
     public async Task Doh_Mixed_List_PlainEntryPassesAndDeadDohIsNamed()
     {

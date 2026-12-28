@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using IdNet.Client;
@@ -91,10 +92,12 @@ public sealed class Engine
         /// A teardown that lands mid-setup waits for the step in progress before it flips <see cref="TornDown"/> and
         /// removes anything; every later step then sees the flip (or the session's cancelled CTS) and skips, so no
         /// route/NAT lands after the removals and the Connected frame can never follow the Idle one. Lock order:
-        /// <c>InstallLock</c> → <c>_dnsGate</c> → <c>_gate</c> (the <c>EnsureLocalDns</c> step takes <c>_dnsGate</c>
-        /// inside it, and the frame it fires runs handlers that read <c>_gate</c>); <see cref="Engine.TeardownAsync"/>
-        /// takes <c>InstallLock</c> while holding nothing else, and no code takes <c>InstallLock</c> while holding
-        /// <c>_gate</c> or <c>_dnsGate</c>.</summary>
+        /// <c>InstallLock</c> → <c>_dnsGate</c> → <c>_gate</c> (the DNS bring-up step — #619 item 2 — enqueues its
+        /// blocking <c>EnsureLocalDns</c> half to the engine's dedicated DNS-gate thread and awaits it OUTSIDE the
+        /// install lock; the gate thread takes <c>_dnsGate</c> itself, and the frames it fires run handlers that read
+        /// <c>_gate</c>). <see cref="Engine.TeardownAsync"/> takes <c>InstallLock</c> while holding nothing else, and
+        /// no code takes <c>InstallLock</c> while holding <c>_gate</c> or <c>_dnsGate</c>; the gate thread never takes
+        /// <c>InstallLock</c> at all, so a pump awaiting a gate item cannot deadlock with a teardown.</summary>
         public readonly object InstallLock = new();
         public bool RuleHooks; // plan route-mode-selector: whether the node got the per-domain rule hooks (full-tunnel sessions only, plan full-tunnel-app-domain-rules) — read by tests via RuleHooksWired
         public bool AppMode; // plan macos-app-groups: this session runs app mode (Engine.AppModeFor at connect) — TUN base, no carve-outs, direct verdicts reflected
@@ -115,6 +118,14 @@ public sealed class Engine
         /// proof's own layer word, kept for the session so the degraded frame's inert reason names the layer that failed
         /// instead of only "mode system".</summary>
         public string? DnsRedirectFailure;
+
+        // #619 item 3 — system-path proof hysteresis: consecutive proof misses inside the window. The destructive
+        // RemoveRedirect + dnsmasq restart needs this count at/above Engine.ProofMissDestructiveCount AND the
+        // direct-to-resolver signature confirming dnsmasq does not forward; a miss below that — or one the signature
+        // reads as the resolver's own stall — keeps the redirect and retries the proof non-destructively. Only the
+        // DNS-gate thread touches these (every write rides `_dnsGate`).
+        public int DnsProofMissCount;
+        public DateTime? DnsProofMissWindowStartUtc;
 
         /// <summary>The Windows bind-fallback selection (plan windows-exit-rules-dns-observation): the loopback address
         /// this session's redirecting resolver actually holds — plain 127.0.0.1, or a 127.0.0.5x marker alias added via
@@ -170,6 +181,19 @@ public sealed class Engine
 
     private readonly object _gate = new();
     private readonly object _dnsGate = new(); // serializes local-resolver (re)builds: pump thread vs OnExitRoutingChanged re-applies
+
+    // #619 item 2: the DNS gate's DEDICATED thread. Every blocking redirect install/proof/teardown item is queued
+    // here and runs on this one background thread — never on a pool thread: the install path sleeps/polls/waits for
+    // seconds (proof budgets, 2 s retry delays, synchronous uci + dnsmasq restart on OpenWrt), and a process-wide
+    // thread-pool starvation must neither stall the resolver's own plumbing nor be fed by it. The queue gate only
+    // serializes the hand-off; each work item takes `_dnsGate` itself exactly as before (#415's lock order is
+    // unchanged — the gate thread never takes InstallLock, so a pump awaiting an item cannot deadlock with teardown).
+    private readonly object _dnsGateQueueGate = new();
+    private readonly ConcurrentQueue<Action> _dnsGateQueue = new();
+    private int _dnsGateThreadStarted; // 0/1 under _dnsGateQueueGate — the first item starts the thread; back to 0
+                                       // when the thread ends on a requested shutdown (#619 F2), so a later item starts one again
+    private bool _dnsGateStopRequested; // under _dnsGateQueueGate — set by Shutdown() (#619 F2): the thread's only
+                                        // termination path, pulsed there so an idle thread wakes and ends on a drained queue
     private readonly IClientPlatform _platform;
     private Session? _session;
 
@@ -368,7 +392,17 @@ public sealed class Engine
         }
 
         AppLog.Info("exit routing: settings changed mid-session — re-applying local DNS plumbing");
-        _ = Task.Run(() => { try { EnsureLocalDns(s); if (s.LocalExit is { } le) { le.Apply(); FireStateChanged(); /* plan local-exit-node: the re-apply moves the ROWS only — the frozen Default (#347) never crosses the local boundary on a hot reload; FireStateChanged refreshes the state frame once the rows land */ } } catch (Exception e) { AppLog.Warn($"dns: could not re-apply the exit-routing plumbing: {e.Message}"); } });
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                // #619 item 2: the re-apply's blocking half (install/proof/teardown) runs on the dedicated
+                // DNS-gate thread — this task only awaits it, then moves the rows.
+                await RunDnsGateStepAsync(s, () => EnsureLocalDns(s)).ConfigureAwait(false);
+                if (s.LocalExit is { } le) { le.Apply(); FireStateChanged(); /* plan local-exit-node: the re-apply moves the ROWS only — the frozen Default (#347) never crosses the local boundary on a hot reload; FireStateChanged refreshes the state frame once the rows land */ }
+            }
+            catch (Exception e) { AppLog.Warn($"dns: could not re-apply the exit-routing plumbing: {e.Message}"); }
+        });
     }
 
     public TunnelState State { get; private set; } = TunnelState.Idle;
@@ -593,6 +627,17 @@ public sealed class Engine
                 BindAddress: (s.DnsBindAddress ?? System.Net.IPAddress.Loopback).ToString()); // plan #171 — what the redirection must point at
         }
     }
+
+    /// <summary>#619 item 5: the hang watchdog's DNS-progress signal — the live session's resolver query counter,
+    /// or 0 while no session/resolver is live (a counter that cannot move without a live resolver; a frozen counter
+    /// PLUS failing thread-pool probes is the stall signature the watchdog acts on). Read from the watchdog's
+    /// dedicated thread; the counter itself is an interlocked read.</summary>
+    internal Func<long> DnsProgressSampler => () =>
+    {
+        Session? single;
+        lock (_gate) { single = _session; }
+        return single?.Dns is { } dns ? dns.Counters.Queries : 0;
+    };
 
     /// <summary>The live control-link RTT measured on the heartbeat pongs (plan client-web-ui-server-ping): the round
     /// trip to the server as the node's heartbeat observed it — last/average/jitter in ms + when the last sample landed.
@@ -826,14 +871,21 @@ public sealed class Engine
 
                     foreach (var server in systemDns)
                     {
-                        var serverEp = new IPEndPoint(IPAddress.Parse(server.Address), DnsForwarderGrammar.DefaultPlainPort);
+                        // Spec #619 item 6: the detected entry carries its OWN port — the OpenWrt `system` expansion
+                        // reads the operator's dnsmasq upstreams (https-dns-proxy's 127.0.0.1#5053/#5054 included) and
+                        // the endpoint is built directly from address + port; hand-written plain entries still go
+                        // through the grammar (its loopback rejection stays there, untouched). A non-default port joins
+                        // the entry text the way a hand-written `1.2.3.4:5300` does, so two upstreams on one address
+                        // (https-dns-proxy's pair) stay distinct entries.
+                        var serverEp = new IPEndPoint(IPAddress.Parse(server.Address), server.Port);
+                        var serverText = server.Port == DnsForwarderGrammar.DefaultPlainPort ? server.Address : $"{server.Address}:{server.Port}";
                         if (dohProviders.Any(ps => ps.IsPlain && ps.PlainEndpoint!.Equals(serverEp)))
                         {
                             continue; // duplicates collapse to the first occurrence — exactly like hand-written plain entries
                         }
 
-                        dohProviders.Add(new DohProviderState(server.Address, server.Address) { IsPlain = true, PlainEndpoint = serverEp, Pins = [serverEp.Address] });
-                        AppLog.Info($"dns: {dnsMode.ToWire()} — system entry expands to plain DNS forwarder {server.Address} ({server.Source}) — dialed by number, no hostname, no re-pin");
+                        dohProviders.Add(new DohProviderState(serverText, server.Address) { IsPlain = true, PlainEndpoint = serverEp, Pins = [serverEp.Address] });
+                        AppLog.Info($"dns: {dnsMode.ToWire()} — system entry expands to plain DNS forwarder {serverText} ({server.Source}) — dialed by number, no hostname, no re-pin");
                     }
 
                     continue;
@@ -1173,6 +1225,19 @@ public sealed class Engine
 
             _stopEpoch++; // #414: record the stop — a ConnectCore build still resolving (or the loop's own attempt) is refused at the swap, so nothing installs after the process exit
             _shutdownStarted = true;
+            // #619 F2: the DNS-gate thread's termination path — shutdown IS the engine's end of life, so the thread
+            // must end with it instead of blocking on the queue gate forever. The flag rides the queue's own gate
+            // (the thread reads it there); the pulse wakes an idle thread, which ends on the first drained-queue
+            // pass — and an item enqueued after the signal (the exit teardown's own DNS steps race it) starts the
+            // thread again through EnqueueDnsGateWork, runs it, and ends the same way: no item is ever dropped, and
+            // the thread never outlives the engine. Lock order: this adds _gate → _dnsGateQueueGate only — nothing
+            // takes _gate, _dnsGate or InstallLock while holding the queue gate, so the #415 order is not inverted.
+            lock (_dnsGateQueueGate)
+            {
+                _dnsGateStopRequested = true;
+                Monitor.Pulse(_dnsGateQueueGate);
+            }
+
             session = _session;
             if (session is null)
             {
@@ -1299,6 +1364,87 @@ public sealed class Engine
             }
 
             FireStateChanged(); // the UI surfaces the resolver port + status
+        }
+    }
+
+    /// <summary>#619 item 2: runs ONE DNS-gate work item on the engine's dedicated DNS-gate thread and completes
+    /// when it has run; false when the session was torn down by the time the item ran — the pump's contract with
+    /// <see cref="RunInstallStep"/>, so a teardown landing mid-step still ends the pump with <c>return</c>. The work
+    /// manages its own <c>_dnsGate</c> acquisition exactly as it did before; what changed is WHO runs it: the
+    /// install/proof/teardown may block for seconds (uci, dnsmasq restart, proof polls) and must never occupy a pool
+    /// thread — the caller awaits this instead of blocking one.</summary>
+    private async Task<bool> RunDnsGateStepAsync(Session s, Action step)
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        EnqueueDnsGateWork(() =>
+        {
+            try { step(); }
+            finally { done.TrySetResult(); }
+        });
+        await done.Task.ConfigureAwait(false);
+        lock (s.InstallLock)
+        {
+            return !s.TornDown && !s.Cts.IsCancellationRequested;
+        }
+    }
+
+    /// <summary>#619 item 2: hands one work item to the DNS-gate thread, starting it on the first item (an idle
+    /// engine never spawns one). The thread blocks on the queue gate between items — no pool thread, no timer — and
+    /// ends only on a requested shutdown (#619 F2); an item enqueued after that signal restarts the thread (the
+    /// started flag is 0 again), runs the item, and ends once the queue drains again.</summary>
+    private void EnqueueDnsGateWork(Action work)
+    {
+        lock (_dnsGateQueueGate)
+        {
+            _dnsGateQueue.Enqueue(work);
+            if (Interlocked.Exchange(ref _dnsGateThreadStarted, 1) == 0)
+            {
+                new Thread(DnsGateThreadLoop) { IsBackground = true, Name = "idnet-dns-gate" }.Start();
+            }
+            else
+            {
+                Monitor.Pulse(_dnsGateQueueGate);
+            }
+        }
+    }
+
+    /// <summary>The DNS-gate thread's body: dequeue one item at a time and run it. An item's fault is logged and
+    /// swallowed — a throwing item must never end this thread (a dead gate would stall every later DNS-gate path,
+    /// teardown included). The thread's ONLY end is a requested shutdown (#619 F2): <see cref="Shutdown"/> sets the
+    /// stop flag and pulses this gate, and the thread ends on the first drained-queue pass afterwards — never while
+    /// the engine is live, and never with an item left behind (a drained queue is the exit condition). An item
+    /// enqueued after the signal restarts the thread through <see cref="EnqueueDnsGateWork"/> (the started flag is
+    /// back to 0), runs it, and ends the same way.</summary>
+    private void DnsGateThreadLoop()
+    {
+        while (true)
+        {
+            Action? work = null;
+            lock (_dnsGateQueueGate)
+            {
+                while (true)
+                {
+                    if (_dnsGateQueue.TryDequeue(out var next))
+                    {
+                        work = next;
+                        break;
+                    }
+
+                    if (_dnsGateStopRequested)
+                    {
+                        // #619 F2: shutdown requested and the queue drained — end instead of waiting forever. The
+                        // started flag goes back to 0 under this same lock hold, so an item enqueued after the signal
+                        // (a teardown step racing the exit) starts a thread of its own instead of finding a dead gate.
+                        Interlocked.Exchange(ref _dnsGateThreadStarted, 0);
+                        return;
+                    }
+
+                    Monitor.Wait(_dnsGateQueueGate);
+                }
+            }
+
+            try { work(); }
+            catch (Exception e) { AppLog.Warn($"dns: DNS-gate work failed: {e.Message}"); }
         }
     }
 
@@ -1467,33 +1613,58 @@ public sealed class Engine
             const int maxAttempts = 3; // a kernel not ready yet (nft at boot) heals within seconds — cover that in place…
             Exception? lastError = null;
             var systemProofMissed = false; // #322: the system resolver did not reach us — a verdict, not a transient fault
+            var redirectBrokenConfirmed = false; // #619 item 3: the miss count is at the threshold AND the direct probe confirmed dnsmasq does not forward — the only miss verdict that tears down
             for (var attempt = 1; attempt <= maxAttempts && !(s.DnsRedirectInstalled && s.DnsRedirectProven) && !s.Cts.IsCancellationRequested; attempt++)
             {
-                var installedNow = false;
                 try
                 {
-                    if (s.DohProviders?.Any(ps => ps.IsPlain) == true)
+                    if (!s.DnsRedirectInstalled)
                     {
-                        _platform.SetupDnsRedirectWithPlainEscape(liveDns.Port, s.DnsBindAddress); // mixed list (plan dns-forwarding #135): the plain-forwarder source-port escape (a pf rdr concern); macOS has no rdr left (#322) and takes the same service override
+                        // #619 item 3: a proof miss retries the PROOF, not the install — reinstalling restarts dnsmasq
+                        // (the destructive part the hysteresis exists to bound), so an already-installed redirection is
+                        // only re-proved on the next attempt.
+                        if (s.DohProviders?.Any(ps => ps.IsPlain) == true)
+                        {
+                            _platform.SetupDnsRedirectWithPlainEscape(liveDns.Port, s.DnsBindAddress); // mixed list (plan dns-forwarding #135): the plain-forwarder source-port escape (a pf rdr concern); macOS has no rdr left (#322) and takes the same service override
+                        }
+                        else
+                        {
+                            _platform.SetupDnsRedirect(liveDns.Port, s.DnsBindAddress);
+                        }
+
+                        s.DnsRedirectInstalled = true; // the platform took the change — whether anything REACHES the resolver is what the proof below decides (spec #312 / #322)
                     }
-                    else
-                    {
-                        _platform.SetupDnsRedirect(liveDns.Port, s.DnsBindAddress);
-                    }
-                    s.DnsRedirectInstalled = true; // the platform took the change — whether anything REACHES the resolver is what the proof below decides (spec #312 / #322)
-                    installedNow = true;
+
                     ProveRedirect(s, liveDns); // throws with the failing layer's own word when the resolver never counts a fresh query
+                    ResetProofMisses(s); // #619 item 3: the resolver counted the probe — the consecutive-miss run ends
                     AppLog.Info(attempt > 1 ? $"dns: system DNS redirection installed on retry (attempt {attempt}) — an earlier attempt failed" : $"dns: system DNS redirected through the local DoH resolver ({s.DnsMode.ToWire()})");
                 }
                 catch (Exception ex)
                 {
                     lastError = ex;
-                    systemProofMissed = installedNow && _platform.DnsRedirectUsesSystemResolver; // installed, yet the OS resolver answered elsewhere
+                    systemProofMissed = s.DnsRedirectInstalled && _platform.DnsRedirectUsesSystemResolver; // installed, yet the OS resolver answered elsewhere
                 }
 
-                if ((s.DnsRedirectInstalled && s.DnsRedirectProven) || s.Cts.IsCancellationRequested || systemProofMissed)
+                if ((s.DnsRedirectInstalled && s.DnsRedirectProven) || s.Cts.IsCancellationRequested)
                 {
-                    break; // installed and proven, the session is going away, or the system-resolver proof missed (nothing to retry)
+                    break; // installed and proven, or the session is going away
+                }
+
+                if (systemProofMissed)
+                {
+                    // #619 item 3 — proof hysteresis: the resolver may simply be stalled (the pool-starvation case
+                    // this spec hardens against), and tearing the redirection down in that state buys 1–3 s of dead
+                    // LAN DNS (the dnsmasq restart) plus an amplifying re-install/re-prove loop. The destructive
+                    // teardown needs BOTH: the consecutive-miss count at/above the threshold AND the
+                    // direct-to-resolver signature showing dnsmasq does not forward. Anything else retries the proof
+                    // non-destructively (the next attempt re-proves without reinstalling); when the attempts run out
+                    // the redirection stays up — the tail below must not degrade on a mere miss.
+                    var misses = NoteProofMiss(s);
+                    if (misses >= ProofMissDestructiveCount && RedirectBrokenSignature(s, liveDns))
+                    {
+                        redirectBrokenConfirmed = true;
+                        break; // a confirmed-broken redirection — the destructive path below takes it from here
+                    }
                 }
 
                 if (attempt < maxAttempts)
@@ -1507,16 +1678,26 @@ public sealed class Engine
             {
                 if (kind == ResolverKind.Doh)
                 {
-                    if (systemProofMissed)
+                    if (redirectBrokenConfirmed)
                     {
-                        // Spec #322, Approach §3: the override is installed and the OS resolver still does not ask us — the
-                        // machine is either answering elsewhere or caching the name. Retrying the same install cannot change
-                        // that, so hand the service its previous servers back AT ONCE (the install's own reverse) and degrade
-                        // the session with the layer word, exactly like a kernel redirection that was never translated.
+                        // Spec #322, Approach §3 + #619 item 3: N consecutive misses AND the direct-to-resolver probe
+                        // shows dnsmasq is not forwarding — the redirection is genuinely broken, so hand the service
+                        // its previous servers back AT ONCE (the install's own reverse) and degrade the session with
+                        // the layer word, exactly like a kernel redirection that was never translated.
                         var detail = lastError?.Message ?? "the system resolver did not reach the bound resolver";
                         RemoveRedirect(s, "dns: system DNS redirection removed (system DNS does not reach the session resolver)");
                         s.DnsRedirectFailure = $"{SystemDnsProofLayerWord} ({detail})"; // survives into the degraded frame's inert reason
                         return DegradeToSystem(s, $"{SystemDnsProofLayerWord} ({detail})");
+                    }
+
+                    if (systemProofMissed)
+                    {
+                        // #619 item 3: the hysteresis is not satisfied — the redirection stays up (LAN DNS keeps
+                        // flowing through the resolver), the session keeps its mode, and the proof retries on the
+                        // next apply (reconnect / routing change). The resolver-stalled case belongs to the hang
+                        // watchdog, not to a teardown.
+                        AppLog.Warn($"dns: system DNS proof still missing after {maxAttempts} attempts ({lastError?.Message}) — keeping the redirection installed and retrying the proof on the next apply (a miss alone is not a verdict; no teardown)");
+                        return false;
                     }
 
                     s.DnsRedirectFailure = lastError!.Message; // the failing layer's own word survives into the degraded frame (spec #312 AC2) — a rule that was not proven is not observation
@@ -1593,6 +1774,7 @@ public sealed class Engine
         s.DnsRedirectProven = false;
         s.DnsBindAddress = null;
         s.DnsBindReuse = false;
+        ResetProofMisses(s); // #619 item 3: the redirection is gone — the consecutive-miss run ends with it
     }
 
     /// <summary>The loopback stub macOS points ordinary lookups at (spec #312): the pf <c>rdr</c> must TRANSLATE a query
@@ -1616,6 +1798,102 @@ public sealed class Engine
     /// <summary>The layer word a failed system-path proof is recorded with (spec #322, Approach §3): quoted verbatim on the
     /// degraded frame and in the log, so the reader knows it is the OS→resolver hop that is missing — not the install.</summary>
     private const string SystemDnsProofLayerWord = "system DNS does not reach the session resolver";
+
+    // ---- #619 item 3: system-path proof hysteresis ----------------------------------------------------------
+
+    /// <summary>Consecutive system-path proof misses that, together with the direct-to-resolver signature, authorize
+    /// the destructive RemoveRedirect + dnsmasq restart. Below this a miss retries the proof non-destructively — the
+    /// amplifying loop (miss → tear down → dnsmasq restart → dead LAN DNS → re-prove → miss) is what this bounds.</summary>
+    internal const int ProofMissDestructiveCount = 3;
+
+    /// <summary>The window consecutive proof misses accumulate in: a miss more than this far from the window's first
+    /// miss starts a new one (the count resets to 1).</summary>
+    internal static readonly TimeSpan ProofMissWindow = TimeSpan.FromSeconds(60);
+
+    /// <summary>Records one system-path proof miss — consecutive misses accumulate inside <see cref="ProofMissWindow"/>
+    /// (a wider gap resets the count to 1) — and returns the count after this miss. Only the DNS-gate thread touches
+    /// the session's miss state (every write rides <c>_dnsGate</c>).</summary>
+    private static int NoteProofMiss(Session s)
+    {
+        var now = DateTime.UtcNow;
+        if (s.DnsProofMissWindowStartUtc is not { } start || now - start > ProofMissWindow)
+        {
+            s.DnsProofMissWindowStartUtc = now;
+            s.DnsProofMissCount = 1;
+        }
+        else
+        {
+            s.DnsProofMissCount++;
+        }
+
+        return s.DnsProofMissCount;
+    }
+
+    /// <summary>Clears the miss hysteresis — a proof that reached the resolver, or a redirection that went away, ends
+    /// the consecutive-miss run. Caller holds <c>_dnsGate</c>.</summary>
+    private static void ResetProofMisses(Session s)
+    {
+        s.DnsProofMissCount = 0;
+        s.DnsProofMissWindowStartUtc = null;
+    }
+
+    /// <summary>How long the signature probe waits for the resolver to count the fresh query (#619 item 3: short —
+    /// the query goes straight to the resolver's own bind, with no OS resolver and no dnsmasq in the path).</summary>
+    private static readonly TimeSpan DirectProbeBudget = TimeSpan.FromSeconds(1);
+
+    /// <summary>Test seam for the hysteresis signature probe (#619 item 3): the sender that puts one fresh query
+    /// STRAIGHT on the session resolver's own bind — production keeps it null and sends a real datagram (the same
+    /// posture as <see cref="LoopbackProbeSender"/>); a scripted sender that counts nothing is the "resolver
+    /// stalled" case the signature must read as false. See <see cref="RedirectBrokenSignature"/>.</summary>
+    internal Func<IPEndPoint, string, CancellationToken, Task>? DirectProbeSender { get; set; }
+
+    /// <summary>#619 item 3's failure signature: is dnsmasq (the OS path) failing to forward WHILE the resolver
+    /// itself is fine? One fresh <c>idnet-probe-&lt;16 hex&gt;.idnet</c> query goes STRAIGHT to the session resolver's
+    /// own bind — bypassing dnsmasq and the OS resolver entirely; when the resolver counts it within
+    /// <see cref="DirectProbeBudget"/>, the resolver is alive and the proof miss is the redirection's fault — the
+    /// destructive RemoveRedirect + dnsmasq restart is authorized (once the miss count is at/above
+    /// <see cref="ProofMissDestructiveCount"/>). When the resolver does not count it either, the resolver ITSELF is
+    /// stalled — tearing the redirection down would not help (the hang watchdog owns that case), so the signature is
+    /// false and the proof retries non-destructively. Caller holds <c>_dnsGate</c> — the DNS-gate thread, where the
+    /// blocking poll below is the intended posture (it never runs on a pool thread).</summary>
+    private bool RedirectBrokenSignature(Session s, DnsServer liveDns)
+    {
+        var before = liveDns.Counters.Queries;
+        var name = $"idnet-probe-{Guid.NewGuid().ToString("N")[..16]}.idnet";
+        try
+        {
+            var endpoint = new IPEndPoint(s.DnsBindAddress ?? IPAddress.Loopback, liveDns.Port);
+            (DirectProbeSender ?? SendDirectProbeAsync)(endpoint, name, s.Cts.Token).GetAwaiter().GetResult(); // the DNS-gate thread — blocking here is the point
+            var deadline = DateTime.UtcNow + DirectProbeBudget;
+            while (liveDns.Counters.Queries == before)
+            {
+                s.Cts.Token.ThrowIfCancellationRequested();
+                if (DateTime.UtcNow >= deadline)
+                {
+                    return false; // the resolver did not count it either — its own stall, not the redirection's fault
+                }
+
+                Thread.Sleep(25); // the DNS-gate thread, not the pool — the same posture as the system proof's poll
+            }
+
+            return true; // the resolver answered the direct probe: dnsmasq (or the OS path) is what is not forwarding
+        }
+        catch (Exception e)
+        {
+            AppLog.Debug($"dns: proof-hysteresis signature probe failed ({e.Message}) — reading it as the resolver's own stall (no teardown)");
+            return false;
+        }
+    }
+
+    /// <summary>The production sender of <see cref="RedirectBrokenSignature"/>: one A-query datagram from a fresh
+    /// ephemeral UDP port straight to the resolver's own bind. Nothing is awaited — the resolver's counter is the
+    /// evidence, and the resolver may answer this socket or stay silent.</summary>
+    private static async Task SendDirectProbeAsync(IPEndPoint resolver, string name, CancellationToken ct)
+    {
+        using var udp = new System.Net.Sockets.UdpClient(resolver.AddressFamily);
+        var id = (ushort)Random.Shared.Next(1, ushort.MaxValue);
+        await udp.SendAsync(DnsWire.BuildQuery(id, name, DnsWire.TypeA), resolver, ct).ConfigureAwait(false);
+    }
 
     /// <summary>How long the system-path self-test waits for the session resolver to COUNT the fresh query (spec #322,
     /// Approach §3: bounded and short — the query has to leave the OS cache and reach us, which takes milliseconds).</summary>
@@ -2092,12 +2370,19 @@ public sealed class Engine
                 return;
             }
 
-            // #415 (d): the DNS bring-up is one gated step — EnsureLocalDns takes _dnsGate inside the install lock
-            // and gives up itself when the session's CTS is cancelled (the pattern the lock now enforces for every step).
-            if (!RunInstallStep(s, () =>
+            // #415 (d) as #619 item 2 reshaped it: the DNS bring-up is still one gated step, but it no longer takes
+            // _dnsGate inside the install lock — the step runs on the dedicated DNS-gate thread, where EnsureLocalDns
+            // takes _dnsGate itself (the work manages its own acquisition exactly as before) and the pump's give-up
+            // test is RunDnsGateStepAsync's post-run check that the session is neither torn down nor cancelled.
+            // #619 item 2: the blocking install/proof half runs on the dedicated DNS-gate thread (RunDnsGateStepAsync
+            // awaits it) — the pump holds no lock and occupies no pool thread while it runs.
+            if (!RunInstallStep(s, () => { s.DnsRoutingReady = true; })) // plan client-dns-modes: routing + provider routes exist — the doh resolver and its redirection may go live now
             {
-                // Per-domain exit routing (plan exit-node-domain-rules): routing is up — the doh resolver and its redirection may go live now.
-                s.DnsRoutingReady = true; // plan client-dns-modes: routing + provider routes exist — the doh resolver and its redirection may go live now
+                return;
+            }
+
+            if (!await RunDnsGateStepAsync(s, () =>
+            {
                 EnsureLocalDns(s);
                 if (s.DnsMode.IsForwarding()) // an exit-node session's effective mode is ALWAYS system (no provider pin exists), so the re-pin loop below can never start for it
                 {
@@ -2500,25 +2785,31 @@ public sealed class Engine
             try
             {
                 s.Cts.Cancel();
-                // Synchronously, under _dnsGate: an in-flight re-apply (OnExitRoutingChanged ->
-                // EnsureLocalDns) must not rebuild the resolver or reinstall the redirection after teardown — and both removals
-                // happen here so they cannot race a re-apply. The cancellation above is what makes a racing EnsureLocalDns bail out.
-                lock (_dnsGate)
+                // #619 item 2: the removal runs on the engine's dedicated DNS-gate thread and is AWAITED, not blocked
+                // on — TeardownDnsRedirect is a synchronous platform call (uci + a dnsmasq restart on OpenWrt: seconds)
+                // and must not occupy this thread. An in-flight re-apply (OnExitRoutingChanged -> EnsureLocalDns) must
+                // not rebuild the resolver or reinstall the redirection after teardown — and both removals happen here
+                // so they cannot race a re-apply (the gate thread runs queued items in order, after any re-apply that
+                // was queued first). The cancellation above is what makes a racing EnsureLocalDns bail out.
+                await RunDnsGateStepAsync(s, () =>
                 {
-                    if (s.Dns is { } dns) { try { dns.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* best effort */ } s.Dns = null; }
-                    s.Forwarder = null; // disposed with its DnsServer above
-                    if (s.DnsRedirectInstalled)
+                    lock (_dnsGate)
                     {
-                        try { _platform.TeardownDnsRedirect(); AppLog.Info("dns: system DNS redirection removed"); }
-                        catch { /* best effort — cleanup-routing retries on the next start */ }
-                        s.DnsRedirectInstalled = false;
-                        s.DnsRedirectProven = false;
-                        s.DnsBindAddress = null;
-                        s.DnsBindReuse = false;
+                        if (s.Dns is { } dns) { try { dns.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* best effort */ } s.Dns = null; }
+                        s.Forwarder = null; // disposed with its DnsServer above
+                        if (s.DnsRedirectInstalled)
+                        {
+                            try { _platform.TeardownDnsRedirect(); AppLog.Info("dns: system DNS redirection removed"); }
+                            catch { /* best effort — cleanup-routing retries on the next start */ }
+                            s.DnsRedirectInstalled = false;
+                            s.DnsRedirectProven = false;
+                            s.DnsBindAddress = null;
+                            s.DnsBindReuse = false;
+                        }
+                        if (s.DirectRoutes is { } dr2) { s.DirectRoutes = null; try { dr2.Dispose(); } catch { /* best effort — cleanup-routing reads its state file */ } } // plan lan-direct #178: direct escape routes go with the session
+                        if (s.ProviderRoutes is { } pr) { s.ProviderRoutes = null; try { pr.Dispose(); } catch { /* best effort — cleanup-routing reads its state file */ } } // plan client-dns-modes: provider routes go with the resolver, before the global routing flush
                     }
-                    if (s.DirectRoutes is { } dr2) { s.DirectRoutes = null; try { dr2.Dispose(); } catch { /* best effort — cleanup-routing reads its state file */ } } // plan lan-direct #178: direct escape routes go with the session
-                    if (s.ProviderRoutes is { } pr) { s.ProviderRoutes = null; try { pr.Dispose(); } catch { /* best effort — cleanup-routing reads its state file */ } } // plan client-dns-modes: provider routes go with the resolver, before the global routing flush
-                }
+                }).ConfigureAwait(false);
                 if (s.AppMode && _platform is IAppLocalEgress appEgress)
                 {
                     s.Node.LocalEgress = null; // plan macos-app-groups: stop reflecting before the block goes

@@ -13,11 +13,15 @@ public sealed record TunnelRouting(
     string Interface, IPAddress? ServerIp, IPAddress? OverlayIp, IReadOnlyList<string>? LocalSubnets);
 
 /// <summary>One DNS server the host operating system currently uses (plan system-dns #167): <paramref name="Address"/>
-/// is a bare dotted-IPv4 text (the text form of a plain forwarder entry — dialed at :53, no port suffix), <paramref
-/// name="Source"/> a human label for where it came from (Linux link name, macOS service, Windows interface name,
-/// Android transport). Implementations pre-filter what <see cref="IdNet.Core.Dns.DnsForwarderGrammar"/> would refuse
-/// (loopback, <c>0.0.0.0</c>, IPv6) — a detected address must always be storable and dialable as a plain entry.</summary>
-public sealed record SystemDnsServer(string Address, string Source);
+/// is a bare dotted-IPv4 text (the text form of a plain forwarder entry), <paramref name="Source"/> a human label for
+/// where it came from (Linux link name, macOS service, Windows interface name, Android transport), and
+/// <paramref name="Port"/> the port it is dialed at (spec #619 item 6: <see cref="DnsForwarderGrammar.DefaultPlainPort"/>
+/// for every detection that reads the OS's own resolver lists; the OpenWrt <c>system</c> expansion reads the operator's
+/// dnsmasq upstreams, whose <c>address#port</c> entries — https-dns-proxy's <c>127.0.0.1#5053</c> included — carry
+/// their own). Implementations pre-filter what <see cref="IdNet.Core.Dns.DnsForwarderGrammar"/> would refuse (loopback
+/// at the default port, <c>0.0.0.0</c>, IPv6) — a detected address must always be dialable; the grammar's loopback
+/// rejection stays exactly where hand-written entries are validated.</summary>
+public sealed record SystemDnsServer(string Address, string Source, int Port = DnsForwarderGrammar.DefaultPlainPort);
 
 /// <summary>The OS layer of the client: creating the TUN device, addressing it, full-tunnel routing (every desktop
 /// connection routes all traffic through the mesh's exit node) and exit-node NAT. <see cref="Engine"/> is written

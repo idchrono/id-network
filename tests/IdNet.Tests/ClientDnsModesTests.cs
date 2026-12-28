@@ -734,8 +734,10 @@ public sealed class ClientDnsModesTests
     [Fact]
     public async Task Mac_System_Resolver_Probe_Miss_Restores_The_Previous_Servers_And_Degrades() // spec #322 AC2
     {
-        // The override is installed and the OS resolver's answer never reaches us: no retry can change that, so the
-        // previous servers go back AT ONCE (the install's own reverse) and the session degrades with the layer word.
+        // The override is installed and the OS resolver's answer never reaches us, while the resolver's OWN bind
+        // does answer the direct signature probe (#619 item 3: dnsmasq/the OS path is what is not forwarding):
+        // past the miss threshold the previous servers go back (the install's own reverse) and the session degrades
+        // with the layer word. The retries re-prove without reinstalling — the install count stays one.
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         var platform = new RecordingPlatform { SystemResolverOverride = true };
@@ -752,20 +754,207 @@ public sealed class ClientDnsModesTests
         {
             Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
             await WaitUntilAsync(() => engine.DnsStatus is { DnsMode: "system", ObservationInertReason: { } why }
-                && why.Contains("system DNS does not reach the session resolver", StringComparison.Ordinal), cts.Token, 20_000);
+                && why.Contains("system DNS does not reach the session resolver", StringComparison.Ordinal), cts.Token, 30_000);
 
             var st = engine.DnsStatus!;
             Assert.False(st.ObservationActive);
             Assert.False(st.RedirectInstalled);                                          // the unproven override was taken back out
             Assert.Contains("system DNS does not reach the session resolver", st.ObservationInertReason); // the failing layer, verbatim
-            Assert.Equal(1, platform.Count("dns-redirect"));                              // a system-path miss is a verdict, not a transient fault
-            Assert.Equal(1, platform.Count("teardown-dns-redirect"));                     // the previous servers were restored immediately
+            Assert.Equal(1, platform.Count("dns-redirect"));                              // installed once — the hysteresis retries re-proved, never reinstalled
+            Assert.Equal(1, platform.Count("teardown-dns-redirect"));                     // the previous servers were restored
             Assert.Contains("falls back to system DNS", AppLog.Snapshot());
-            List<string> seen;                                                           // spec #495: fresh .idnet probes were re-issued across the budget
+            List<string> seen;                                                           // spec #495: fresh .idnet probes were re-issued across the budgets
             lock (names) { seen = [.. names]; }
             Assert.True(seen.Count > 1);
             Assert.All(seen, n => Assert.Matches(@"^idnet-probe-[0-9a-f]{16}\.idnet$", n));
             Assert.Equal(seen.Count, seen.Distinct(StringComparer.Ordinal).Count());
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    // ---- #619 item 3: system-path proof hysteresis — a miss is not a verdict -------------------------------------------
+
+    [Fact]
+    public async Task System_Resolver_Proof_Miss_While_The_Resolvers_Own_Bind_Is_Silent_Keeps_The_Redirection()
+    {
+        // Spec #619 item 3: the proof query never reaches the resolver AND the direct-to-resolver signature probe
+        // is silent too — the resolver ITSELF is stalled (the pool-starvation case this spec hardens against).
+        // Tearing the redirection down in that state would buy 1–3 s of dead LAN DNS (the dnsmasq restart) plus an
+        // amplifying re-install/re-prove loop, so the session keeps doh mode, the redirection stays installed, and
+        // the proof retries non-destructively on the next apply. The hang watchdog owns the stalled-resolver case.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform { SystemResolverOverride = true };
+        var engine = NewEngine(platform, TempFile(), out _);
+        engine.ResolverBindSelector = _ => new Core.Net.WinResolverBind.Selection(Ip("127.0.0.2"), IsMarkerAlias: false, ReuseAddress: false);
+        engine.ExitRouting = new RoutePolicy([new RouteRule("r1", true, RouteMatchKind.Domain, "^mail\\.", RouteActionKind.Gateway, "gw-mail")], null);
+        engine.SystemDnsProbeSender = (_, _) => Task.CompletedTask;  // the OS path never reaches us…
+        engine.DirectProbeSender = (_, _, _) => Task.CompletedTask;   // …nor does the resolver's own bind — stalled
+        try
+        {
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected, cts.Token, 30_000); // the proof burns its three budgets + delays first
+            await Task.Delay(500, cts.Token); // give any spurious teardown time to land
+
+            var st = engine.DnsStatus!;
+            Assert.Equal("doh", st.Mode);
+            Assert.Equal("dns-forwarding", st.DnsMode);              // no degrade — the session keeps its mode
+            Assert.True(st.RedirectInstalled);                       // the redirection stays up — LAN DNS keeps flowing through it
+            Assert.False(st.ObservationActive);                      // unproven — observation is not claimed
+            Assert.Equal(1, platform.Count("dns-redirect"));         // installed once — the retries re-proved, never reinstalled
+            Assert.Equal(0, platform.Count("teardown-dns-redirect")); // nothing torn down — and the mode above proves no degrade
+            Assert.Contains("keeping the redirection installed", AppLog.Snapshot()); // the non-destructive verdict, in words (this line is #619's own)
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task System_Resolver_Proof_Miss_Then_Hit_Proves_On_Retry_Without_Teardown()
+    {
+        // Spec #619 item 3's non-destructive retry, end to end: the first attempt's budget passes with nothing
+        // counted; the second attempt's fresh name reaches the resolver — the redirection is proven on the retry:
+        // no reinstall, no teardown, no degrade.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform { SystemResolverOverride = true };
+        var engine = NewEngine(platform, TempFile(), out _);
+        var chosen = Ip("127.0.0.2");
+        engine.ResolverBindSelector = _ => new Core.Net.WinResolverBind.Selection(chosen, IsMarkerAlias: false, ReuseAddress: false);
+        engine.ExitRouting = new RoutePolicy([new RouteRule("r1", true, RouteMatchKind.Domain, "^mail\\.", RouteActionKind.Gateway, "gw-mail")], null);
+        var started = DateTime.UtcNow;
+        engine.SystemDnsProbeSender = (name, ct) =>
+            DateTime.UtcNow - started < TimeSpan.FromSeconds(3)
+                ? Task.CompletedTask // the whole first attempt (2 s budget) is dropped
+                : SendProbeAsync(chosen, LiveDnsPort(engine), name, ct);
+        try
+        {
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { ObservationActive: true }, cts.Token, 30_000);
+
+            var st = engine.DnsStatus!;
+            Assert.Equal("doh", st.Mode);
+            Assert.True(st.RedirectInstalled);
+            Assert.True(st.ObservationActive);                       // proven on the retry
+            Assert.Equal(1, platform.Count("dns-redirect"));         // installed once — the retry re-proved, never reinstalled
+            Assert.Equal(0, platform.Count("teardown-dns-redirect"));
+            Assert.Contains("system DNS redirected through the local DoH resolver", AppLog.Snapshot());
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task Confirmed_Broken_Redirect_Comes_Down_After_The_Miss_Threshold()
+    {
+        // Spec #619 item 3's destructive half, scripted: the OS-path proof misses every attempt AND the
+        // direct-to-resolver signature probe counts (the resolver is alive; dnsmasq is what is not forwarding):
+        // past the threshold the redirection comes down and the session degrades with the layer word — exactly
+        // the verdict the pre-#619 build reached on the FIRST miss, now earned by the hysteresis.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform { SystemResolverOverride = true };
+        var engine = NewEngine(platform, TempFile(), out _);
+        engine.ResolverBindSelector = _ => new Core.Net.WinResolverBind.Selection(Ip("127.0.0.2"), IsMarkerAlias: false, ReuseAddress: false);
+        engine.ExitRouting = new RoutePolicy([new RouteRule("r1", true, RouteMatchKind.Domain, "^mail\\.", RouteActionKind.Gateway, "gw-mail")], null);
+        engine.SystemDnsProbeSender = (_, _) => Task.CompletedTask; // the OS path never reaches us…
+        engine.DirectProbeSender = (ep, name, ct) => SendProbeAsync(ep.Address, LiveDnsPort(engine), name, ct); // …but the resolver's own bind counts it
+        try
+        {
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
+            await WaitUntilAsync(() => engine.DnsStatus is { DnsMode: "system", ObservationInertReason: { } why }
+                && why.Contains("system DNS does not reach the session resolver", StringComparison.Ordinal), cts.Token, 30_000);
+
+            var st = engine.DnsStatus!;
+            Assert.False(st.RedirectInstalled);
+            Assert.Equal(1, platform.Count("dns-redirect"));
+            Assert.Equal(1, platform.Count("teardown-dns-redirect"));
+            Assert.Contains("falls back to system DNS", AppLog.Snapshot());
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task Failing_Proof_Leaves_The_Pool_Responsive() // spec #619 item 2
+    {
+        // The install/proof/teardown sequence runs on the engine's dedicated DNS-gate thread: while a failing
+        // proof burns its budgets, thread-pool work still runs — the pre-#619 shape ran the whole sequence on
+        // pool threads (Thread.Sleep polls, Wait/GetResult delays), and a starved pool froze the resolver's own
+        // plumbing with it. Here the proof misses every attempt and the signature reads "stalled" (no teardown —
+        // the keep path runs its full course) while pool work lands immediately.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform { SystemResolverOverride = true };
+        var engine = NewEngine(platform, TempFile(), out _);
+        engine.ResolverBindSelector = _ => new Core.Net.WinResolverBind.Selection(Ip("127.0.0.2"), IsMarkerAlias: false, ReuseAddress: false);
+        engine.ExitRouting = new RoutePolicy([new RouteRule("r1", true, RouteMatchKind.Domain, "^mail\\.", RouteActionKind.Gateway, "gw-mail")], null);
+        engine.SystemDnsProbeSender = (_, _) => Task.CompletedTask;  // every proof misses — the sequence runs its full course
+        engine.DirectProbeSender = (_, _, _) => Task.CompletedTask;  // the signature reads "stalled" — the keep path
+        try
+        {
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
+            // Wait for the redirection to install — the proof sequence (three 2 s budgets + 2 s delays) is now
+            // burning its course on the gate thread: pool work must land RIGHT NOW.
+            await WaitUntilAsync(() => engine.DnsStatus is { RedirectInstalled: true }, cts.Token, 15_000);
+            var poolProbe = Task.Run(() => 42);
+            Assert.Equal(42, await poolProbe.WaitAsync(TimeSpan.FromSeconds(2), cts.Token));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected, cts.Token, 30_000);
+            Assert.True(engine.DnsStatus!.RedirectInstalled); // and the redirection survived the whole failing-proof course
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task Dns_Gate_Thread_Ends_With_Shutdown_And_Never_Before_It() // #619 F2
+    {
+        // The DNS-gate thread had no termination path — while(true) + Monitor.Wait with nothing signalling it, so
+        // every engine that ever ran a gate item leaked a thread blocked forever. Shutdown() now pulses the queue
+        // gate: the thread ends on the first drained-queue pass afterwards — never while the engine is live — and an
+        // item that lands after the signal (the exit teardown's own DNS steps race it) restarts the thread, runs it,
+        // and ends the same way. Here: a live doh session (the gate thread ran the install), then a bare Shutdown —
+        // the teardown's removal still runs on the gate thread, and the thread ends with the engine.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform();
+        var engine = NewEngine(platform, TempFile(), out _);
+        engine.SocketMarkEscapes = false;
+        try
+        {
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { RedirectInstalled: true }, cts.Token, 15_000);
+            Assert.Equal(1, DnsGateThreadStarted(engine)); // the gate thread is live while the engine is…
+
+            engine.Shutdown(); // …no disconnect first: the exit teardown races the stop signal itself
+
+            await WaitUntilAsync(() => platform.Count("teardown-dns-redirect") >= 1, cts.Token, 15_000); // the post-signal removal ran on the gate thread — restarted it if it had already ended
+            await WaitUntilAsync(() => DnsGateThreadStarted(engine) == 0, cts.Token, 15_000); // …and the thread ended once the queue drained
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task System_Entry_Expansion_Carries_The_Detected_Port() // spec #619 item 6
+    {
+        // The OpenWrt `system` expansion reads the operator's dnsmasq upstreams — https-dns-proxy's 127.0.0.1#5053
+        // arrives WITH its port and expands to that endpoint (a hand-written entry would have been refused by the
+        // grammar's loopback rule; the alias path builds the endpoint directly). A default-port entry keeps its
+        // bare-address form, and the dnsmasq stub (:53 loopback) never arrives at all.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform
+        {
+            SystemDns = [new SystemDnsServer("127.0.0.1", "dnsmasq (uci)", 5053), new SystemDnsServer("213.87.74.21", "dnsmasq (uci)")],
+        };
+        var providers = new Dictionary<string, System.Net.Http.HttpMessageHandler> { ["https://one.test/dns-query"] = new ScriptedProvider(_ => Ip("198.51.100.1")) };
+        var engine = NewMultiEngine(platform, providers, _ => [Ip("203.0.113.53")]);
+        try
+        {
+            Assert.Null(ConnectMulti(engine, fx, ["system"]));
+            await WaitUntilAsync(() => engine.DnsStatus is { DnsProviders: ["127.0.0.1:5053", "213.87.74.21"] }, cts.Token, 15_000);
+            Assert.DoesNotContain("127.0.0.1:53", engine.DnsStatus!.DnsProviders!); // the stub is never dialed
             await engine.DisconnectAsync();
         }
         finally { engine.Shutdown(); }
@@ -1456,6 +1645,11 @@ public sealed class ClientDnsModesTests
     /// <summary>The live resolver's actual bound port (the engine requests 0 = OS-assigned by default).</summary>
     private static int LiveDnsPort(Engine engine) =>
         engine.LocalResolverPort ?? throw new InvalidOperationException("the resolver is not live");
+
+    /// <summary>The engine's private DNS-gate thread state (#619 F2): 1 from the first DNS-gate item until the
+    /// thread ends on a requested shutdown — the observable shape of "the gate thread is live / has ended".</summary>
+    private static int DnsGateThreadStarted(Engine engine) =>
+        (int)typeof(Engine).GetField("_dnsGateThreadStarted", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(engine)!;
 
     private static string TempFile() => Path.Combine(TestTempDir.Create("dnsmodes"), "dnsmodes.json");
 

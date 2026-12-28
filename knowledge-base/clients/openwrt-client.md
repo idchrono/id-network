@@ -1,7 +1,7 @@
 ---
 type: Component
 title: OpenWrt client (idnet-client-openwrt)
-description: 'The OpenWrt router client on the shared Client.Core: the router joins the mesh as an ordinary member and full-tunnels its home LAN (MASQUERADE to its own overlay IP + a FORWARD leak guard for IPv4 and IPv6), dnsmasq upstream → session resolver → WAN resolvers, procd/UCI service lifecycle, a hybrid LuCI app (native overview/service, SPA iframe deep pages) over a CORS origin allowlist, musl self-contained publish (aarch64-only) and the openwrt-arm64 release-manifest key.'
+description: 'The OpenWrt router client on the shared Client.Core: the router joins the mesh as an ordinary member and full-tunnels its home LAN (MASQUERADE to its own overlay IP + a FORWARD leak guard for IPv4 and IPv6), operator dnsmasq upstreams (https-dns-proxy''s loopback ports included) → session resolver → WAN resolvers, procd/UCI service lifecycle, a hybrid LuCI app (native overview/service, SPA iframe deep pages) over a CORS origin allowlist, musl self-contained publish (aarch64-only) and the openwrt-arm64 release-manifest key.'
 tags: [client, openwrt, router, luci, procd, uci, musl, gateway, leak-guard, dns]
 status: stable
 generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-28T17:32:00+05:00 }
@@ -19,7 +19,7 @@ devices without a client egress through the mesh exit selected by the ONE rules 
 Everything above the operating system is shared: `ClientHost` + `DesktopApp` + `Engine` + CLI + the SPA web UI.
 This project is only the OpenWrt layer behind the `IClientPlatform` seam — `OpenWrtPlatform` (TUN, routing, DNS,
 service, self-update restart), `OpenWrtGateway` (LAN MASQUERADE + FORWARD guard), `OpenWrtDns` / `OpenWrtSystemDns`
-(the dnsmasq chain + WAN resolver detection) and `OpenWrtService` (the procd/UCI renderers). Wire, crypto and
+(the dnsmasq chain + operator-upstream and WAN resolver detection) and `OpenWrtService` (the procd/UCI renderers). Wire, crypto and
 persisted shapes are untouched; the only release-side change is the additive `openwrt-arm64` manifest platform key
 (arm64-only dropped the x64 publish).
 
@@ -144,7 +144,9 @@ engine's existing bind-fallback ladder) and dnsmasq forwards EVERY query to it t
 
 ```text
 LAN client → dnsmasq (:53) → session resolver (<loopback>#<port>) → idnet. zone answered locally
-                                                                  → foreign names → WAN resolvers
+                                                                  → foreign names → the operator's
+                                                                    dnsmasq upstreams (https-dns-proxy
+                                                                    included), else the WAN resolvers
 ```
 
 - **Install** (`SetupDnsRedirect` → `OpenWrtDns.InstallUpstream`): snapshot `dhcp.@dnsmasq[0]`'s `noresolv` +
@@ -163,11 +165,21 @@ LAN client → dnsmasq (:53) → session resolver (<loopback>#<port>) → idnet.
   (`LooksRedirected` — `noresolv='1'` and every server a loopback `address#port`) decides between the stock
   reset (a stuck redirect — the Warn names the re-add) and leaving the operator's own config alone; the file
   is deleted either way.
-- **WAN resolver detection** (`DetectSystemDns` → `OpenWrtSystemDns.Detect`): the WAN-side servers netifd writes
-  to `/tmp/resolv.conf.auto`, with a `ubus call network.interface.wan status` `dns-server` fallback — **never
-  dnsmasq's loopback** (that would loop the chain; the fixed-egress contract,
-  [client DNS egress](../features/system-dns/client-dns-modes.md)). Filtering rides `DnsForwarderGrammar`
-  exactly like `LinuxSystemDns` (loopback/any/IPv6 out), 5 s cache, never throws — every failure reads as the
+- **Operator upstreams FIRST, WAN resolvers as the fallback** (`DetectSystemDns` → `OpenWrtSystemDns.Detect`): the
+  `system` alias expands first to **the operator's dnsmasq upstreams** — `uci show dhcp.@dnsmasq[0].server`, or the
+  persisted `openwrt-dns.json` snapshot when the live section is idnet's own redirect (its live list then holds only
+  the resolver's bind, which would loop the chain back at itself; `SelectOperatorUpstreamSource` picks the source —
+  `dnsmasq (uci)` / `dnsmasq (snapshot)`). `ParseDnsmasqServers` parses `address#port` and bare `address`
+  (dnsmasq's own :53 default) into plain entries that KEEP loopback carrying a NON-default port —
+  https-dns-proxy's `127.0.0.1#5053`/`#5054` are the resolvers this router was configured to trust, and the WAN list
+  could never express them — while excluding the dnsmasq stub AND the session resolver's own bind (both loopback :53
+  here), plus IPv6, `0.0.0.0`, hostnames, garbage and bad ports; deduped in order. A missing/corrupt snapshot over a
+  live self-redirect reads as the honest empty list (one debug line) — the caller falls back to the WAN side: the
+  servers netifd writes to `/tmp/resolv.conf.auto`, with a `ubus call network.interface.wan status` `dns-server`
+  fallback when that file is empty — **never the dnsmasq stub at :53** (that would loop the chain; the fixed-egress
+  contract, [client DNS egress](../features/system-dns/client-dns-modes.md)). The WAN parsers filter through
+  `DnsForwarderGrammar` exactly like `LinuxSystemDns` (loopback/any/IPv6 out); the grammar's loopback rejection stays
+  exactly where hand-written entries are validated. 5 s cache, never throws — every failure reads as the
   honest empty list.
 - **Proof through dnsmasq**: `DnsRedirectUsesSystemResolver = true` selects the macOS-style system-path probe —
   fresh `idnet-probe-<16 hex>.idnet` names resolved through dnsmasq (the OS resolver) and counted by the session
@@ -175,8 +187,15 @@ LAN client → dnsmasq (:53) → session resolver (<loopback>#<port>) → idnet.
   forward it: stock OpenWrt dnsmasq (`option boguspriv '1'` + `/usr/share/dnsmasq/rfc6761.conf`) answers `.invalid`
   locally without forwarding, so a `.invalid` probe never reached the session resolver. Each fresh name gets a
   250 ms attempt window and a new one is re-issued until the 2 s budget expires, so the dnsmasq restart window
-  (`/etc/init.d/dnsmasq restart` returns before dnsmasq listens) cannot fail the proof; a miss across the whole budget
-  is still one verdict and degrades to `system`.
+  (`/etc/init.d/dnsmasq restart` returns before dnsmasq listens) cannot fail the proof. **A miss is not a verdict** —
+  proof hysteresis: consecutive misses accumulate inside a 60 s window, and the destructive `RemoveRedirect` + dnsmasq
+  restart needs BOTH the count at 3 AND the failure signature — one fresh probe sent STRAIGHT to the session resolver's
+  own bind counted within 1 s (the resolver is alive; dnsmasq is what is not forwarding). Anything else retries the
+  proof non-destructively — an already-installed redirect is only re-proved, never reinstalled (reinstalling restarts
+  dnsmasq, the destructive part the hysteresis exists to bound) — and when the attempts run out with a miss the
+  redirect STAYS UP and the session keeps its mode; a signature that reads the resolver's own stall keeps the redirect
+  too — that case belongs to the [hang watchdog](../features/observability/hang-watchdog.md) (the process exits and
+  procd restarts it), not to a teardown.
 - **LAN queries are observed**: they flow through the session resolver, so DNS observation sees them and
   domain rows steer LAN traffic ([exit-node domain routing](../features/exit-routing/exit-node-domain-routing.md)).
 - **Network changes**: `WatchNetworkChanges` polls the `/tmp/resolv.conf.auto` fingerprint (15 s) and re-applies
@@ -335,8 +354,9 @@ loop (the file is cleared, so the leftovers probe and Network reset stop reporti
   (link-local, multicast and configured v6 LAN prefixes pass; LAN-local v6 unaffected). The v6 half is skipped
   when ip6tables is absent.
 - **dnsmasq restarts briefly drop LAN DNS** (UCI changes, network-change re-apply) — the accepted residual risk; the
-  redirect proof re-issues fresh `.idnet` probes across its 2 s budget, but a restart window longer than that
-  still misses the proof and degrades to `system` (reconnect to retry).
+  redirect proof re-issues fresh `.idnet` probes across its 2 s budget, but a restart window longer than that misses
+  the proof — and a miss alone no longer degrades: the hysteresis keeps the redirect installed and retries the proof
+  on the next apply, leaving the session unproven (observation off until the proof lands; reconnect to retry).
 - **No offload acceleration while the guard stands** — the kill-switch promise outranks throughput.
 - **~100 MB install + runtime RAM** — the declared hardware floor (≥256 MB RAM, flash/extroot); the installer
   refuses unsupported targets.

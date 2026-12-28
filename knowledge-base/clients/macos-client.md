@@ -177,10 +177,13 @@ mDNSResponder obeys: it resolves through the active network service's DNS server
     each name gets a 250 ms attempt window and a new one is re-issued across the 2 s budget) through
     `Dns.GetHostAddressesAsync` — mDNSResponder, not this process's
     socket — and requires the session resolver to **count** one (`DnsServer.Counters.Queries`) within 2 s; NXDOMAIN,
-    REFUSED and a forwarded answer all count. A miss restores the previous servers **at once**, records the layer word
-    `system DNS does not reach the session resolver (…)` and degrades the session to `system` (`observationActive: false`,
-    the layer in `observationInertReason`, the `domain` rows say they are inert) — no install retry, because the override
-    was installed and the OS still answered elsewhere. The plain-forwarder source-port escape is gone with the `rdr`: a plain
+    REFUSED and a forwarded answer all count. **A miss is not a verdict** — proof hysteresis: the proof retries
+    (re-proving without reinstalling), and the previous servers go back at once — recording the layer word
+    `system DNS does not reach the session resolver (…)` and degrading the session to `system` (`observationActive: false`,
+    the layer in `observationInertReason`, the `domain` rows say they are inert) — only past the consecutive-miss
+    threshold (3 within 60 s) AND when the direct-to-resolver signature shows mDNSResponder/the OS path is what is not
+    forwarding while the resolver's own bind answers; a signature that reads the resolver's own stall keeps the
+    redirect (the [hang watchdog](../features/observability/hang-watchdog.md) owns that case). The plain-forwarder source-port escape is gone with the `rdr`: a plain
     entry dials its configured address directly and the OS resolver override never sees it.
   - **Restore.** Disconnect (`TeardownDnsRedirect` → `MacDnsOverride.Remove`) sets every recorded service back to its
     saved list by name, flushes and deletes `dns-override.json`; `cleanup-routing` does the same for a killed session and
