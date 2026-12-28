@@ -15,15 +15,11 @@ public class HangWatchdogTests
     private static readonly TimeSpan ShortProbe = TimeSpan.FromMilliseconds(20); // probe timeout
     private static readonly TimeSpan ShortStall = TimeSpan.FromMilliseconds(120); // "sustained" freeze
 
-    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 5_000)
-    {
-        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (!condition())
-        {
-            Assert.True(DateTime.UtcNow < deadline, "condition not met in time");
-            await Task.Delay(10);
-        }
-    }
+    /// <summary>Spec #617: the old hand-rolled sampling loop now rides the shared <see cref="Wait"/> helper —
+    /// the magic-ms deadline becomes a <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat
+    /// (plus the load floor, so the ceiling only ever widens).</summary>
+    private static Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 5_000)
+        => Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs));
 
     [Fact]
     public async Task Sustained_Stall_Logs_The_Reason_And_Exits()
@@ -100,7 +96,7 @@ public class HangWatchdogTests
         watchdog.Stop();
         watchdog.Stop(); // idempotent
         watchdog.Dispose();
-        await Task.Delay(100);
+        await Task.Delay(100); // margin beat — give the stopped monitor a beat to fire a stray exit — nothing may follow the stop
         Assert.Null(exitCode); // the stall duration was an hour away — and the monitor is gone anyway
     }
 }
