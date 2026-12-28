@@ -364,6 +364,20 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
     public void RemoveDirectRoute(IPAddress ip) => MacNetConfig.RemoveDirectRoute(ip); // best effort by contract — destination-matched delete needs no stored state
     public void RemoveTunnelRoute(IPAddress ip) => MacNetConfig.RemoveTunnelRoute(ip);
 
+    /// <summary>Issue #622: the ip-row half of the LOCAL base — a whole CIDR into the tunnel via the utun's overlay
+    /// address (the <c>-net</c> form of the /32 tunnel route; the prefix beats the /1 halves by longest-prefix).</summary>
+    public void AddTunnelPrefixRoute(string cidr)
+    {
+        if (_overlayIp is null)
+        {
+            throw new Exception("a tunnel route needs an active local-default session first (the overlay IP is captured at setup)"); // mirrors AddTunnelRoute's refusal — LocalExitRouter retries on its next change
+        }
+
+        MacNetConfig.AddTunnelPrefixRoute(cidr, _overlayIp);
+    }
+
+    public void RemoveTunnelPrefixRoute(string cidr) => MacNetConfig.RemoveTunnelPrefixRoute(cidr); // best effort by contract — destination-matched delete needs no stored state
+
     // ---- per-destination guard allows (spec #373): the pf runtime table the guard block's carve passes reference ----
 
     /// <summary>Spec #373: the pfctl seam for the carve-out table — production spawns pfctl (<see cref="MacNetConfig.RunIpc"/>

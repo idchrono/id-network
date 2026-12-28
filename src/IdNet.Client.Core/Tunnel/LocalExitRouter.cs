@@ -3,6 +3,7 @@ using System.Text.Json;
 using IdNet.Client;
 using IdNet.Client.Platform;
 using IdNet.Core.Mesh;
+using IdNet.Core.Protocol;
 
 namespace IdNet.Client.Tunnel;
 
@@ -12,7 +13,7 @@ namespace IdNet.Client.Tunnel;
 /// #347: a policy hot-reload moves the rows, never the default slot):
 /// <list type="bullet">
 /// <item><b>TUN-default</b> — a global default-via-tunnel is installed; an IP gets a bypass route only while its first matching rule says <see cref="Gateway.Local"/>.</item>
-/// <item><b>LOCAL-default</b> — no global tunnel rule at all (everything exits directly); an IP gets an into-tunnel route only while its first matching rule names a real node.</item>
+/// <item><b>LOCAL-default</b> — no global tunnel rule at all (everything exits directly); an IP gets an into-tunnel route only while its first matching rule names a real node, and an <c>ip → gateway</c> row's whole CIDR gets a PREFIX rule into the tunnel (issue #622) — the /32 sets stay walk-consistent around it (a leading local verdict over a prefix CIDR carves the observed IP back out with a /32 direct route).</item>
 /// </list>
 /// A REAL preferred gateway only replaces the default (plan rules-override-gateway-pick): it keeps the TUN-default base, yet per-destination bypass routes for local rules stay installed — matched rules outrank the selection, which covers unmatched traffic only. "First matching rule" is file order across ALL of the IP's live domains — the same precedence <c>PickExitPeer</c> applies, so kernel state always mirrors what the mesh would do with a packet that reaches it (a CDN address claimed by both kinds of rules follows its earliest rule).
 /// <para/>
@@ -42,6 +43,7 @@ public sealed class LocalExitRouter : IDisposable
     private bool _disposed;             // spec #373: teardown ran — an Apply that waited the gate out recomputes nothing (ApplyLocked returns)
     private HashSet<IPAddress> _appliedDirect = [];  // what the kernel currently has, per our last successful apply: diff source AND state-file content
     private HashSet<IPAddress> _appliedTunnel = [];
+    private HashSet<string> _appliedTunnelPrefixes = []; // issue #622: the CIDR prefix rules (LOCAL mode only) — canonical CIDR strings, same diff/state role as the /32 sets
 
     /// <param name="initialLocalMode">Whether the session's base install was already done in local-default mode (the engine chose it at connect time).</param>
     /// <param name="excluded">Destinations owned by another route owner (the DoH provider routes, plan client-dns-modes) — skipped when computing the per-IP sets, so the two owners never add/remove the same route. Null = none.</param>
@@ -154,6 +156,35 @@ public sealed class LocalExitRouter : IDisposable
             _grace.Clear(); // spec #373: the base moved — every applied route re-converges on this pass; a stale deadline would hold a route the new mode does not want (and its timer is rescheduled below)
         }
 
+        // Issue #622: the ip rows' CIDR prefix rules — the LOCAL base's into-tunnel set for whole subnets.
+        // Desired = the enabled ip→gateway rows' CIDRs, minus any contained in an enabled ip→local row AHEAD of
+        // them (the table says local — under LOCAL base that space is direct anyway). TUN mode: empty — the
+        // catch-all supersedes every prefix rule. Table-derived: no grace window; a CIDR leaves on row
+        // delete/disable/mode switch and its rule goes on this same pass.
+        var wantPrefixes = new HashSet<string>(StringComparer.Ordinal);
+        var prefixCidrs = new List<Ipv4Cidr.Parsed>();
+        if (_isLocalMode && policy is { } pol)
+        {
+            var localAhead = new List<Ipv4Cidr.Parsed>(); // enabled ip→local rows seen so far, in file order
+            foreach (var r in pol.Rows)
+            {
+                if (!r.Enabled || r.Kind != RouteMatchKind.Ip || !Ipv4Cidr.TryParse(r.Match, out var cidr))
+                {
+                    continue;
+                }
+
+                if (r.Action == RouteActionKind.Local)
+                {
+                    localAhead.Add(cidr);
+                }
+                else if (r.Action == RouteActionKind.Gateway && !localAhead.Any(l => l.PrefixLen <= cidr.PrefixLen && Ipv4Cidr.Contains(l, cidr.Network)))
+                {
+                    prefixCidrs.Add(cidr); // canonical form — the policy compiled the row's match masked
+                    wantPrefixes.Add(cidr.Cidr);
+                }
+            }
+        }
+
         var wantDirect = new HashSet<IPAddress>();
         var wantTunnel = new HashSet<IPAddress>();
         if (_map is { } map)
@@ -165,7 +196,7 @@ public sealed class LocalExitRouter : IDisposable
                     continue; // another owner's route (plan client-dns-modes) — leave it alone
                 }
 
-                var firstRule = FirstRuleGateway(policy, map.DomainsFor(ip)); // file order across all of the IP's live domains — PickExitPeer's precedence
+                var firstRule = FirstRuleGateway(policy, ip, map.DomainsFor(ip)); // file order across the IP's destination AND its live domains — PickExitPeer's precedence
                 if (firstRule is null)
                 {
                     continue; // no rule opinion → follows the mode default: tunnel in TUN-mode, direct in LOCAL-mode. Nothing to install either way.
@@ -175,7 +206,11 @@ public sealed class LocalExitRouter : IDisposable
                 {
                     if (firstRule != Gateway.Local)
                     {
-                        wantTunnel.Add(ip);
+                        if (!InAnyPrefix(ip, prefixCidrs)) { wantTunnel.Add(ip); } // issue #622: a prefix rule already carries the whole CIDR into the tunnel — the /32 would be redundant
+                    }
+                    else if (InAnyPrefix(ip, prefixCidrs))
+                    {
+                        wantDirect.Add(ip); // issue #622: a leading local verdict over a prefix CIDR — the /32 direct override (PrioDirect 98 outranks the prefix rule at 100): the kernel and the walk stay consistent, no blackhole
                     }
                 }   // LOCAL-default: a real-node rule carves it INTO the mesh; local = already direct
                 else if (firstRule == Gateway.Local)
@@ -189,6 +224,7 @@ public sealed class LocalExitRouter : IDisposable
         // Spec #373: a direct carve-out is a route AND a guard allow — the allow rides with the route (allow first: a failed
         // route leaves a harmless allow, retried on the next change; the route first on removal: a stale allow is inert without it).
         ApplySet(ref _appliedDirect, wantDirect, wantTunnel, AddDirectWithCarveAllow, RemoveDirectWithCarveAllow, "direct", switched ? null : _grace);
+        ApplyPrefixSet(wantPrefixes); // issue #622: table-derived — no grace, the diff converges on this pass
 
         SaveState();
         RescheduleGraceTimer(); // spec #373: deadline-driven removals fire on their own — no waiting for the next map event
@@ -231,6 +267,38 @@ public sealed class LocalExitRouter : IDisposable
         }
     }
 
+    /// <summary>Issue #622: the prefix rules' diff — table-derived, so NO grace window: a CIDR leaves the
+    /// table (row deleted/disabled, or the base switched to TUN) and its rule goes on this same pass. Adds
+    /// throw on failure → the CIDR stays out of "applied" and is retried on the next change, like the /32 sets.</summary>
+    private void ApplyPrefixSet(HashSet<string> wanted)
+    {
+        foreach (var cidr in _appliedTunnelPrefixes.Except(wanted).ToList())
+        {
+            _platform.RemoveTunnelPrefixRoute(cidr); // best effort by platform contract — drop either way; a stale rule dies with cleanup-routing
+            _appliedTunnelPrefixes.Remove(cidr);
+        }
+
+        foreach (var cidr in wanted.Except(_appliedTunnelPrefixes))
+        {
+            try { _platform.AddTunnelPrefixRoute(cidr); _appliedTunnelPrefixes.Add(cidr); }
+            catch (Exception e) { _diag($"could not install a prefix tunnel route for {cidr}: {e.Message}"); }
+        }
+    }
+
+    /// <summary>Issue #622: whether a destination falls inside any of the desired prefix CIDRs — the /32
+    /// sets' walk-consistency test (skip the redundant /32 a prefix rule already carries; carve back out the
+    /// observed IP a leading local verdict keeps direct). IPv4 only — the data plane is IPv4.</summary>
+    private static bool InAnyPrefix(IPAddress ip, List<Ipv4Cidr.Parsed> cidrs)
+    {
+        if (cidrs.Count == 0 || ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            return false;
+        }
+
+        var u = Ipv4Cidr.ToUInt32(ip);
+        return cidrs.Any(c => Ipv4Cidr.Contains(c, u));
+    }
+
     /// <summary>Spec #373: the grace deadlines get their own single-shot timer — an expired mapping's route must come down at
     /// its deadline even when nothing else fires <see cref="IpDomainMap.Changed"/> (a quiet session with one departed IP).
     /// Rescheduled on every apply; disposed with the router. Called under <see cref="_gate"/>.</summary>
@@ -264,6 +332,11 @@ public sealed class LocalExitRouter : IDisposable
                 _platform.RemoveTunnelRoute(ip); // best effort — a failure must not block teardown; cleanup-routing covers the rest
             }
 
+            foreach (var cidr in _appliedTunnelPrefixes.ToList())
+            {
+                _platform.RemoveTunnelPrefixRoute(cidr); // issue #622: the prefix rules go with the /32 sets — cleanup-routing covers the rest
+            }
+
             foreach (var ip in _appliedDirect.ToList())
             {
                 _platform.RemoveDirectRoute(ip);
@@ -271,7 +344,7 @@ public sealed class LocalExitRouter : IDisposable
             }
 
             _grace.Clear();
-            _appliedTunnel = []; _appliedDirect = [];
+            _appliedTunnel = []; _appliedDirect = []; _appliedTunnelPrefixes = [];
         }
         DeleteStateFile(_statePath);
     }
@@ -299,6 +372,14 @@ public sealed class LocalExitRouter : IDisposable
 
                 if (loaded is not null)
                 {
+                    foreach (var cidr in loaded.TunnelPrefixes ?? [])
+                    {
+                        RemoveQuietly(() => platform.RemoveTunnelPrefixRoute(cidr)); // issue #622: the prefix entries go with the /32 sets
+                    }
+                }
+
+                if (loaded is not null)
+                {
                     foreach (var s in loaded.Direct)
                     {
                         if (Parse(s) is { } ip)
@@ -318,7 +399,7 @@ public sealed class LocalExitRouter : IDisposable
         DeleteStateFile(path);
     }
 
-    private sealed record State(IReadOnlyList<string> Direct, IReadOnlyList<string> Tunnel); // strings: IPAddress has no stable default JSON shape across runtimes we must interoperate with on disk
+    private sealed record State(IReadOnlyList<string> Direct, IReadOnlyList<string> Tunnel, IReadOnlyList<string>? TunnelPrefixes = null); // strings: IPAddress has no stable default JSON shape across runtimes we must interoperate with on disk; TunnelPrefixes (issue #622) is absent in files a pre-#622 run wrote and reads as none
 
     /// <summary>The applied sets as JSON on disk (atomic temp+rename like the other stores) — crash recovery's only memory of what we installed.</summary>
     private void SaveState()
@@ -334,7 +415,8 @@ public sealed class LocalExitRouter : IDisposable
             var tmp = _statePath + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(new State(
                 [.. _appliedDirect.Select(ip => ip.ToString())],
-                [.. _appliedTunnel.Select(ip => ip.ToString())])));
+                [.. _appliedTunnel.Select(ip => ip.ToString())],
+                [.. _appliedTunnelPrefixes]))); // issue #622: the prefix entries ride the same mirror — crash recovery removes them too
             File.Move(tmp, _statePath, overwrite: true); // atomic on POSIX and Windows alike — a crash never leaves a half-written file
         }
         catch (Exception e) { _diag($"could not persist the local-exit route state: {e.Message}"); } // losing the mirror degrades only CRASH recovery; live teardown still works from memory
@@ -345,18 +427,20 @@ public sealed class LocalExitRouter : IDisposable
         try { if (File.Exists(path)) { File.Delete(path); } } catch { /* best effort */ }
     }
 
-    /// <summary>The gateway of the FIRST row matching any of these domains (file order), or null when no row matches —
-    /// the intent read that decides which IPs are carved out of / into the tunnel (plan local-exit-node, table form by
-    /// plan one-routing-table #283). Unlike the candidate list this never consults the default; a block row answers
-    /// nothing here (refusals are the packet path's business, not the kernel route pass's).</summary>
-    private static string? FirstRuleGateway(RoutePolicy? policy, IReadOnlyCollection<string>? domains)
+    /// <summary>The gateway of the FIRST row matching this destination or any of these domains (file order), or null
+    /// when no row matches — the intent read that decides which IPs are carved out of / into the tunnel (plan
+    /// local-exit-node, table form by plan one-routing-table #283; issue #622 made it destination-aware: an ip row's
+    /// CIDR matches the packet's destination exactly as the walk sees it, so the /32 sets follow the walk's real
+    /// first match). Unlike the candidate list this never consults the default; a block row answers nothing here
+    /// (refusals are the packet path's business, not the kernel route pass's).</summary>
+    private static string? FirstRuleGateway(RoutePolicy? policy, IPAddress ip, IReadOnlyCollection<string>? domains)
     {
-        if (policy is null || domains is not { Count: > 0 })
+        if (policy is null)
         {
             return null;
         }
 
-        foreach (var d in policy.Matches(new RouteQuery { Domains = domains }))
+        foreach (var d in policy.Matches(RouteQuery.ForKernel(ip, domains)))
         {
             if (d.Kind == RouteActionKind.Gateway && d.NodeId is { } id)
             {

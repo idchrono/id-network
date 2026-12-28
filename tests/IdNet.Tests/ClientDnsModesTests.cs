@@ -1646,6 +1646,8 @@ public sealed class ClientDnsModesTests
         public void AddTunnelRoute(IPAddress d) { if (FailAdds) { throw new Exception("scripted"); } Log($"add-tunnel {d}"); }
         public void RemoveDirectRoute(IPAddress d) => Log($"remove-direct {d}");
         public void RemoveTunnelRoute(IPAddress d) => Log($"remove-tunnel {d}");
+        public void AddTunnelPrefixRoute(string cidr) { } // issue #622 seam stub — the DoH-provider route tests never reach it
+        public void RemoveTunnelPrefixRoute(string cidr) { }
         public void CleanupRouting() => Log("cleanup-routing");
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) { Log("install-self-update"); return Task.FromResult<string?>(null); } // plan client-auto-update: present for the interface — this test never installs anything
 
@@ -1750,6 +1752,8 @@ public sealed class ClientDnsModesTests
         public void AddTunnelRoute(IPAddress d) { }
         public void RemoveDirectRoute(IPAddress d) { }
         public void RemoveTunnelRoute(IPAddress d) { }
+        public void AddTunnelPrefixRoute(string cidr) { } // issue #622 seam stub — never reached
+        public void RemoveTunnelPrefixRoute(string cidr) { }
         public void CleanupRouting() { }
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null);
     }

@@ -123,11 +123,22 @@ public class RoutePolicyTests
     }
 
     [Fact]
+    public void Ip_Row_Gateway_Compiles_And_Matches_By_Destination()
+    {
+        // issue #622: an ip row may name a node — the CIDR's traffic rides it, matched by destination like every gateway row
+        var p = new RoutePolicy([new RouteRule("i-gw", true, RouteMatchKind.Ip, "203.0.113.7/24", RouteActionKind.Gateway, NodeX)], null);
+        var d = p.Effective(RouteQuery.ForKernel(Ip("203.0.113.99"), null));
+        Assert.Equal(RouteActionKind.Gateway, d.Kind);
+        Assert.Equal(NodeX, d.NodeId);
+        Assert.Equal(0, d.RowIndex);
+        Assert.Equal(RouteActionKind.Auto, p.Effective(RouteQuery.ForKernel(Ip("203.0.114.1"), null)).Kind); // outside the CIDR — no row answers
+        // the matrix law that stays: a gateway row (ip included) must name a node id
+        Assert.Throws<ArgumentException>(() => new RoutePolicy([new RouteRule("i0", true, RouteMatchKind.Ip, "10.0.0.0/8", RouteActionKind.Gateway)], null));
+    }
+
+    [Fact]
     public void Action_Matcher_Matrix_Throws_At_Compile()
     {
-        // ip → gateway is out of this cut
-        Assert.Throws<ArgumentException>(() => new RoutePolicy([new RouteRule("i0", true, RouteMatchKind.Ip, "10.0.0.0/8", RouteActionKind.Gateway)], null));
-        Assert.Throws<ArgumentException>(() => new RoutePolicy([new RouteRule("i1", true, RouteMatchKind.Ip, "10.0.0.0/8", RouteActionKind.Gateway, NodeX)], null));
         // gateway without a node, local/block carrying one
         Assert.Throws<ArgumentException>(() => new RoutePolicy([App(Firefox, RouteActionKind.Gateway, null)], null));
         Assert.Throws<ArgumentException>(() => new RoutePolicy([App(Firefox, RouteActionKind.Local, NodeX)], null));

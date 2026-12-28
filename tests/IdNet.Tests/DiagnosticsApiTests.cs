@@ -567,6 +567,8 @@ public class DiagnosticsApiTests
         public void AddTunnelRoute(IPAddress d) { }
         public void RemoveDirectRoute(IPAddress d) { }
         public void RemoveTunnelRoute(IPAddress d) { }
+        public void AddTunnelPrefixRoute(string cidr) { }
+        public void RemoveTunnelPrefixRoute(string cidr) { }
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null);
         public string? NetworkResetUnavailableReason => Unavailable;
 

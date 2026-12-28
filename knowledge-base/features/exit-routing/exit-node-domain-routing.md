@@ -4,14 +4,14 @@ title: Exit-node domain routing (per-domain gateway choice)
 description: 'Domain rows in the one ordered routing table steer full-tunnel egress to different exit nodes by destination domain, decided after app rows and before the unmatched-traffic default; hot-reloaded, fed by DNS observation.'
 tags: [client, tunnel, dns, gateway]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T04:08:49+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-28T17:32:00+05:00 }
 ---
 
 # Purpose
 
 With several gateways in the mesh (e.g. an RU node and a EU node), let one client leave through different exit-nodes by destination domain — `*.ru` out the RU node, everything else out a persisted target. The gateways are external exit-role clients and the server's built-in exit once its `server` record is approved (with no gateway effective, row-matched traffic finds no node and falls to the leak guard) — rows steer between the available exits like any pair. Settings are machine-local ([routing.json](routing-settings.md)), editable from the web UI table or the `rules` CLI, and hot-reloaded into live sessions without reconnect.
 
-This is not a separate feature surface but the `domain` rows of **the one ordered routing table** — the same table also carries `app` rows (per-app egress) and `ip` rows (CIDR-local or CIDR-block), the LAN bypass, the refusals the internet filter used to be, and the `Default` for unmatched traffic. This page keeps the concept (how a domain reaches a chosen gateway) and the DNS-observation engine underneath it; the per-gateway sections, their switches and the separate app tables are retired history.
+This is not a separate feature surface but the `domain` rows of **the one ordered routing table** — the same table also carries `app` rows (per-app egress) and `ip` rows (a CIDR to a node, direct or blocked), the LAN bypass, the refusals the internet filter used to be, and the `Default` for unmatched traffic. This page keeps the concept (how a domain reaches a chosen gateway) and the DNS-observation engine underneath it; the per-gateway sections, their switches and the separate app tables are retired history.
 
 Rows apply inside the **Full tunnel** [connection shape](full-tunnel.md) — the only one a desktop client connects with: every session that is not an exit-node session applies the table, DNS observation and — where the platform routes per destination — the [local exit](local-exit-node.md) router. In the [rule order](full-tunnel.md#the-rule-order-in-full-tunnel) the table IS the order: rows top-to-bottom, first enabled match wins, with app rows deciding by flow identity before domain/ip rows decide by destination; traffic no row claims goes to the `Default` — missing = auto (the first available exit-node, TUN-default), a node id = TUN-default via that node, `local` = this device's own internet (LOCAL-default), `block` = refuse.
 

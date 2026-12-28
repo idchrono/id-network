@@ -126,6 +126,10 @@ public class MacNetConfigTests
     public void Tunnel_Host_Route_Goes_Through_The_Overlay_Address_Not_An_Interface_Name() =>
         Assert.Equal("add -host 198.51.100.7 100.64.3.4", MacNetConfig.TunnelHostRouteCommand(IPAddress.Parse("198.51.100.7"), IPAddress.Parse("100.64.3.4"))); // macOS 26 route(8): gateways are addresses
 
+    [Fact]
+    public void Tunnel_Prefix_Route_Sends_A_Whole_Cidr_Through_The_Overlay_Address() =>
+        Assert.Equal("add -net 203.0.113.0/24 100.64.3.4", MacNetConfig.TunnelPrefixRouteCommand("203.0.113.0/24", IPAddress.Parse("100.64.3.4"))); // issue #622: the -net form of the /32 tunnel route — the CIDR's prefix length beats the /1 halves by longest-prefix alone
+
     // ---- exit node: the WAN interface behind the default route (plan desktop-platform-parity) ------------------
 
     [Fact]

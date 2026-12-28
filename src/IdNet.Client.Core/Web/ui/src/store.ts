@@ -232,7 +232,7 @@ export type Action =
   // the routing table editor (plan one-routing-table #283 — working set; nothing persists until the table's Save).
   // Rows are addressed by their client uid, never by position. The local-prefix law (local rows lead) is kept by
   // normalizeRules on every mutation, so the draft is always something the server would accept.
-  | { type: "rule-add"; kind: RuleKind; match?: string } // a fresh row: an app/domain row opens as "gateway" (auto node), an ip row as "local" — the ip→gateway combo is out of this cut; match comes from the inventory picker when there is one
+  | { type: "rule-add"; kind: RuleKind; match?: string } // a fresh row: an app/domain row opens as "gateway" (auto node), an ip row as "local" (the LAN bypass stays the common case — issue #622 lifted the ip→gateway ban, the row may switch to a node); match comes from the inventory picker when there is one
   | { type: "rule-update"; uid: string; patch: Partial<Pick<Rule, "kind" | "match" | "action" | "nodeId" | "enabled">> } // kind/action flips re-place the row across the Direct boundary
   | { type: "rule-remove"; uid: string }
   | { type: "rule-move"; uid: string; dir: -1 | 1 } // swap with the neighbour inside the SAME group only; a no-op at the Direct boundary and at the ends
@@ -343,7 +343,8 @@ export function reducer(s: Store, a: Action): Store {
       return { ...s, exitDefault: a.value, exitSaved: { rules: s.exitSaved.rules, default: a.value } };
 
     case "rule-add": {
-      // "+ add row": an ip row opens as "local" (the Direct group — ip→gateway is out of this cut), an app/domain row as a
+      // "+ add row": an ip row opens as "local" (the Direct group — the LAN bypass stays the common case; issue #622
+      // lifted the ip→gateway ban, so the row's action may switch to a node), an app/domain row as a
       // gateway row with no node picked yet (auto). The row lands inside its group's end: local rows at the end of the
       // Direct prefix, everything else at the very end — normalizeRules makes that true for any draft anyway.
       const action: RuleAction = a.kind === "ip" ? "local" : "gateway";
@@ -355,10 +356,6 @@ export function reducer(s: Store, a: Action): Store {
       const cur = s.rules.find((r) => r.uid === a.uid);
       if (!cur) return s;
       const next = { ...cur, ...a.patch };
-      if (next.action === "gateway" && next.kind === "ip") {
-        next.action = "local"; // the law: an ip row never sends to a node — the editor's Select never offers it either
-        next.nodeId = null; // …and it never keeps a node it cannot use
-      }
       if ((cur.action === "local") !== (next.action === "local")) {
         return { ...s, rules: normalizeRules([...s.rules.filter((r) => r.uid !== a.uid), next]) };
       }

@@ -101,6 +101,13 @@ public class WinNetConfigTests
     }
 
     [Fact]
+    public void Tunnel_Prefix_Route_Sends_A_Whole_Cidr_In_To_The_Tunnel()
+    {
+        // LOCAL-default mode, issue #622: the CIDR goes on the WINTUN LUID with NO next hop — the driver takes whole packets, same as the /32 tunnel rows and the /1 halves; its prefix length beats the /1s by longest-prefix alone.
+        Assert.Equal(new WinNetConfig.RouteEntry(Tun.AsUlong, "203.0.113.0/24", IPAddress.Any, 0), WinNetConfig.TunnelPrefixRoute(Tun, "203.0.113.0/24"));
+    }
+
+    [Fact]
     public void Per_Destination_Host_Routes_Are_Not_Swept_By_The_Full_Tunnel_Teardown()
     {
         // LocalExitRouter owns the per-/32 lifecycle: a teardown (live switch or crash recovery) must delete only /1 halves + escape/bypass, never these.

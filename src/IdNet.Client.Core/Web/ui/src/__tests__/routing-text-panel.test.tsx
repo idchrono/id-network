@@ -245,16 +245,19 @@ describe("editing in text mode", () => {
     expect((row.querySelector(".rr-action") as HTMLSelectElement).value).toBe("local");
   });
 
-  it("an ip row under a node section: the line error in the store's wording, Save disabled, the table toggle blocked", async () => {
+  it("an ip row under a node section: the row parses and rides the node — the table shows it with the gateway action and its node picker", async () => {
     const { c } = await open({ rules: [] });
     toMode(c, "text");
     editText(c, "node frankfurt\n  ip 10.0.0.0/8\n");
-    expect(errorLines(c)).toEqual(["line 2: an ip row cannot send traffic to a gateway — ip rows go local or block"]);
-    expect(saveBtn(c).disabled).toBe(true); // the last-good draft (empty here) is NOT what the box shows — no save
-    expect(modeBtn(c, "table").disabled).toBe(true); // blocked until the text parses
-    act(() => modeBtn(c, "table").click()); // a click lands nowhere — the user stays in text mode
-    expect(box(c)).not.toBeNull();
-    expect(localStorage.getItem(RULES_MODE_KEY)).toBe("text");
+    expect(errorLines(c)).toEqual([]); // issue #622: the old line error is gone — the grammar accepts the row
+    expect(dot(c)).not.toBeNull(); // the compile dirtied the working set — Save lights up
+    toMode(c, "table");
+    const row = c.querySelector("#routing-table [id^='rule-row-']")!;
+    expect(row).not.toBeNull();
+    expect((row.querySelector(".rr-kind") as HTMLSelectElement).value).toBe("ip");
+    expect((row.querySelector(".rr-match") as HTMLInputElement).value).toBe("10.0.0.0/8");
+    expect((row.querySelector(".rr-action") as HTMLSelectElement).value).toBe("gateway");
+    expect((row.querySelector(".rr-node") as HTMLSelectElement).value).toBe("gw1"); // the name resolved from the gateway list
   });
 
   it("a `this device` section after a `node` section: the order-law error, Save disabled", async () => {

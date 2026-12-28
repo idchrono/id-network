@@ -92,8 +92,8 @@ public sealed class RoutingSettings : IDisposable
     /// all (present-null/"" clears to auto, a node id / "local" / "block" sets it). Rows with no id get a minted one.
     /// EVERYTHING is validated before anything is written (a rejected write changes neither file nor policy): row kinds
     /// and actions parse, matchers are non-empty and compile (domain regexes through the shared ReDoS-capped check,
-    /// CIDRs canonicalized), the action/matcher matrix holds (<c>ip</c> never <c>gateway</c>; <c>gateway</c> names a
-    /// node, <c>local</c>/<c>block</c> carry none), ids are unique, one <c>app</c> row per app id, every
+    /// CIDRs canonicalized), the action/matcher matrix holds (<c>gateway</c> names a node — an <c>ip</c> row
+    /// may name one too, issue #622; <c>local</c>/<c>block</c> carry none), ids are unique, one <c>app</c> row per app id, every
     /// <c>local</c> row PRECEDES every non-<c>local</c> row ("off the tunnel" is applied by the OS before any of this
     /// runs — the error names the offending index), and no <c>block</c> row lives under <c>Default = local</c> (the
     /// refusal rides the tunnel). Persists and swaps the shared <see cref="Policy"/> before returning — a packet
@@ -438,12 +438,6 @@ public sealed class RoutingSettings : IDisposable
                     }
 
                     match = parsed.Cidr;
-                    if (a == RouteActionKind.Gateway)
-                    {
-                        AppLog.Warn($"routing.json: dropped rule “{id}” — an ip row goes local or block, never to a gateway");
-                        continue;
-                    }
-
                     break;
                 case RouteMatchKind.Domain:
                     if (ValidatePattern(match) is not null)
@@ -583,8 +577,6 @@ public sealed class RoutingSettings : IDisposable
             var nodeId = (r.NodeId ?? "").Trim();
             switch (action, kind)
             {
-                case (RouteActionKind.Gateway, RouteMatchKind.Ip):
-                    return $"rule #{i + 1}: an ip row cannot send traffic to a gateway — ip rows go local or block";
                 case (RouteActionKind.Gateway, _) when nodeId.Length == 0:
                     return $"rule #{i + 1}: a gateway row must name a node id";
                 case (RouteActionKind.Gateway, _) when nodeId.Equals(Gateway.Local, StringComparison.OrdinalIgnoreCase):

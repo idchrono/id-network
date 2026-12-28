@@ -4,7 +4,7 @@ title: OpenWrt client (idnet-client-openwrt)
 description: 'The OpenWrt router client on the shared Client.Core: the router joins the mesh as an ordinary member and full-tunnels its home LAN (MASQUERADE to its own overlay IP + a FORWARD leak guard for IPv4 and IPv6), dnsmasq upstream → session resolver → WAN resolvers, procd/UCI service lifecycle, a hybrid LuCI app (native overview/service, SPA iframe deep pages) over a CORS origin allowlist, musl self-contained publish (aarch64-only) and the openwrt-arm64 release-manifest key.'
 tags: [client, openwrt, router, luci, procd, uci, musl, gateway, leak-guard, dns]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T07:06:29+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-28T17:32:00+05:00 }
 ---
 
 # Purpose
@@ -194,7 +194,8 @@ The seam's convention — a feature the platform lacks is refused by NAME, never
   shows it.
 
 Domain/ip rows, the `Default` target and the `local` action ARE supported (`LocalExitUnsupported = null`):
-per-destination local-exit routing reuses `NetConfig`'s dynamic ip-rule management, and the FORWARD guard jumps
+per-destination local-exit routing reuses `NetConfig`'s dynamic ip-rule management (the LOCAL base's `ip → gateway`
+CIDRs ride its prefix rules into the TUN), and the FORWARD guard jumps
 to the shared `IDNETCARVE`/`IDNETCARVE6` carve-out chains before its DROP, so DIRECT allows pass.
 
 # Service lifecycle (procd + UCI)

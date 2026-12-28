@@ -46,6 +46,8 @@ public class DirectEndpointRoutesTests
         public void RemoveDirectRoute(IPAddress destination) => Calls.Add($"remove {destination}");
         public void AddTunnelRoute(IPAddress destination) => throw new NotSupportedException();
         public void RemoveTunnelRoute(IPAddress destination) => throw new NotSupportedException();
+        public void AddTunnelPrefixRoute(string cidr) => throw new NotSupportedException();
+        public void RemoveTunnelPrefixRoute(string cidr) => throw new NotSupportedException();
         public void CleanupRouting() { }
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => throw new NotSupportedException();
     }

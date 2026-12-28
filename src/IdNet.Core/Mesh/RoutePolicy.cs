@@ -40,10 +40,10 @@ public enum RouteBase
 
 /// <summary>One row of the ordered routing table (plan one-routing-table #283). Rows are evaluated
 /// in <see cref="IdNet.Client.Storage.RoutingSettings"/> file order, first match wins; a
-/// <see cref="RouteActionKind.Gateway"/> row names its node in <see cref="NodeId"/>, a
-/// <see cref="RouteActionKind.Local"/> / <see cref="RouteActionKind.Block"/> row carries none, and
-/// an <c>Ip</c> row accepts only the last two (<c>ip → gateway</c> is out of this cut). A
-/// <see cref="RouteRule.Enabled"/> row participates in nothing — it stays stored and listed.</summary>
+/// <see cref="RouteActionKind.Gateway"/> row names its node in <see cref="NodeId"/> — an <c>Ip</c>
+/// row may name one too (issue #622: the CIDR's traffic rides that node under both routing bases),
+/// and a <see cref="RouteActionKind.Local"/> / <see cref="RouteActionKind.Block"/> row carries none.
+/// A <see cref="RouteRule.Enabled"/> row participates in nothing — it stays stored and listed.</summary>
 public sealed record RouteRule(string Id, bool Enabled, RouteMatchKind Kind, string Match, RouteActionKind Action, string? NodeId = null);
 
 /// <summary>One routing question. The caller states only what THIS consultation knows: a packet
@@ -139,6 +139,11 @@ public sealed class RoutePolicy
 
     /// <summary>How many rows are stored (enabled included) — the editor/list readers' cheap count.</summary>
     public int RuleCount { get { var s = Volatile.Read(ref _snapshot); return s.Rules.Length; } }
+
+    /// <summary>The stored rows in file order (enabled included), each with its canonical <see cref="RouteRule.Match"/>
+    /// (ip CIDRs masked) — a copy, safe to iterate off this object. For readers that need the table ITSELF rather than a
+    /// query's answer (the local-exit router's prefix set reads the ip rows' CIDRs); every row has passed validation.</summary>
+    public IReadOnlyList<RouteRule> Rows { get { var s = Volatile.Read(ref _snapshot); return [.. s.Rules]; } }
 
     /// <summary>The connect-time facts, memoized at compile (decision 14).</summary>
     public RoutingPlan Plan() { var s = Volatile.Read(ref _snapshot); return s.Plan; }
@@ -304,8 +309,6 @@ public sealed class RoutePolicy
             {
                 case RouteActionKind.Gateway when nodeId.Length == 0:
                     throw new ArgumentException($"routing row '{id}': a gateway row must name a node id", nameof(rules));
-                case RouteActionKind.Gateway when r.Kind == RouteMatchKind.Ip:
-                    throw new ArgumentException($"routing row '{id}': an ip row cannot send traffic to a gateway — ip rows go local or block", nameof(rules));
                 case RouteActionKind.Local or RouteActionKind.Block when nodeId.Length > 0:
                     throw new ArgumentException($"routing row '{id}': only a gateway row carries a node id", nameof(rules));
                 case RouteActionKind.Auto:

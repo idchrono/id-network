@@ -58,6 +58,8 @@ public sealed class LocalExitRouterTests : IDisposable
         public void AddTunnelRoute(IPAddress destination) { if (ShouldFail(destination, "add-tunnel")) { return; } Log("add-tunnel", destination); }
         public void RemoveDirectRoute(IPAddress destination) => Log("remove-direct", destination); // best effort by contract — never throws here either
         public void RemoveTunnelRoute(IPAddress destination) => Log("remove-tunnel", destination);
+        public void AddTunnelPrefixRoute(string cidr) => Calls.Add($"add-tunnel-prefix {cidr}");   // issue #622: the ip-row prefix rule — recorded like the /32 sets
+        public void RemoveTunnelPrefixRoute(string cidr) => Calls.Add($"remove-tunnel-prefix {cidr}");
         public void AddCarveAllow(IPAddress destination) => Log("add-carve", destination);   // spec #373: the guard allow rides with the direct route — recorded to pin the pairing
         public void RemoveCarveAllow(IPAddress destination) => Log("remove-carve", destination);
         public void CleanupRouting() { }
@@ -540,6 +542,193 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.Equal(callsAtTeardown, p.Calls.Count); // nothing re-added — and no remove-noise either
         Assert.False(File.Exists(_statePath));        // the state file stays gone
         Assert.False(r.HasDirectRoute(RuIp));
+    }
+
+    // ---- issue #622: the ip rows' prefix rules (LOCAL base) ----------------------------------------------------------------
+
+    [Fact]
+    public void Local_Default_Installs_The_Prefix_Rule_For_An_Ip_Gateway_Row()
+    {
+        // LOCAL base + the row: the CIDR rides the tunnel as a PREFIX rule — no /32 needed (the prefix carries the whole CIDR)
+        var p = new FakePlatform();
+        var policy = new RoutePolicy([new RouteRule("i1", true, RouteMatchKind.Ip, "203.0.113.0/24", RouteActionKind.Gateway, "gw-1")], Gateway.Local);
+        using var r = new LocalExitRouter(p, () => policy, null, () => null, _ => { }, _statePath, initialLocalMode: true, connectDefault: Gateway.Local);
+        r.Apply();
+
+        Assert.Contains("add-tunnel-prefix 203.0.113.0/24", p.Calls);
+        Assert.DoesNotContain(p.Calls, c => c.StartsWith("add-tunnel ", StringComparison.Ordinal)); // no /32 — the prefix rule is the whole story
+        Assert.True(r.IsLocalDefault);
+    }
+
+    [Fact]
+    public void Tun_Default_Installs_No_Prefix_Rule_The_Catch_All_Supersedes_It()
+    {
+        var p = new FakePlatform();
+        var policy = new RoutePolicy([new RouteRule("i1", true, RouteMatchKind.Ip, "203.0.113.0/24", RouteActionKind.Gateway, "gw-1")], "gw-1");
+        using var r = new LocalExitRouter(p, () => policy, null, () => null, _ => { }, _statePath, initialLocalMode: false);
+        r.Apply();
+
+        Assert.DoesNotContain("add-tunnel-prefix", string.Join("\n", p.Calls)); // TUN base: everything already enters the tunnel
+    }
+
+    [Fact]
+    public void Hot_Adding_An_Ip_Gateway_Row_Installs_Its_Prefix_Rule_Without_Reconnect()
+    {
+        // the row saved mid-session: the policy hot-reload's re-apply installs the prefix rule on the next pass
+        var p = new FakePlatform();
+        RoutePolicy? policy = new RoutePolicy([], Gateway.Local);
+        using var r = new LocalExitRouter(p, () => policy, null, () => null, _ => { }, _statePath, initialLocalMode: true, connectDefault: Gateway.Local);
+        r.Apply();
+        Assert.DoesNotContain("add-tunnel-prefix", string.Join("\n", p.Calls));
+
+        policy = new RoutePolicy([new RouteRule("i1", true, RouteMatchKind.Ip, "203.0.113.0/24", RouteActionKind.Gateway, "gw-1")], Gateway.Local);
+        r.Apply(); // the same re-apply the engine's policy Changed handler drives — no reconnect
+        Assert.Contains("add-tunnel-prefix 203.0.113.0/24", p.Calls);
+    }
+
+    [Fact]
+    public void Removing_The_Row_Removes_The_Prefix_Rule_On_The_Same_Pass()
+    {
+        // table-derived: no grace window — a deleted (or disabled) row's rule goes immediately
+        var p = new FakePlatform();
+        RoutePolicy? policy = new RoutePolicy([new RouteRule("i1", true, RouteMatchKind.Ip, "203.0.113.0/24", RouteActionKind.Gateway, "gw-1")], Gateway.Local);
+        using var r = new LocalExitRouter(p, () => policy, null, () => null, _ => { }, _statePath, initialLocalMode: true, connectDefault: Gateway.Local);
+        r.Apply();
+        Assert.Contains("add-tunnel-prefix 203.0.113.0/24", p.Calls);
+
+        policy = new RoutePolicy([new RouteRule("i1", false, RouteMatchKind.Ip, "203.0.113.0/24", RouteActionKind.Gateway, "gw-1")], Gateway.Local);
+        r.Apply(); // disabled — the kernel cannot see it
+        Assert.Contains("remove-tunnel-prefix 203.0.113.0/24", p.Calls);
+    }
+
+    [Fact]
+    public void A_Mode_Switch_Installs_And_Removes_The_Prefix_Rule_With_The_Base()
+    {
+        var p = new FakePlatform();
+        var policy = new RoutePolicy([new RouteRule("i1", true, RouteMatchKind.Ip, "203.0.113.0/24", RouteActionKind.Gateway, "gw-1")], null);
+        string? preferred = null;
+        using var r = new LocalExitRouter(p, () => policy, null, () => preferred, _ => { }, _statePath, initialLocalMode: false);
+        r.Apply(); // TUN base: nothing installed
+        Assert.DoesNotContain("add-tunnel-prefix", string.Join("\n", p.Calls));
+
+        preferred = Gateway.Local; // live "this device" pick → LOCAL base
+        r.Apply();
+        Assert.Contains("remove-global-default", string.Join("\n", p.Calls));            // the catch-all came down…
+        Assert.Contains("add-tunnel-prefix 203.0.113.0/24", p.Calls);                    // …and the prefix rule came in with it
+
+        preferred = null; // back to auto → TUN base again
+        r.Apply();
+        Assert.Contains("remove-tunnel-prefix 203.0.113.0/24", p.Calls); // the prefix rule goes with the base
+        Assert.Equal(1, p.Count("add-tunnel-prefix 203.0.113.0/24"));    // exactly one install ever
+        Assert.Equal(1, p.Count("remove-tunnel-prefix 203.0.113.0/24")); // and exactly one removal
+    }
+
+    [Fact]
+    public void An_Observed_Ip_Under_A_Leading_Local_Row_Over_A_Prefix_Cidr_Get_A_32_Direct_Override()
+    {
+        // the shadow edge: a domain→local row ABOVE the ip→gateway CIDR — the observed IP's first match is local,
+        // so a /32 DIRECT route (PrioDirect 98) overrides the prefix rule (100): the kernel and the walk stay consistent, no blackhole
+        var p = new FakePlatform();
+        using var map = new IpDomainMap();
+        map.Record("local.example", [IPAddress.Parse("203.0.113.5")], 60);
+        var policy = new RoutePolicy(
+        [
+            new RouteRule("d1", true, RouteMatchKind.Domain, "^local\\.", RouteActionKind.Local),
+            new RouteRule("i1", true, RouteMatchKind.Ip, "203.0.113.0/24", RouteActionKind.Gateway, "gw-1"),
+        ], Gateway.Local);
+        using var r = new LocalExitRouter(p, () => policy, map, () => null, _ => { }, _statePath, initialLocalMode: true, connectDefault: Gateway.Local);
+        r.Apply();
+
+        Assert.Contains("add-tunnel-prefix 203.0.113.0/24", p.Calls); // the CIDR's prefix rule stands…
+        Assert.Contains("add-direct 203.0.113.5", p.Calls);           // …but the observed IP leaves via this device
+        Assert.Contains("add-carve 203.0.113.5", p.Calls);            // the carve-out rides with its guard allow
+        Assert.DoesNotContain("add-tunnel 203.0.113.5", p.Calls);     // never into the tunnel — no blackhole
+    }
+
+    [Fact]
+    public void An_Ip_Gateway_Cidr_Contained_In_A_Leading_Ip_Local_Row_Get_No_Prefix_Rule()
+    {
+        // the table says local over that space — under LOCAL base it is direct anyway, so no rule
+        var p = new FakePlatform();
+        var policy = new RoutePolicy(
+        [
+            new RouteRule("i0", true, RouteMatchKind.Ip, "203.0.113.0/24", RouteActionKind.Local),
+            new RouteRule("i1", true, RouteMatchKind.Ip, "203.0.113.0/25", RouteActionKind.Gateway, "gw-1"), // contained in i0
+        ], Gateway.Local);
+        using var r = new LocalExitRouter(p, () => policy, null, () => null, _ => { }, _statePath, initialLocalMode: true, connectDefault: Gateway.Local);
+        r.Apply();
+        Assert.DoesNotContain("add-tunnel-prefix", string.Join("\n", p.Calls));
+
+        // a local row that does NOT contain the CIDR leaves the prefix rule standing
+        var p2 = new FakePlatform();
+        var policy2 = new RoutePolicy(
+        [
+            new RouteRule("i0", true, RouteMatchKind.Ip, "192.168.0.0/16", RouteActionKind.Local),
+            new RouteRule("i1", true, RouteMatchKind.Ip, "203.0.113.0/24", RouteActionKind.Gateway, "gw-1"),
+        ], Gateway.Local);
+        using var r2 = new LocalExitRouter(p2, () => policy2, null, () => null, _ => { }, _statePath + "-b", initialLocalMode: true, connectDefault: Gateway.Local);
+        r2.Apply();
+        Assert.Contains("add-tunnel-prefix 203.0.113.0/24", p2.Calls);
+    }
+
+    [Fact]
+    public void An_Observed_Ip_Inside_A_Prefix_Cidr_Skips_The_Redundant_32_Tunnel_Route()
+    {
+        // the /32 set stays walk-consistent: a real-node rule's IP inside a prefix CIDR is already carried — no /32
+        var p = new FakePlatform();
+        using var map = new IpDomainMap();
+        map.Record("mail.example.com", [IPAddress.Parse("203.0.113.42")], 60);
+        var policy = new RoutePolicy(
+        [
+            new RouteRule("d1", true, RouteMatchKind.Domain, "^mail\\.", RouteActionKind.Gateway, "gw-mail"),
+            new RouteRule("i1", true, RouteMatchKind.Ip, "203.0.113.0/24", RouteActionKind.Gateway, "gw-1"),
+        ], Gateway.Local);
+        using var r = new LocalExitRouter(p, () => policy, map, () => null, _ => { }, _statePath, initialLocalMode: true, connectDefault: Gateway.Local);
+        r.Apply();
+
+        Assert.Contains("add-tunnel-prefix 203.0.113.0/24", p.Calls);
+        Assert.DoesNotContain("add-tunnel 203.0.113.42", p.Calls); // the prefix rule already carries the whole CIDR
+    }
+
+    [Fact]
+    public void Prefix_Rules_Are_Tunnel_Bound_And_Need_No_Carve_Allow()
+    {
+        // parity with the /32 tunnel set: a prefix rule sends INTO the tunnel — nothing to allow out past the guard
+        var p = new FakePlatform();
+        var policy = new RoutePolicy([new RouteRule("i1", true, RouteMatchKind.Ip, "203.0.113.0/24", RouteActionKind.Gateway, "gw-1")], Gateway.Local);
+        using var r = new LocalExitRouter(p, () => policy, null, () => null, _ => { }, _statePath, initialLocalMode: true, connectDefault: Gateway.Local);
+        r.Apply();
+
+        Assert.Contains("add-tunnel-prefix 203.0.113.0/24", p.Calls);
+        Assert.DoesNotContain("add-carve", string.Join("\n", p.Calls));
+    }
+
+    [Fact]
+    public void Teardown_And_Cleanup_Remove_The_Prefix_Rules()
+    {
+        var policy = new RoutePolicy([new RouteRule("i1", true, RouteMatchKind.Ip, "203.0.113.0/24", RouteActionKind.Gateway, "gw-1")], Gateway.Local);
+
+        // session end: the prefix rule goes with the /32 sets, and the state file goes with them
+        var p = new FakePlatform();
+        var r = new LocalExitRouter(p, () => policy, null, () => null, _ => { }, _statePath, initialLocalMode: true, connectDefault: Gateway.Local);
+        r.Apply();
+        r.Dispose();
+        Assert.Contains("remove-tunnel-prefix 203.0.113.0/24", p.Calls);
+        Assert.False(File.Exists(_statePath));
+
+        // a killed run: the state file carries the prefix entries — recovery removes them
+        var live = new FakePlatform();
+        var r2 = new LocalExitRouter(live, () => policy, null, () => null, _ => { }, _statePath, initialLocalMode: true, connectDefault: Gateway.Local);
+        r2.Apply(); // installs AND writes the state file — then this process "dies" (no Dispose)
+        using (var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(_statePath)))
+        {
+            Assert.Equal(["203.0.113.0/24"], doc.RootElement.GetProperty("TunnelPrefixes").EnumerateArray().Select(e => e.GetString()).ToList());
+        }
+
+        var recovery = new FakePlatform(); // a separate `cleanup-routing` invocation with no live session at all
+        LocalExitRouter.CleanupLeftovers(recovery, _statePath);
+        Assert.Contains("remove-tunnel-prefix 203.0.113.0/24", recovery.Calls);
+        Assert.False(File.Exists(_statePath));
     }
 
     // ---- teardown + crash recovery -------------------------------------------------------------------------

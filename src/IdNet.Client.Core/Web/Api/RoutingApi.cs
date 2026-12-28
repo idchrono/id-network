@@ -395,8 +395,6 @@ internal static class RoutingApi
         var nodeId = (r.NodeId ?? "").Trim();
         switch (action, kind)
         {
-            case (RouteActionKind.Gateway, RouteMatchKind.Ip):
-                return "an ip row cannot send traffic to a gateway — ip rows go local or block";
             case (RouteActionKind.Gateway, _) when nodeId.Length == 0:
                 return "a gateway row must name a node id";
             case (RouteActionKind.Local or RouteActionKind.Block, _) when nodeId.Length > 0:

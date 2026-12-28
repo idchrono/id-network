@@ -4,7 +4,7 @@ title: Full tunnel (the only connection shape)
 description: Every desktop connection is a full tunnel (or an exit-node-role session) — the rule order is the ONE routing rule table (app/domain/ip rows, first enabled match wins, local rows lead, the Default catches the rest), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows, openwrt]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T07:06:29+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-28T17:32:00+05:00 }
 ---
 
 # Purpose
@@ -33,8 +33,10 @@ one compiled `RoutePolicy` ([exit-node domain routing](exit-node-domain-routing.
   ABOVE the domain rows wins even where a domain row would match — placement is the operator's edit now, not a fixed layer.
 * **`domain` rows** match by the destination's observed DNS name (regex, case-insensitive):
   `gateway` → tunnel via that node; `local` → direct ([local exit node](local-exit-node.md)); `block` → refused.
-* **`ip` rows** match by packet destination CIDR: `local` → direct (the LAN bypass — the seed row is
-  `ip 192.168.1.0/24 → local`), `block` → refused. An ip row is never `gateway`.
+* **`ip` rows** match by packet destination CIDR: `gateway` → tunnel via that node — the CIDR's traffic rides the
+  node under BOTH routing bases (the TUN base through the walk, the LOCAL base through a prefix rule that sends the
+  whole CIDR into the tunnel — [local exit node](local-exit-node.md)); `local` → direct (the LAN bypass — the seed row
+  is `ip 192.168.1.0/24 → local`); `block` → refused.
 * **`local` rows lead the table** (enforced at save): the kernel carves the direct routes from the leading local run
   before anything else runs, so a local row below a flow row could never win. The web UI pins them in the **Direct** band — and the table view renders the whole flat order as labeled bands: one band per contiguous section of it (the leading `local` run in the pinned Direct band, a band per exit node, a Block band), derived at render time and display-only — the bands never reorder rows, the order stays the match priority.
 * **`block` rows** answer TCP RST / ICMP admin-prohibited and never reach the tunnel; they need a tunnel as `Default`
@@ -86,7 +88,8 @@ A platform that can do only part of the order applies that part:
 
 - **OpenWrt** (the router as a full-tunnel gateway for
   its home LAN): the domain/ip rows and the `Default` apply to the router's own AND the LAN's forwarded traffic —
-  the reused `NetConfig` policy routing carries both into the TUN, and `OpenWrtGateway` MASQUERADEs LAN→TUN to
+  the reused `NetConfig` policy routing carries both into the TUN (the LOCAL base's `ip → gateway` CIDRs ride its
+  prefix rules), and `OpenWrtGateway` MASQUERADEs LAN→TUN to
   the router's own overlay IP (no advertised LAN subnets). `app` rows are refused with the named
   `AppExitNodesUnsupported` reason ("per-app rules are not available on OpenWrt — the router cannot see LAN
   devices' apps") and the exit-node role with `ExitNodeUnsupported`; `local` rows and the per-destination
@@ -687,7 +690,7 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
     `no row → auto (first available)`, `no row → block — refuse`; row-shape errors outline the offending row's match and
     print `rule #N: …` under it WITHOUT blocking Save). The table (`#routing-table`, table mode — the text mode swaps it for the textarea) renders the flat order as labeled BANDS — one kit `RuleGroup` per contiguous section of it (derived at render time by `utils.ts` `sectionize(rules)`; display-only, the bands never reorder rows, a node used in two separate runs renders two bands), each starting expanded but folding behind its head chevron (the kit `RuleGroup`'s own toggle — an ephemeral per-band pick, never persisted or sent, the extension; the head switch stays disabled): the PINNED `RuleGroup#rules-direct` head "Direct" for the leading `local` rows (direct rows belong to no gateway), a band per exit node (head = the node's display name — its 12-char short form while offline/unknown; "Exit node" while no node is picked), and a "Block" band; the rows inside (`[id^="rule-row-"]`, kit `RuleMember`): per-row enabled `Switch`, kind `Select` (`.rr-kind`), match
     `Input` (`.rr-match`; the app-row browse button `.rr-browse` only where an inventory exists), action `Select`
-    (`.rr-action` — `ip` rows offer only local/block), node `Select` (`.rr-node`, only for gateway actions, offline nodes
+    (`.rr-action` — every kind offers `gateway` and `block`, `local` only where offered), node `Select` (`.rr-node`, only for gateway actions, offline nodes
     kept and marked), an "off" badge for disabled rows, and move-up / move-down / delete IconButtons (move swaps across band boundaries and is disabled only at
     the TABLE ends and at the Direct boundary — the order IS the precedence). A fresh `ip → local` row lands at
     the END of the Direct band, every other fresh row at the very END (under the "Exit node" unpicked band); an action edit into `local` re-places the row into the
@@ -796,9 +799,10 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
    handed to the sink, live wiring), `FullTunnelEngineTests` (app mode with a `ReflectingPlatform`: TUN base, no carve-outs,
    install / rollback / teardown, `ConnectAppMode` gating), `AppFlowGatewayResolverTests` (owner TTL, flow-cache TTL and eviction).
 - Row switches & the one table: `RoutingSettingsTests`
-  (row round-trip, lenient load, both order laws, disabled rows, the seed row, hot reload, the retired `ExitNodes` /
+  (row round-trip, lenient load, both order laws, disabled rows, the seed row, hot reload, an `ip → gateway` row
+  accepted and round-tripping, the retired `ExitNodes` /
   `Groups` / `AppGroups` keys dropped), `RoutePolicyTests` (Matches/Effective/Plan, disabled rows, the observation wish,
-  query kinds, the fingerprint), `FullTunnelEngineTests` (disabled rows count as absent for `ConnectAppsOnlyVpn` /
+  query kinds, the fingerprint, an `ip → gateway` row compiling), `FullTunnelEngineTests` (disabled rows count as absent for `ConnectAppsOnlyVpn` /
   `SessionAppRoutes` / `ConnectAppMode`), `CliRulesTests`,
   `DesktopWebApiTests` + goldens (`routing-put-full`, `routing-default`, `routing-disabled-row`, `routing-retired-switch`,
   `routing-check-errors-match`, `routing-check-disabled-row`), Vitest `rules-table.test.tsx`.
@@ -810,7 +814,9 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
 - Still manual: on a real Linux cgroup v2 host the apps picked through an `app` row's browser show their node's exit IP, "this device" apps
   the host's own IP while still reaching the mesh, open connections stay on their old node after a
   gateway change, large UDP datagrams of a pinned app arrive, `ip rule` / iptables / ip6tables are clean after disconnect
-  and after `kill -9` + `cleanup-routing`; on Android 10+ per-app nodes and "this device" apps (and the owner lookup's
+  and after `kill -9` + `cleanup-routing`; on a Windows host the LOCAL-base prefix forward entries (an `ip → gateway`
+  row's CIDR rides the node under the local default; the entries come down with the session and `cleanup-routing`); on
+  an OpenWrt router host the iprule2 CIDR `rule del` spot-check; on Android 10+ per-app nodes and "this device" apps (and the owner lookup's
   first-packet latency), on Android 8–9 the disabled node select; plus the earlier per-target checks (a `local` rule hit
   by a tunnel app, live target flip); on macOS 26 the
   app-mode host acceptance of the termination relay (the end-to-end
