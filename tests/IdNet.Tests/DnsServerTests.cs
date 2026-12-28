@@ -225,8 +225,12 @@ public class DnsServerTests
         // The simulation is HERMETIC on purpose: a global ThreadPool.SetMaxThreads cap proved unreliable inside the
         // test host (host machinery occupies pool workers unpredictably — the capped run measured workers parked on
         // framework work, so neither the saturation nor the post-release drain could be told apart from interference).
-        // Instead the pool is loaded wall-to-wall: 200 blocked tasks (the pool musters every worker it has onto
-        // them) while the burst lands. What the test then pins is exactly what must survive ANY pool state: the
+        // Instead the pool is loaded wall-to-wall: a core-scaled backlog of blocked tasks (4× cores — every worker
+        // gets one and the backlog keeps the pool mustering all of them) while the burst lands. The count scales
+        // because a fixed 200 made the pool muster ~200 blocked threads, and on a core-bound runner that balloon
+        // stalled the whole pool-based test host (xunit schedules on the pool) for the storm's duration — every
+        // pending budget across the suite expired with it. Scaled, the saturation is wall-to-wall on any runner
+        // and the balloon stays bounded. What the test then pins is exactly what must survive ANY pool state: the
         // dedicated receive thread drains all 100 datagrams (Received — the backlog cannot grow), and every one of
         // them ends ANSWERED or CHEAPLY DROPPED AT THE BOUND (counted) — answered + dropped == received, never
         // silence. The regression pin for the dedicated-thread design itself is Receive_Loop_Runs_On_A_Dedicated_Thread_Not_The_Pool.
@@ -236,9 +240,10 @@ public class DnsServerTests
         dns.Start();
         await using var _dns = dns;
 
-        // Load the pool: 200 tasks that hold every worker they get until the release below.
+        // Load the pool: tasks that hold every worker they get until the release below — enough of a backlog that
+        // the pool musters every worker it has onto them, on any core count (see the header comment for the scaling).
         using var gate = new System.Threading.ManualResetEventSlim(false);
-        var blockers = Enumerable.Range(0, 200).Select(_ => Task.Run(() => gate.Wait())).ToArray();
+        var blockers = Enumerable.Range(0, Environment.ProcessorCount * 4).Select(_ => Task.Run(() => gate.Wait())).ToArray();
         await Task.Delay(500); // let the pool muster its workers onto the blockers
 
         // The burst: 100 queries, each with its own id, fire-and-forget from one client.
