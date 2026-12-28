@@ -391,6 +391,15 @@ public static class ClientHost
         // ---- run until signalled (declared early: the desktop integration closes over Shutdown) --------
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        // #619 item 5: the hang watchdog — a dedicated monitor thread samples the live session's resolver query
+        // counter (Engine.DnsProgressSampler; 0 while idle) and posts thread-pool latency probes. A sustained stall
+        // (the counter frozen for 60 s while the pool fails its probes) is logged with its reason to the ring + log
+        // store and then exits the process, so the service supervisor (procd/systemd) restarts it in ~5 s instead of
+        // the starved process sitting half-open — the field evidence had procd SIGKILLing it twice. Stopped at the
+        // top of Shutdown: nothing acts mid-teardown.
+        var watchdog = new HangWatchdog(app.Engine.DnsProgressSampler);
+        watchdog.Start();
+
         // plan windows-client-real-service: the external stop token and a console signal can both fire, so the
         // teardown must be idempotent — the first caller runs it, later calls (racing on different threads) are no-ops.
         var shutdownOnce = new ShutdownGuard();
@@ -402,6 +411,7 @@ public static class ClientHost
                 return;
             }
 
+            watchdog.Stop(); // #619: the watchdog stands down for the teardown — a stall mid-shutdown is the exit's business, not a restart's
             AppLog.Info("shutting down…");
             app.Engine.Shutdown();
             // Issue #241: wait for the teardown to COMPLETE before the stats writer, the app and the log store go

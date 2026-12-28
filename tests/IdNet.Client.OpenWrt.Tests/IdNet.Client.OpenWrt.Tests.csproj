@@ -13,6 +13,7 @@
     <Compile Include="..\Testing\TestReleaseKeyInit.cs" Link="Testing\TestReleaseKeyInit.cs" />
     <Compile Include="..\Testing\LibcImportGuard.cs" Link="Testing\LibcImportGuard.cs" />
     <Compile Include="..\Testing\TestProjectBoundaryGuard.cs" Link="Testing\TestProjectBoundaryGuard.cs" />
+    <Compile Include="..\Testing\TestTempDir.cs" Link="Testing\TestTempDir.cs" />
   </ItemGroup>
 
 </Project>

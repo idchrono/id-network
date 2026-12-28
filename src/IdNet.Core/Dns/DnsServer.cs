@@ -482,6 +482,12 @@ public sealed class DnsServer : IAsyncDisposable
     private readonly DiagThrottle _diagThrottle = new(); // repeatable failure lines: 1 per 30 s per kind, `(+N suppressed)`
     private int _started;
 
+    // Bounded concurrency (plan exit-node-domain-rules): over the bound a datagram is dropped rather than queued.
+    // A FIELD, not a loop-local (spec #619 item 1): the receive loop runs on its own dedicated thread now, and the
+    // drop tally below is observable from there — the management plane and the hang watchdog read it without a pool
+    // thread ever having to run.
+    private readonly DnsInFlightLimiter _inFlight = new();
+
     private readonly ForwardMode _forwardMode;
     private readonly DnsForwarder? _forwarder;
     private readonly Action<string, IReadOnlyList<IPAddress>, int>? _onForwardedAnswer;
@@ -496,8 +502,16 @@ public sealed class DnsServer : IAsyncDisposable
     // survives them now — this counter makes surviving them visible (stats frame + diagnostic report).
     private long _receiveErrors;
 
-    /// <summary>Test seam (plan #171): when set, each receive-loop iteration awaits this instead of the real
-    /// <see cref="UdpClient.ReceiveAsync"/> — a test throws once, nulls it out, and proves the loop kept listening.</summary>
+    // Spec #619 item 1: datagrams READ from the socket — the receive loop's own progress counter, incremented on
+    // the dedicated receive thread before any handler is dispatched. Under thread-pool starvation it keeps growing
+    // while the handler-side counters below are frozen: the drain-vs-serve distinction the starvation acceptance
+    // and the hang watchdog need.
+    private long _received;
+
+    /// <summary>Test seam (plan #171): when set, each receive-loop iteration runs this instead of the real
+    /// <see cref="UdpClient.ReceiveAsync"/> — a test throws once, nulls it out, and proves the loop kept listening.
+    /// The loop runs on its dedicated thread and blocks on the returned task (spec #619 item 1), so the seam's task
+    /// must complete or throw promptly — a test that parks it parks the loop.</summary>
     internal Func<CancellationToken, Task<UdpReceiveResult>>? ReceiveSeam { get; set; }
 
     /// <summary>Actual bound port (the real value when constructed with port 0 — tests use that).</summary>
@@ -512,6 +526,16 @@ public sealed class DnsServer : IAsyncDisposable
     public (long Queries, long AnsweredLocal, long Forwarded, long Failed, long CacheHits, long StaleHits, long ReceiveErrors) Counters =>
         (Interlocked.Read(ref _queries), Interlocked.Read(ref _answeredLocal), Interlocked.Read(ref _forwarded), Interlocked.Read(ref _failed),
          _forwarder?.CacheHits ?? 0, _forwarder?.StaleHits ?? 0, Interlocked.Read(ref _receiveErrors)); // plan dns-doh-failover-cache: cache hits never reach Forwarded — they ride these
+
+    /// <summary>Datagrams read from the socket (spec #619 item 1) — the dedicated receive thread's own progress:
+    /// grows even when the thread pool is starved and not one handler runs, which is exactly how "the socket keeps
+    /// draining" is told apart from "the resolver is answering". Read any time.</summary>
+    public long Received => Interlocked.Read(ref _received);
+
+    /// <summary>Queries dropped at the in-flight bound (spec #619 item 1): datagrams discarded WITHOUT a handler —
+    /// the cheap, counted drop every querier's retry covers — while all <see cref="DnsInFlightLimiter.DefaultMax"/>
+    /// slots are taken. Read any time; written from the receive thread.</summary>
+    public long DroppedAtBound => _inFlight.Dropped;
 
     /// <param name="directory">Live name→IP source: the CoordinationServer itself (or InMemoryNetworkRegistry in tests).</param>
     /// <param name="port">UDP port to bind (0 = ephemeral). Port 53 needs root — a non-privileged serve picks a
@@ -599,7 +623,17 @@ public sealed class DnsServer : IAsyncDisposable
             return;
         }
 
-        _ = Task.Run(() => ReceiveLoopAsync(_cts.Token));
+        // Spec #619 item 1: the receive loop runs on a DEDICATED background thread, not a pool continuation — the
+        // process-wide thread-pool starvation this hardens against freezes pool continuations, and a frozen loop
+        // lets the kernel backlog grow until LAN DNS dies (the field evidence: a 213 KB Recv-Q on the resolver
+        // socket). This thread blocks on the socket itself and keeps draining/dropping (counted) under ANY pool
+        // state; the handlers stay on the pool under the in-flight limiter, where the bound already drops over it.
+        var thread = new Thread(() => ReceiveLoop(_cts.Token))
+        {
+            IsBackground = true,
+            Name = "idnet-dns-receive",
+        };
+        thread.Start();
     }
 
     /// <summary>Turns a raw device name (hostname, invite name, query label) into the canonical directory form:
@@ -640,10 +674,14 @@ public sealed class DnsServer : IAsyncDisposable
         name.Equals(Zone, StringComparison.OrdinalIgnoreCase)
         || (name.Length > Zone.Length && name[^(Zone.Length + 1)] == '.' && name.EndsWith(Zone, StringComparison.OrdinalIgnoreCase));
 
-    private async Task ReceiveLoopAsync(CancellationToken ct)
+    /// <summary>The receive loop — runs on the DEDICATED thread <see cref="Start"/> spawns (spec #619 item 1), so
+    /// no thread-pool thread is ever in the drain path: each iteration blocks THIS thread on the socket with a
+    /// SYNCHRONOUS receive (<see cref="ReceiveSync"/> — an async receive's completion needs a pool thread to be
+    /// delivered, which is exactly what starvation removes), counts the datagram, and hands the handler to the
+    /// in-flight limiter, which dispatches it on the pool and drops it (counted) when all slots are taken. A fault
+    /// in the loop is swallowed loudly and the loop keeps listening (plan #171); cancellation/disposal ends it.</summary>
+    private void ReceiveLoop(CancellationToken ct)
     {
-        // Bounded concurrency (plan exit-node-domain-rules): over the bound a datagram is dropped rather than queued.
-        var limiter = new DnsInFlightLimiter();
         var consecutiveFaults = 0;
         while (!ct.IsCancellationRequested)
         {
@@ -653,7 +691,9 @@ public sealed class DnsServer : IAsyncDisposable
                 // The seam is re-read every iteration: a test arms it, throws once, clears it — the loop falls back
                 // to the real socket as if nothing had happened (plan #171).
                 var seam = ReceiveSeam;
-                r = seam is not null ? await seam(ct).ConfigureAwait(false) : await _udp.ReceiveAsync(ct).ConfigureAwait(false);
+                r = seam is not null
+                    ? seam(ct).GetAwaiter().GetResult()
+                    : ReceiveSync();
                 consecutiveFaults = 0;
             }
             catch (OperationCanceledException) { break; }
@@ -670,15 +710,34 @@ public sealed class DnsServer : IAsyncDisposable
                 _diagThrottle.Log(_diag, "dns-receive", $"dns: resolver receive error: {e.Message} (loop continues, #{consecutiveFaults} in a row)");
                 if (consecutiveFaults > 1)
                 {
-                    await Task.Delay(TimeSpan.FromMilliseconds(50), ct).ConfigureAwait(false);
+                    Thread.Sleep(50); // the dedicated receive thread — a backoff sleep here costs the pool nothing
                 }
 
                 continue;
             }
 
+            // Spec #619 item 1: the loop's own progress — counted HERE, on this thread, before any handler: a
+            // starved pool freezes the counters below but never this one, so the backlog cannot grow unseen.
+            Interlocked.Increment(ref _received);
+
             // At the bound the datagram is dropped rather than queued unboundedly — DNS clients retry.
-            limiter.TryRun(() => HandleAsync(r), _ => _diagThrottle.Log(_diag, "dns-handle", "dns: failed to handle a query"));
+            _inFlight.TryRun(() => HandleAsync(r), _ => _diagThrottle.Log(_diag, "dns-handle", "dns: failed to handle a query"));
         }
+    }
+
+    /// <summary>One SYNCHRONOUS blocking receive — the drain that must survive pool starvation (spec #619 item 1):
+    /// an async <see cref="UdpClient.ReceiveAsync"/> completion needs a thread-pool thread to be DELIVERED (verified
+    /// empirically: with every worker blocked, the async receive never completed — the dedicated thread woke only
+    /// when a worker was released), so the loop blocks the kernel call itself instead: a datagram wakes this thread
+    /// under ANY pool state. Disposal/cancellation surfaces as ObjectDisposedException/SocketException, which the
+    /// loop's catches end on (DisposeAsync cancels before disposing, so the shutdown-error guard catches it).</summary>
+    private UdpReceiveResult ReceiveSync()
+    {
+        var remote = _udp.Client.AddressFamily == AddressFamily.InterNetwork
+            ? new IPEndPoint(IPAddress.Any, 0)   // any-address endpoint of the socket's family — filled with the sender
+            : new IPEndPoint(IPAddress.IPv6Any, 0);
+        var bytes = _udp.Receive(ref remote);
+        return new UdpReceiveResult(bytes, remote);
     }
 
     private async Task HandleAsync(UdpReceiveResult r)

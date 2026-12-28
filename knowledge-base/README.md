@@ -17,7 +17,7 @@ servers** ([client DNS egress](features/system-dns/client-dns-modes.md)).
 > This knowledge base describes the code as implemented in this repository. Where something is an MVP simplification or
 > not yet built, it says so explicitly — do not assume production features that aren't documented here.
 
-See [index.md](index.md) for a structured listing by category.
+See [index.md](index.md) for a structured listing by category and [glossary.md](glossary.md) for the canonical terms (one term per concept).
 
 ## Source layout (ground truth)
 
@@ -63,6 +63,7 @@ src/IdNet.Client.Core/           # everything the desktop clients share
   App/           DesktopApp.cs ClientHost.cs        # orchestrator + binary host (one-shot commands, service mode, web UI)
                  ClientSettings.cs ServiceArgs.cs ShutdownGuard.cs StartupLogLevel.cs
                  StartupWarnings.cs VersionInfo.cs # start-time capability/exposure lines (stderr, once) + the --version --verbose environment block
+                 HangWatchdog.cs                   # the hang watchdog: a dedicated monitor thread sampling the resolver's DNS query counter + thread-pool latency probes; a sustained stall is logged and the process exited so the supervisor restarts it (features/observability/hang-watchdog.md)
                  HostCapabilities.cs AppVpnMembership.cs AppFlowGatewayResolver.cs   # app inventory / app routes / IAppFlowGateways / IAppLocalEgress seams + the pure Android tunnel membership and the owner lookup (Android uid, macOS pid)
   Cli/           CliOptions.cs CliOutput.cs CliUsage.cs PeersCommand.cs RulesCommand.cs DiagCommand.cs
                  OneShotClient.cs StatusCommand.cs ConnectCommand.cs DisconnectCommand.cs # shared running-instance plumbing + the status/connect/disconnect one-shots
@@ -78,7 +79,7 @@ src/IdNet.Client.Core/           # everything the desktop clients share
 src/IdNet.Client.Linux/          Program.cs LinuxPlatform.cs   # -> idnet-client-linux: TUN, ip routing, iptables
                                  LinuxRoutingOps.cs LinuxAppScopeWatcher.cs AppScopeName.cs AppGatewaySlots.cs LinuxDesktopAppInventory.cs RunCommand.cs   # per-app routing by app assignment (cgroup v2)
 src/IdNet.Client.OpenWrt/ Program.cs OpenWrtPlatform.cs # -> idnet-client-openwrt-arm64 (linux-musl, OpenWrt 24.10+, aarch64-only): the router client — full-tunnel gateway for the home LAN on the shared Client.Core
-                                 OpenWrtGateway.cs OpenWrtDns.cs OpenWrtSystemDns.cs OpenWrtService.cs # the LAN truth (the router's LAN-side subnets feed the MASQUERADE and the prio-96 LAN bypass), LAN MASQUERADE + FORWARD leak guard (fw4 flow-offload snapshot/restore, fw4 idnet zone + lan→idnet forwarding), dnsmasq upstream chain, WAN resolver detection, procd/UCI lifecycle renderers
+                                 OpenWrtGateway.cs OpenWrtDns.cs OpenWrtSystemDns.cs OpenWrtService.cs # the LAN truth (the router's LAN-side subnets feed the MASQUERADE and the prio-96 LAN bypass), LAN MASQUERADE + FORWARD leak guard (fw4 flow-offload snapshot/restore, fw4 idnet zone + lan→idnet forwarding), dnsmasq upstream chain, operator-upstream (dnsmasq/https-dns-proxy) + WAN resolver detection, procd/UCI lifecycle renderers
 src/IdNet.Client.Mac/            Program.cs MacPlatform.cs     # -> idnet-client-mac: utun, ifconfig/route, pf
                                  MacSocketOwner.cs MacAppInventory.cs BinaryPlist.cs MacLocalRelay.cs   # per-app routing: PCB-list owner lookup (pid → bundle id / path), .app inventory, bplist reader, "this device" userspace termination relay
                                  LocalTcpFlow.cs BpfDevice.cs BpfFraming.cs   # termination TCP core (two sequence spaces) + /dev/bpf WAN egress (routing-table bypass) + Ethernet frame builders/parsers + next-hop resolution

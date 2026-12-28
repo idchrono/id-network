@@ -102,12 +102,17 @@ that matters — the OS's own resolver. `Engine.EnsureLocalDns` sees `IClientPla
 - the session resolver must **count** a query (`DnsServer.Counters.Queries`) within the same budget. A counter, not a
   successful answer: NXDOMAIN, REFUSED and a forwarded answer all count;
 - on success `Session.DnsRedirectProven` is set and `DnsObservationStatus.ObservationActive` can be true;
-- on a miss (no fresh `.idnet` probe counted across the whole budget) the previous servers are restored **immediately**
-  (`RemoveRedirect`), `Session.DnsRedirectFailure` keeps the layer word `system DNS does not reach the session resolver`
-  with the probe's detail, and the session degrades to `system` — no install retry, because the override was installed
-  and the OS still answered elsewhere; retrying the same install cannot change that (only the fresh probe queries
-  re-issue within the budget). The degraded frame's reason then reads `the system DNS redirection is not proven: system
-  DNS does not reach the session resolver (…)`.
+- on a miss (no fresh `.idnet` probe counted across the whole budget) it is NOT a one-attempt verdict — proof
+  hysteresis: an already-installed redirection is re-proved on the next attempt, never reinstalled (reinstalling
+  restarts the override/dnsmasq — the destructive part the hysteresis bounds), consecutive misses accumulate inside a
+  60 s window, and ONLY past the count of 3 AND the failure signature — one fresh probe sent STRAIGHT to the session
+  resolver's own bind counted within 1 s (`RedirectBrokenSignature`: the resolver is alive, the OS path is what is not
+  forwarding) — are the previous servers restored (`RemoveRedirect`), `Session.DnsRedirectFailure` keeps the layer word
+  `system DNS does not reach the session resolver` with the probe's detail, and the session degrades to `system`.
+  Anything else keeps the redirection installed and the session in its mode — the proof retries on the next apply
+  (reconnect / routing change), and a signature that reads the resolver's own stall belongs to the
+  [hang watchdog](../observability/hang-watchdog.md), not a teardown. The degraded frame's reason then reads
+  `the system DNS redirection is not proven: system DNS does not reach the session resolver (…)`.
 
 `Engine.ProveLoopbackRedirect` (the dial of the OS stub at `127.0.0.53:53`) stays in the tree behind its
 `LoopbackProbeSender` seam — no production adapter takes that path today (the seam drives it in tests, and a future macOS
