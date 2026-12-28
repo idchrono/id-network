@@ -1,9 +1,13 @@
+using System.IO;
 using System.Net;
+using IdNet.Client.App;
 using IdNet.Client.Diagnostics.Trace;
+using IdNet.Client.Platform;
 using IdNet.Client.Tunnel;
 using IdNet.Core.Dns;
 using IdNet.Core.Logging;
 using IdNet.Core.Mesh;
+using IdNet.Core.Tun;
 using Xunit;
 
 namespace IdNet.Tests;
@@ -548,6 +552,66 @@ public sealed class RouteTracerTests
         var t = Url("https://example.com/dl?AbCdEf123&v=2");
         Assert.Equal("https://example.com:443/dl?…&v=…", t.Display);
         Assert.Equal("?AbCdEf123&v=2", t.Query);
+    }
+
+    // ---- the production trace host's system-DNS naming -------------------------------------------------------------------
+
+    [Fact]
+    public void The_Trace_Host_Names_A_Detected_Server_At_Its_Own_Port_When_It_Is_Not_The_Default()
+    {
+        // Spec #619 F6: the OpenWrt `system` expansion returns the operator's dnsmasq upstreams — 127.0.0.1#5053 and
+        // #5054 among them — so the trace's system-DNS fact must carry each entry's own port (the port-carrying label
+        // the doctor's doh-reachability uses), not flatten the pair into two bare, indistinguishable 127.0.0.1 entries.
+        // A :53 server stays bare. Naming only — the trace never dials these.
+        var dir = TestTempDir.Create("route-trace-host");
+        var app = TestClientApp.Create(Path.Combine(dir, "profiles.json"), Path.Combine(dir, "stats.json"),
+            Path.Combine(dir, "routing.json"), new ScriptedSystemDnsPlatform(), Path.Combine(dir, "update-settings.json"),
+            Path.Combine(dir, "connection-state.json"), manifestFetcher: _ => Task.FromResult<string?>(null));
+        try
+        {
+            Assert.Equal(["127.0.0.1:5053", "127.0.0.1:5054", "192.168.1.1"], new AppRouteTraceHost(app).SystemDnsServers());
+        }
+        finally
+        {
+            app.Engine.Shutdown();
+            app.Dispose();
+        }
+    }
+
+    /// <summary>A platform whose system-DNS detection is scripted — the trace host's naming test only; no session ever
+    /// runs on it, so every kernel-facing member refuses by throwing.</summary>
+    private sealed class ScriptedSystemDnsPlatform : IClientPlatform
+    {
+        public IReadOnlyList<SystemDnsServer> Servers { get; } =
+        [
+            new("127.0.0.1", "dnsmasq upstream", 5053), // the OpenWrt pair: https-dns-proxy's own ports
+            new("127.0.0.1", "dnsmasq upstream", 5054),
+            new("192.168.1.1", "wan"),                  // a plain :53 server — named bare
+        ];
+
+        public string Name => "scripted";
+        public ITun CreateTun() => throw new NotSupportedException("no session in this test");
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet) => throw new NotSupportedException("no session in this test");
+        public void SetupFullTunnel(TunnelRouting routing) => throw new NotSupportedException("no session in this test");
+        public void TeardownFullTunnel(TunnelRouting routing) => throw new NotSupportedException("no session in this test");
+        public string? ExitNodeUnsupported => "not needed in this test";
+        public void SetupExitNodeNat() => throw new NotSupportedException("no session in this test");
+        public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null) => throw new NotSupportedException("no session in this test");
+        public void TeardownDnsRedirect() { } // nothing was ever installed
+        public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null); // present for the interface — this test never installs anything
+
+        // The per-destination machinery is out of scope here — refuse by name so no session could ever ride it.
+        public string? LocalExitUnsupported => "not needed in this test";
+        public void SetupLocalExitBase(TunnelRouting routing) => throw new NotSupportedException("no session in this test");
+        public void InstallGlobalTunnelDefault() => throw new NotSupportedException("no session in this test");
+        public void RemoveGlobalTunnelDefault() => throw new NotSupportedException("no session in this test");
+        public void AddDirectRoute(IPAddress destination) => throw new NotSupportedException("no session in this test");
+        public void AddTunnelRoute(IPAddress destination) => throw new NotSupportedException("no session in this test");
+        public void RemoveDirectRoute(IPAddress destination) => throw new NotSupportedException("no session in this test");
+        public void RemoveTunnelRoute(IPAddress destination) => throw new NotSupportedException("no session in this test");
+        public void CleanupRouting() { } // nothing was ever installed
+
+        public IReadOnlyList<SystemDnsServer> DetectSystemDns() => Servers;
     }
 }
 
