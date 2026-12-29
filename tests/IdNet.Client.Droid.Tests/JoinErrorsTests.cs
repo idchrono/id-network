@@ -11,7 +11,7 @@ namespace IdNet.Tests;
 /// manual check.</summary>
 public class JoinErrorsTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Transport_Guard_Rejection_Reaches_The_User_Verbatim()
     {
         var ex = await Record.ExceptionAsync(() => ClientConfig.FetchAsync("http://203.0.113.10:8787/join/tok/config"));
@@ -23,14 +23,14 @@ public class JoinErrorsTests
         Assert.Contains("--allow-insecure-config-url", JoinErrors.Explain(ex)); // …and the escape hatch, exactly as the guard wrote them
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Timeout_Sentences_Become_The_Friendly_Timeout_Line()
     {
         Assert.Equal(JoinErrors.TimeoutLine, JoinErrors.Explain(new OperationCanceledException())); // the CancelAfter path
         Assert.Equal(JoinErrors.TimeoutLine, JoinErrors.Explain(new Exception("fetching the config timed out after 20s from http://h:8787/join/<redacted>")));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Expired_Link_Stays_Verbatim_And_Readable_Unknown_Text_Passes()
     {
         const string expired = "join link is expired, already used, or unknown — generate a new one in the server web ui";

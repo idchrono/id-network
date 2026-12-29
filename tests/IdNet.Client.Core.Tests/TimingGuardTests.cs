@@ -28,7 +28,7 @@ public sealed class TimingGuardTests
     /// <summary>The justification phrase a <c>Task.Delay</c> must carry to count as a documented margin beat.</summary>
     internal const string MarginBeatMarker = "margin beat";
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Test_Sources_Carry_No_Magic_Budget_Before_An_Assertion_Or_In_A_Sampling_Loop()
     {
         var violations = new List<string>();
@@ -46,7 +46,7 @@ public sealed class TimingGuardTests
             "test sources carry a fixed-budget delay before an assertion or inside a sampling loop — move the wait onto Wait/TimingBudget, or make the delay a documented margin beat (a justification comment carrying \"" + MarginBeatMarker + "\"):\n" + string.Join("\n", violations));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Guard_Fails_On_A_Planted_Sleep_Before_An_Assertion()
     {
         // The exact defect shape the guard exists for (issue #617 AC: "fails on a deliberately-planted
@@ -59,7 +59,7 @@ public sealed class TimingGuardTests
         Assert.Contains("before an assertion", violation, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Guard_Fails_On_A_Planted_Sampling_Loop_Budget()
     {
         // The hand-rolled WaitUntil shape: a literal polling budget inside a sampling loop.
@@ -71,7 +71,7 @@ public sealed class TimingGuardTests
         Assert.Contains("sampling loop", violation, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Guard_Allows_A_Documented_Margin_Beat_And_Ratio_Budgets()
     {
         // A delay carrying the justification marker is a margin beat, not a violation…

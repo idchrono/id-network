@@ -67,7 +67,7 @@ public class UdpSessionPlaneTests
         return datagram.IndexOf(magic) >= 0;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Replayed_Datagram_And_Replayed_WhoAmI_Are_Dropped_Without_Any_Reply()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -108,7 +108,7 @@ public class UdpSessionPlaneTests
         Assert.Equal([8], nextEnv.Body.ToArray());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Datagram_From_A_New_Source_Endpoint_Is_Matched_By_Trial_And_Moves_The_Relay_Target()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -133,7 +133,7 @@ public class UdpSessionPlaneTests
         Assert.Null(fx.Server.SnapshotMembers().Single(m => m.NodeIdHex == mid.Hex).ObservedUdp); // nobody else's endpoint moved
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Datagrams_No_Session_Opens_Are_Dropped_Silently_And_Counted()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -162,7 +162,7 @@ public class UdpSessionPlaneTests
         await WhoAmIAsync(fx, a, sock, cts.Token); // the genuine member is unaffected
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task WhoAmI_And_WhoAmIResp_Are_Sealed_On_The_Wire()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -193,7 +193,7 @@ public class UdpSessionPlaneTests
         Assert.Equal(UdpType.WhoAmIResp, env.Type);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Session_Ended_By_Control_Eof_Or_Eviction_Stops_Opening_Datagrams()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -225,7 +225,7 @@ public class UdpSessionPlaneTests
         await WhoAmIAsync(fx, stays, sockStays, cts.Token); // the remaining member keeps its plane
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Reregistration_Retires_The_Previous_Sessions_Datagram_Keys()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));

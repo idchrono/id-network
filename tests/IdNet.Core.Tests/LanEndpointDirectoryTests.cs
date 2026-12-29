@@ -12,7 +12,7 @@ namespace IdNet.Tests;
 /// — the JSON shape itself is pinned in <see cref="LanEndpointsTests"/>).</summary>
 public class LanEndpointDirectoryTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Sanitized_Claims_Reach_A_Late_Joiner_Snapshot()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -37,7 +37,7 @@ public class LanEndpointDirectoryTests
         finally { connA.Dispose(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Live_PeerJoined_Carries_The_Claims()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -75,7 +75,7 @@ public class LanEndpointDirectoryTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Member_Without_Claims_Reads_As_None()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -101,7 +101,7 @@ public class LanEndpointDirectoryTests
     // ---- transport echo (plan tcp-badge #186, task 02) --------------------------------------------------------------------------------------------------------------------------------
     // The registration-declared transport is the directory truth: stored verbatim, echoed to every reader, absent = udp.
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Declared_Transport_Reaches_A_Late_Joiner_Snapshot()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -125,7 +125,7 @@ public class LanEndpointDirectoryTests
         finally { connA.Dispose(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Live_PeerJoined_Carries_The_Declared_Transport()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -162,7 +162,7 @@ public class LanEndpointDirectoryTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Member_Without_A_Transport_Reads_As_Udp()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));

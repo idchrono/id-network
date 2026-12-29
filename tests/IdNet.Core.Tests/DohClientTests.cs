@@ -117,7 +117,7 @@ public class DohClientTests
     private static DohClient Client(ScriptedHandler handler, int retries = 0, TimeSpan? timeout = null) =>
         new(Url, timeout ?? TimeSpan.FromSeconds(5), retries, useSocketMark: false, diag: null, handler);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Resolve_Posts_The_Wire_Format_And_Returns_The_Response()
     {
         const ushort id = 0x1234;
@@ -144,7 +144,7 @@ public class DohClientTests
         Assert.Equal(IPAddress.Parse("93.184.216.34"), Assert.Single(answers).A);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Http_Error_Is_A_Recorded_Failure()
     {
         var handler = new ScriptedHandler([req => ScriptedHandler.Status(HttpStatusCode.InternalServerError)]);
@@ -163,7 +163,7 @@ public class DohClientTests
         Assert.Equal(1, seen!.ErrorCount); // the event fires once per failed query, with the post-update stats
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Unparseable_Body_Is_A_Parse_Failure()
     {
         var handler = new ScriptedHandler([req => ScriptedHandler.Ok([1, 2, 3, 4])]); // 200 but not a DNS response
@@ -177,7 +177,7 @@ public class DohClientTests
         Assert.Contains("unparseable", client.Stats.LastErrorMessage);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task An_Oversized_Body_Is_A_Recorded_Failure()
     {
         // 70 000 bytes with a declared Content-Length — beyond the 65 535-byte DNS-message cap, so SendAsync rejects
@@ -200,7 +200,7 @@ public class DohClientTests
         Assert.StartsWith("DoH request failed:", client.Stats.LastErrorMessage);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task An_Oversized_Streamed_Body_Fails_Without_Buffering_It_All()
     {
         // A provider streaming 16 MiB with no Content-Length — the unbounded, chunked shape that a Content-Length-only
@@ -221,7 +221,7 @@ public class DohClientTests
         Assert.True(body.BytesRead < 1024 * 1024, $"read {body.BytesRead} of the 16 MiB body — the cap did not stop the buffering");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Slow_Provider_Hits_The_Timeout()
     {
         var handler = new ScriptedHandler([req => ScriptedHandler.Ok([])], delay: TimeSpan.FromSeconds(2));
@@ -235,7 +235,7 @@ public class DohClientTests
         Assert.Contains("timed out", client.Stats.LastErrorMessage);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Retries_Then_Succeeds()
     {
         const ushort id = 7;
@@ -251,7 +251,7 @@ public class DohClientTests
         Assert.Equal(1, client.Stats.ErrorCount); // only the failed attempt is a recorded error
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Retries_Exhausted_Counts_Each_Failed_Attempt()
     {
         var handler = new ScriptedHandler([req => ScriptedHandler.Status(HttpStatusCode.ServiceUnavailable)]);
@@ -268,7 +268,7 @@ public class DohClientTests
         Assert.Equal(1, events); // one event per failed QUERY, not per attempt
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Caller_Cancellation_Is_Not_Counted_As_An_Error()
     {
         var handler = new ScriptedHandler([req => ScriptedHandler.Ok([])], delay: TimeSpan.FromSeconds(2));
@@ -283,7 +283,7 @@ public class DohClientTests
         Assert.Equal(0, client.Stats.ErrorCount); // the caller gave up — the provider did nothing wrong
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task UpdateUrl_Routes_Requests_To_The_New_Endpoint()
     {
         const ushort id = 9;
@@ -298,7 +298,7 @@ public class DohClientTests
         Assert.Equal("https://other.test/dns-query", Assert.Single(handler.Requests).RequestUri!.ToString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task ProtectSocket_Runs_Before_The_Connect()
     {
         // The injected-handler tests bypass ConnectCallback, so the platform-bypass seam (Android VpnService.protect)
@@ -342,7 +342,7 @@ public class DohClientTests
         return head.Concat(dns).ToArray();
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Ctor_Rejects_An_Empty_Url()
     {
         var handler = new ScriptedHandler([req => ScriptedHandler.Ok([])]);
@@ -350,7 +350,7 @@ public class DohClientTests
         Assert.Throws<ArgumentException>(() => new DohClient("   ", TimeSpan.FromSeconds(1), 0, false, null, handler));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void UpdateUrl_Rejects_An_Empty_Url()
     {
         var handler = new ScriptedHandler([req => ScriptedHandler.Ok([])]);

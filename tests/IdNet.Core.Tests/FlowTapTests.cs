@@ -20,7 +20,7 @@ public sealed class FlowTapTests
     private static readonly IPAddress BlockDst = IPAddress.Parse("198.51.100.66");  // ip → block
     private static readonly IPAddress LocalDst = IPAddress.Parse("198.51.100.10");  // ip → local
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Tap_Reports_The_Engines_Verdict_For_Its_Own_Flow_Only()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -136,7 +136,7 @@ public sealed class FlowTapTests
         expiring.Dispose();
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Disarmed_Tap_Costs_The_Packet_Path_No_Allocation()
     {
         var kp = KeyPair.Generate();
@@ -155,7 +155,7 @@ public sealed class FlowTapTests
         Assert.Null(tap.Result);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Disarmed_Tap_Adds_No_Allocation_To_The_Tun_Packet_Path()
     {
         // The real TUN-packet entry (the pump's handler), driven synchronously: a full-tunnel packet with no exit node is

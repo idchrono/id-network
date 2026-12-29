@@ -120,7 +120,7 @@ public class DiagChecksSystemDnsPathTests
 
     // ---- liveness --------------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Pass_When_Resolver_Answers_And_Redirect_Healthy()
     {
         await using var responder = new CountingResponder(_ => (DnsWire.RcodeNxDomain, null)); // NXDOMAIN = alive, just not real
@@ -133,7 +133,7 @@ public class DiagChecksSystemDnsPathTests
         Assert.Contains("REDIRECT", result.Detail); // the platform's own observation travels along
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fail_When_Resolver_Is_Silent_And_Warn_Evidence_Line_Lands()
     {
         var dead = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
@@ -151,7 +151,7 @@ public class DiagChecksSystemDnsPathTests
         Assert.Contains(AppLog.Entries(), e => e.Message.Contains("received-errors=3", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fail_When_Forwarder_Chain_Is_Dead()
     {
         await using var responder = new CountingResponder(_ => (DnsWire.RcodeServFail, null));
@@ -167,7 +167,7 @@ public class DiagChecksSystemDnsPathTests
 
     // ---- mode gate -------------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task System_Mode_Skips_And_Issues_Zero_Probes()
     {
         await using var responder = new CountingResponder(_ => (DnsWire.RcodeNxDomain, null));
@@ -191,7 +191,7 @@ public class DiagChecksSystemDnsPathTests
             CancellationToken.None);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fail_When_Redirection_Is_Gone()
     {
         var result = await WithRedirectAsync(new DnsRedirectObserved(false, false, null, true, "no REDIRECT in chain 'IDNETDNS'"));
@@ -200,7 +200,7 @@ public class DiagChecksSystemDnsPathTests
         Assert.Contains("no REDIRECT", result.Detail); // the observed fact is quoted verbatim
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fail_When_Redirection_Points_At_A_Stale_Bind()
     {
         var result = await WithRedirectAsync(new DnsRedirectObserved(true, false, 53, true, "REDIRECT → :53, resolver listens on :15353"));
@@ -208,7 +208,7 @@ public class DiagChecksSystemDnsPathTests
         Assert.Contains("does not point", result.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fail_When_Guard_Eats_The_Redirect()
     {
         var result = await WithRedirectAsync(new DnsRedirectObserved(true, true, 15353, false, "guard-allow MISSING (the #147 shape)"));
@@ -217,7 +217,7 @@ public class DiagChecksSystemDnsPathTests
         Assert.Contains("#147", result.Hint);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fail_When_The_System_Path_Proof_Missed_Naming_The_Layer()
     {
         // Spec #322: macOS has no in-process redirect capture — the frame's own proof (a fresh name resolved through the
@@ -238,7 +238,7 @@ public class DiagChecksSystemDnsPathTests
         Assert.True(Logged("system DNS does not reach the resolver")); // machine evidence survives into the report's log tail
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task macOS_System_Path_Proof_Passes()
     {
         await using var responder = new CountingResponder(_ => (DnsWire.RcodeNxDomain, null));
@@ -256,7 +256,7 @@ public class DiagChecksSystemDnsPathTests
         Assert.DoesNotContain("not probeable", result.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task ExitNode_Session_Skips_Instead_Of_Failing_On_Inactive_Observation()
     {
         // Spec #322 AC6: an exit-node session (Params.RulesApply == false) applies no routing rule to its own traffic, so
@@ -273,7 +273,7 @@ public class DiagChecksSystemDnsPathTests
         Assert.Contains("the routing rules do not apply in an exit-node session", result.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task macOS_Without_A_Stats_Frame_Warns_Instead_Of_Claiming_Health()
     {
         // No frame ⇒ no record of any fresh name being resolved through the system resolver: a warn naming the unknown,
@@ -288,7 +288,7 @@ public class DiagChecksSystemDnsPathTests
         Assert.DoesNotContain("not probeable", result.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Unknown_Egress_Mode_Skips()
     {
         var result = await new SystemDnsPathCheck().RunAsync(new DiagContext { DnsEgressProvider = () => null }, CancellationToken.None);
@@ -297,7 +297,7 @@ public class DiagChecksSystemDnsPathTests
 
     // ---- suite registration ------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Registered_As_The_Last_Dns_Check_After_Doh_Reachability()
     {
         var ids = DiagSuite.Create(DiagContext.Empty).Select(c => c.Id).ToList();

@@ -101,7 +101,7 @@ public sealed class AbortConnectingTests
         public bool GuardInstalled => Installs > Removes;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Disconnect_While_Connecting_Returns_Everything_To_The_Idle_Baseline()
     {
         using var fx = new Fixture();

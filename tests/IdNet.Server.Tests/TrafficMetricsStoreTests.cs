@@ -32,7 +32,7 @@ public class TrafficMetricsStoreTests : IDisposable
 
     private MetricsStore OpenStore() => new(Path.Combine(_dir, "idnet.db"));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void AddDelta_Twice_Same_Month_And_Node_Sums_Every_Column()
     {
         var store = OpenStore();
@@ -44,7 +44,7 @@ public class TrafficMetricsStoreTests : IDisposable
         Assert.Equal(new MetricsStore.TrafficRow("node-a", "2026-10", 105, 206, 37, 48), row);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Different_Months_And_Nodes_Get_Separate_Rows_Bucketed_By_The_Query()
     {
         var store = OpenStore();
@@ -66,7 +66,7 @@ public class TrafficMetricsStoreTests : IDisposable
         Assert.Empty(store.GetTrafficByMonths(["1999-01"])); // month with no rows is absent from the buckets
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Values_Survive_Store_Reopen() // restart proof — the whole point of persisting the ledger
     {
         var path = Path.Combine(_dir, "idnet.db");
@@ -81,7 +81,7 @@ public class TrafficMetricsStoreTests : IDisposable
         Assert.Equal(45L, row.ExitRx);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Shares_One_Database_File_With_The_Log_Store() // Program wires both onto <data>/idnet.db — disjoint tables must coexist
     {
         var path = Path.Combine(_dir, "idnet.db");
@@ -122,7 +122,7 @@ public class TrafficPersisterTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Flush_Persists_Under_Current_Local_Month_And_Idle_Flush_Changes_Nothing()
     {
         var path = Path.Combine(_dir, "idnet.db");
@@ -148,7 +148,7 @@ public class TrafficPersisterTests : IDisposable
         Assert.Equal(123L, row.Tx);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Dispose_Flushes_Pending_Deltas()
     {
         var path = Path.Combine(_dir, "idnet.db");
@@ -165,7 +165,7 @@ public class TrafficPersisterTests : IDisposable
         Assert.Equal(55L, dst.Rx);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Cancelling_The_Lifetime_Token_Final_Flushes_From_Inside_The_Loop()
     {
         var path = Path.Combine(_dir, "idnet.db");

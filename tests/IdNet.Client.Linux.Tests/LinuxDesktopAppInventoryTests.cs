@@ -28,7 +28,7 @@ public sealed class LinuxDesktopAppInventoryTests : IDisposable
 
     // ---- inventory -------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Lists_Visible_Applications_And_Skips_Hidden_NoDisplay_And_NonApplication_Entries()
     {
         var sys = DataDir("sys");
@@ -44,7 +44,7 @@ public sealed class LinuxDesktopAppInventoryTests : IDisposable
         Assert.Equal([new LaunchableApp("Firefox", "firefox")], apps);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Reads_Only_The_Desktop_Entry_Group_And_The_Unlocalized_Name()
     {
         var sys = DataDir("sys");
@@ -59,7 +59,7 @@ public sealed class LinuxDesktopAppInventoryTests : IDisposable
         Assert.Equal("editor %F", entry.Exec);     // the action's Exec / NoDisplay never leak into the entry
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Subdirectory_Entries_Get_Dash_Joined_Desktop_Ids()
     {
         var sys = DataDir("sys");
@@ -71,7 +71,7 @@ public sealed class LinuxDesktopAppInventoryTests : IDisposable
         Assert.Equal(["a-b-bar", "kde-foo"], ids);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Higher_Precedence_User_Dir_Overrides_The_System_Entry_With_The_Same_Id()
     {
         var user = DataDir("user");
@@ -88,7 +88,7 @@ public sealed class LinuxDesktopAppInventoryTests : IDisposable
         Assert.Equal("firefox -P work %u", inventory.Find("firefox")!.Exec);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Orders_By_Label_Case_Insensitively_Then_By_Id()
     {
         var sys = DataDir("sys");
@@ -102,7 +102,7 @@ public sealed class LinuxDesktopAppInventoryTests : IDisposable
         Assert.Equal(["alpha1", "alpha2", "zeta", "beta"], apps.Select(a => a.Package)); // three "alpha" labels tie → id order; "Beta" last
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Missing_Data_Dirs_And_Missing_Applications_Subdirs_Are_Tolerated()
     {
         var sys = DataDir("sys");
@@ -115,7 +115,7 @@ public sealed class LinuxDesktopAppInventoryTests : IDisposable
         Assert.Equal([new LaunchableApp("Firefox", "firefox")], apps);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Find_Resolves_Visible_Entries_By_Id_With_Or_Without_The_Suffix()
     {
         var sys = DataDir("sys");
@@ -129,7 +129,7 @@ public sealed class LinuxDesktopAppInventoryTests : IDisposable
         Assert.Null(inventory.Find("nope"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Default_Data_Dirs_Put_User_Dirs_First_And_Cover_Flatpak_And_Snap()
     {
         var dirs = LinuxDesktopAppInventory.DefaultDataDirs(xdgDataDirs: null, ownDataHome: "/root/.local/share", homeDirs: ["/home/bob", "/home/alice"]);
@@ -149,7 +149,7 @@ public sealed class LinuxDesktopAppInventoryTests : IDisposable
             dirs);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Default_Data_Dirs_Honour_Xdg_Data_Dirs_Without_Duplicates()
     {
         var dirs = LinuxDesktopAppInventory.DefaultDataDirs("/opt/share:/var/lib/flatpak/exports/share/:/usr/share", ownDataHome: null, homeDirs: []);
@@ -159,7 +159,7 @@ public sealed class LinuxDesktopAppInventoryTests : IDisposable
 
     // ---- cgroup v2 probe + host wiring ---------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Cgroup_V2_Probe_Is_Null_When_The_Controllers_File_Exists_And_Explains_Otherwise()
     {
         Directory.CreateDirectory(_root);
@@ -172,7 +172,7 @@ public sealed class LinuxDesktopAppInventoryTests : IDisposable
         Assert.Contains("cgroup v2", reason);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Host_Wiring_Publishes_The_Inventory_And_A_Fresh_Allowlist_Reader_On_Cgroup_V2()
     {
         Directory.CreateDirectory(_root);
@@ -195,7 +195,7 @@ public sealed class LinuxDesktopAppInventoryTests : IDisposable
         Assert.Equal(["firefox", "org.telegram.desktop"], platform.CurrentAppRoutes().TunnelApps.Keys); // read fresh, not captured at wiring time
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Host_Wiring_Leaves_Apps_Null_On_A_Cgroup_V1_Host()
     {
         var platform = new LinuxPlatform { CgroupControllersFile = Path.Combine(_root, "missing", "cgroup.controllers") };

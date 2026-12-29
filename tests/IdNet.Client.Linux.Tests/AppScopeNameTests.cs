@@ -8,7 +8,7 @@ namespace IdNet.Tests;
 /// --unit=app-idnet-…</c> keeps the name verbatim, only invalid chars escaped; <c>systemd-escape</c> turns dashes into <c>\x2d</c>).</summary>
 public sealed class AppScopeNameTests
 {
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     // GNOME (gnome-shell launches every app into its own scope; dashes in the id escaped)
     [InlineData(@"app-gnome-firefox-12345.scope", "firefox")]
     [InlineData(@"app-gnome-org.gnome.Terminal-4242.scope", "org.gnome.Terminal")]
@@ -36,7 +36,7 @@ public sealed class AppScopeNameTests
     [InlineData(@"app-org.example.Tool-run-77.scope", "org.example.Tool-run")]
     public void Parses_App_Units(string unit, string expected) => Assert.Equal(expected, AppScopeName.TryParse(unit));
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(@"session-2.scope")]
     [InlineData(@"init.scope")]
     [InlineData(@"dbus.service")]
@@ -60,11 +60,11 @@ public sealed class AppScopeNameTests
     [InlineData(null)]
     public void Rejects_Non_App_Units(string? unit) => Assert.Null(AppScopeName.TryParse(unit));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Backslash_Without_Two_Hex_Digits_Is_Kept_Literally() =>
         Assert.Equal(@"a\xzb", AppScopeName.TryParse(@"app-idnet-a\xzb-1.scope"));
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("firefox", new[] { "firefox" }, true)]
     [InlineData("firefox", new[] { "firefox.desktop" }, true)] // stripped on the allowlist side
     [InlineData("firefox.desktop", new[] { "firefox" }, true)] // … and on the parsed side

@@ -9,7 +9,7 @@ namespace IdNet.Tests;
 /// and omits the field entirely for plain registrations, so old clients and old servers are unaffected in both directions.</summary>
 public class GatewayApprovalEchoTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Echo_False_While_Unapproved_True_After_Approval_Omitted_Without_A_Claim()
     {
         await using var fx = MeshServerFixture.Create();

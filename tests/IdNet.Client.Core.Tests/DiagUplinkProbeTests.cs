@@ -17,7 +17,7 @@ public class DiagUplinkProbeTests
 {
     // ---- pure parsers ------------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void MacParser_RouteGetDefault_AnswerWithFields_HasDefaultRoute()
     {
         // Verbatim shape of `route -n get default` on macOS 26 — right-aligned keys, values to be trimmed on BOTH sides.
@@ -35,11 +35,11 @@ public class DiagUplinkProbeTests
         Assert.True(MacProbe.HasDefaultRoute(output));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void MacParser_RouteGetDefault_FieldlessAnswer_HasNoDefaultRoute()
         => Assert.False(MacProbe.HasDefaultRoute("route: writing to routing socket: not possible\n"));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void LinuxParser_IpRouteShowDefault_NonEmptyAndEmpty()
     {
         Assert.True(LinuxProbe.HasDefaultRoute("default via 192.168.1.1 dev wlan0 proto dhcp src 192.168.1.42 metric 600\n"));
@@ -58,7 +58,7 @@ public class DiagUplinkProbeTests
         Platform = uplink is null ? null : new UplinkFake(uplink),
     };
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task ServerTcp_NetworkUnreachable_NoDefaultRoute_NamesTheDeadUplinkNotFm2()
     {
         var result = await new ServerTcpCheck().RunAsync(Ctx(SocketError.NetworkUnreachable, uplink: false), CancellationToken.None);
@@ -68,7 +68,7 @@ public class DiagUplinkProbeTests
         Assert.DoesNotContain("self-DoS", result.Hint); // the tunnel is NOT accused while the machine has no route at all
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task ServerTcp_NetworkUnreachable_DefaultRouteExists_KeepsTheFm2HintByteForByte()
     {
         var result = await new ServerTcpCheck().RunAsync(Ctx(SocketError.NetworkUnreachable, uplink: true), CancellationToken.None);
@@ -77,7 +77,7 @@ public class DiagUplinkProbeTests
         Assert.Equal(Fm2Hint, result.Hint);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task ServerTcp_NetworkUnreachable_WithoutUplinkAnswer_KeepsTheFm2Hint()
     {
         var result = await new ServerTcpCheck().RunAsync(Ctx(SocketError.HostUnreachable, uplink: null), CancellationToken.None);
@@ -85,7 +85,7 @@ public class DiagUplinkProbeTests
         Assert.Equal(Fm2Hint, result.Hint); // no platform answer → the traditional generic guidance, never a guess
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task ServerTcp_TimedOutWithDeadUplink_StaysOnTheFm2Arm()
     {
         // #177 refines ENETUNREACH/EHOSTUNREACH only: a TIMEOUT already presumes a route (nothing replies), so its text is untouched.

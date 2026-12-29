@@ -74,25 +74,25 @@ public class UndecodableControlFrameTests
         Assert.DoesNotContain(diag, l => l.Contains("skipping unknown control message type")); // the 64-frame burst floods the old "(newer client?)" line with nothing
     }
 
-    [Fact]
-    public Task Live_Session_Survives_A_Known_Type_Missing_A_Required_Member()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public Task Live_Session_Survives_A_Known_Type_Missing_A_Required_Member() // meaningfulness: asserts via LiveSessionSurvivesUndecodableFrameAsync (the session keeps answering after the undecodable frame)
         => LiveSessionSurvivesUndecodableFrameAsync("""{"t":"rekey-init"}""");
 
-    [Fact]
-    public Task Live_Session_Survives_A_Known_Type_With_An_Invalid_Field_Type()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public Task Live_Session_Survives_A_Known_Type_With_An_Invalid_Field_Type() // meaningfulness: asserts via LiveSessionSurvivesUndecodableFrameAsync (the session keeps answering after the undecodable frame)
         => LiveSessionSurvivesUndecodableFrameAsync("""{"t":"rekey-init","M1":42}"""); // M1 must be a string
 
     /// <summary>#313: STJ reads the "t" discriminator only as the FIRST property and throws NotSupportedException otherwise.
     /// A member's frame with "t" second is the undecodable-known-type class: skipped as ControlUnknown(Undecodable),
     /// the session keeps answering pings — never torn down.</summary>
-    [Fact]
-    public Task Live_Session_Survives_A_Known_Type_Whose_Discriminator_Is_Not_The_First_Property()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public Task Live_Session_Survives_A_Known_Type_Whose_Discriminator_Is_Not_The_First_Property() // meaningfulness: asserts via LiveSessionSurvivesUndecodableFrameAsync (the session keeps answering after the undecodable frame)
         => LiveSessionSurvivesUndecodableFrameAsync("""{"x":0,"t":"ping"}""", "ping");
 
     /// <summary>#313: pre-auth, any self-generated key can authenticate an m1 whose payload is a Register with "t" second.
     /// The decode must fail as "not a register frame" — the ordinary silent refusal, 0 bytes back — and never reach the
     /// handler's unthrottled "handler faulted" net, which would bypass the #213 per-source log throttle.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Out_Of_Order_Register_In_M1_Is_Refused_Silently_Not_A_Handler_Fault()
     {
         var log = new ConcurrentQueue<string>();
@@ -112,7 +112,7 @@ public class UndecodableControlFrameTests
         Assert.DoesNotContain(log, l => l.Contains("handler faulted"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Undecodable_Known_Type_Reads_As_ControlUnknown_And_The_Stream_Keeps_Flowing()
     {
         var diag = new ConcurrentQueue<string>();
@@ -143,7 +143,7 @@ public class UndecodableControlFrameTests
     /// actually throws; the twin is the repo-wide contract). And the data-link hello path sits unguarded on top of that
     /// promise: <see cref="DataLinkFraming.OpenOpening"/> must return null — never an exception — for every shape, so the
     /// server's trial-open loop and the client's accept wait cannot be crashed by one openable-but-undecodable opening frame.</summary>
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("""{"t":"rekey-init"}""")]                                                        // missing required member — the #249 incident shape
     [InlineData("""{"t":"rekey-init","M1":42}""")]                                                // wrong field type on a known type
     [InlineData("""{"t":"register","NodeIdHex":{"x":1},"PubKeyHex":"p","Hostname":"h","Network":"n"}""")] // an object where a string belongs

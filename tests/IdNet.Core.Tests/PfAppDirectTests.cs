@@ -46,7 +46,7 @@ public class PfAppDirectTests
         "anchor \"com.apple/*\"\nload anchor \"com.apple\" from \"/etc/pf.anchors/com.apple\"\n" +
         StaleFilterHalf;
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Strip_Removes_Both_Stale_Halves_And_Restores_The_File_Byte_For_Byte()
     {
         var stripped = PfAppDirect.StripBlock(StaleStock);
@@ -56,14 +56,14 @@ public class PfAppDirectTests
         Assert.Equal(stripped, PfAppDirect.StripBlock(stripped)); // second run — teardown, then cleanup-routing — converges, changes nothing
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Strip_Is_A_No_Op_Without_Our_Markers()
     {
         Assert.Equal(StockPfConf, PfAppDirect.StripBlock(StockPfConf));
         Assert.Equal("", PfAppDirect.StripBlock("")); // a pf.conf that never saw us
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Strip_Removes_A_Half_Written_Pair_From_A_Run_Killed_Mid_Install()
     {
         // The write that died halfway leaves the begin marker and its rules, and no end marker: everything from the marker on is ours.
@@ -72,7 +72,7 @@ public class PfAppDirectTests
         Assert.Equal("set block-policy drop", PfAppDirect.StripBlock(killed));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Strip_Leaves_Foreign_Rules_And_Marker_Pairs_Byte_For_Byte()
     {
         var others = "# the user's own\nset block-policy drop\n" + PfDnsRedirect.Block(15353) + PfNat.Block("en0");
@@ -90,8 +90,8 @@ public class PfAppDirectTests
         Assert.Contains(PfDnsRedirect.Block(15353), withoutNat);
     }
 
-    [Fact]
-    public void Remove_Is_A_Quiet_No_Op_Off_MacOS()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void Remove_Is_A_Quiet_No_Op_Off_MacOS() // meaningfulness: the assertion is the absence of a throw — Remove off-macOS is a quiet no-op
     {
         if (OperatingSystem.IsMacOS())
         {

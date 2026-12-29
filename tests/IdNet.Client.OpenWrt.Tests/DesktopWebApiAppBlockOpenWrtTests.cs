@@ -17,7 +17,7 @@ public class DesktopWebApiAppBlockOpenWrtTests
 {
     private const string Token = "test-client-token";
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_App_Block_On_OpenWrt_Is_400_Naming_The_OpenWrt_Reason()
     {
         // Spec #380: the router cannot see LAN devices' apps — an app→block row is refused at save with the named

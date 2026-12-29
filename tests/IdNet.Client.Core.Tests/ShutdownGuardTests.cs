@@ -10,7 +10,7 @@ namespace IdNet.Tests;
 /// escape clause: the test process cannot redirect the Windows state dir away from the real user profile).</summary>
 public class ShutdownGuardTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Second_Call_Is_A_No_Op()
     {
         var guard = new ShutdownGuard();
@@ -19,7 +19,7 @@ public class ShutdownGuardTests
         Assert.False(guard.TryBegin());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Concurrent_Claimers_Exactly_One_Wins()
     {
         var guard = new ShutdownGuard();

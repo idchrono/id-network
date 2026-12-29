@@ -57,7 +57,7 @@ public sealed class LegacyRuleFilesTests
 
     // ---- AC 5: a packet addressed to a peer is always sent ------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Packet_To_A_Peer_Overlay_Ip_Is_Always_Sent_On_Every_Port()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -105,7 +105,7 @@ public sealed class LegacyRuleFilesTests
 
     // ---- AC 8: the old JSON files on disk are inert -----------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Client_Connected_With_Legacy_Rule_Files_On_Disk_Applies_Nothing_And_Logs_No_Relay_Lines()
     {
         var dir = Directory.CreateTempSubdirectory("idnet-legacy-rules-").FullName;

@@ -56,7 +56,7 @@ public sealed class RouteTraceApiTests : IDisposable
 
     // ---- 400 -----------------------------------------------------------------------------------------------------------
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("{\"url\":\"ftp://example.com/\"}", "enter an http(s) URL")]
     [InlineData("{\"url\":\"https://user:pass@example.com/\"}", "user:pass@ is not accepted")]
     [InlineData("{}", "enter an http(s) URL")]
@@ -76,7 +76,7 @@ public sealed class RouteTraceApiTests : IDisposable
 
     // ---- 409 -----------------------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Disconnected_Or_Exit_Node_Session_Is_A_409_Naming_The_Reason()
     {
         var host = TraceFakeHost.DomainRowToX();
@@ -91,7 +91,7 @@ public sealed class RouteTraceApiTests : IDisposable
         Assert.Equal("this device is an exit node", Json(exitNode).GetProperty("error").GetString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Second_Trace_While_One_Runs_Is_A_409()
     {
         var host = TraceFakeHost.DomainRowToX();
@@ -111,7 +111,7 @@ public sealed class RouteTraceApiTests : IDisposable
 
     // ---- the platform gate (Android vs desktop) ----------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Host_Without_The_Desktop_Seam_Reports_No_Route_Trace_And_Refuses_It()
     {
         var app = NewApp(); // NoClientPlatform implements no IClientDiagnostics — exactly Android's position
@@ -125,7 +125,7 @@ public sealed class RouteTraceApiTests : IDisposable
         Assert.Equal("route trace is desktop-only", Json(res).GetProperty("error").GetString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Desktop_Host_Reports_Route_Trace_And_Asks_To_Connect_While_Idle()
     {
         var app = NewApp(new DesktopPlatform());
@@ -141,7 +141,7 @@ public sealed class RouteTraceApiTests : IDisposable
 
     // ---- 200 + report + SSE --------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Trace_Answers_200_Streams_Progress_And_Its_Report_Downloads()
     {
         var app = NewApp(new DesktopPlatform());
@@ -187,7 +187,7 @@ public sealed class RouteTraceApiTests : IDisposable
         Assert.Contains("predicted frankfurt (row #1), engine sent via amsterdam", md);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Blocked_Trace_Is_200_And_Its_Report_Downloads()
     {
         var app = NewApp(new DesktopPlatform());

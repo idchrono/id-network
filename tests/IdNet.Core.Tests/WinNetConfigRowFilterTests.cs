@@ -13,7 +13,7 @@ namespace IdNet.Tests;
 /// the marshaled-layout coverage.</summary>
 public class WinNetConfigRowFilterTests
 {
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("0.0.0.0", 0, true)]       // a default route added / removed / re-metricked: a handover
     [InlineData("0.0.0.0", 1, false)]      // idnet's /1 halves
     [InlineData("128.0.0.0", 1, false)]
@@ -37,7 +37,7 @@ public class WinNetConfigRowFilterTests
         finally { Marshal.FreeHGlobal(mem); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Callback_Without_Row_Data_Signals() =>
         Assert.True(WinNetConfig.IsDefaultRouteChange(IntPtr.Zero)); // nothing to rule the change out with
 }

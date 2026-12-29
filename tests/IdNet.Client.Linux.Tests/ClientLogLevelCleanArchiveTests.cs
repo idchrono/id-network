@@ -51,15 +51,15 @@ public class ClientLogLevelCleanArchiveTests : IAsyncLifetime
         AppLog.LevelSource = "default";
     }
 
-    public Task InitializeAsync()
+    public ValueTask InitializeAsync()
     {
         _web = new ClientWebServer(new WebOptions("127.0.0.1", 0, Token, _app));
         _web.Start();
         _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(30) };
-        return Task.CompletedTask;
+        return ValueTask.CompletedTask;
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         AppLog.DetachStore(); // drain + release the SQLite file before deleting the temp tree.
         AppLog.MinimumLevel = AppLog.ClientDefaultLevel;
@@ -120,7 +120,7 @@ public class ClientLogLevelCleanArchiveTests : IAsyncLifetime
 
     // ---- route table ---------------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Four_Management_Routes_Are_Registered_For_The_Client_Api()
     {
         foreach (var (method, path) in new[]
@@ -144,7 +144,7 @@ public class ClientLogLevelCleanArchiveTests : IAsyncLifetime
         Assert.False(put.ConsumesJson);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Management_Routes_All_Demand_Auth_Like_Every_Route()
     {
         using var anonLevel = await _http.GetAsync("/api/logs/level");
@@ -162,7 +162,7 @@ public class ClientLogLevelCleanArchiveTests : IAsyncLifetime
 
     // ---- GET/PUT /api/logs/level ---------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Level_Get_Put_Round_Trip_Persists_Settings_Under_The_Config_Dir()
     {
         AppLog.MinimumLevel = AppLog.ClientDefaultLevel;
@@ -202,7 +202,7 @@ public class ClientLogLevelCleanArchiveTests : IAsyncLifetime
         Assert.Equal(LogLevel.Warn, reopened.LogLevel);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Put_Level_Bad_Request_Shapes_Answer_One_Exact_400_And_Change_Nothing()
     {
         AppLog.MinimumLevel = LogLevel.Info;
@@ -230,7 +230,7 @@ public class ClientLogLevelCleanArchiveTests : IAsyncLifetime
         Assert.False(File.Exists(settingsPath));            // …nor did anything get persisted.
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Put_Level_Without_A_Wired_Settings_Store_Still_Moves_The_Switch()
     {
         // The bare-host posture (Android's dispatcher app has no Settings): persistence is skipped, everything else behaves identically.
@@ -252,7 +252,7 @@ public class ClientLogLevelCleanArchiveTests : IAsyncLifetime
 
     // Fully qualified on purpose: the server's global-namespace StartupLogLevel (InternalsVisibleTo) shadows the client's
     // IdNet.Client.App one in name lookup, and its default is warn; the client default stays debug (AppLog.ClientDefaultLevel).
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("error", "warn", "debug", LogLevel.Error, IdNet.Client.App.StartupLogLevel.SourceFlag)]   // flag beats env beats settings.
     [InlineData(null, "error", "warn", LogLevel.Error, IdNet.Client.App.StartupLogLevel.SourceEnv)]
     [InlineData(null, null, "warn", LogLevel.Warn, IdNet.Client.App.StartupLogLevel.SourceSettings)]      // a PUT-persisted token seeds the next plain boot…
@@ -262,7 +262,7 @@ public class ClientLogLevelCleanArchiveTests : IAsyncLifetime
         string? flag, string? env, string? settingsToken, LogLevel expectedLevel, string expectedSource) =>
         Assert.Equal((expectedLevel, expectedSource), IdNet.Client.App.StartupLogLevel.Resolve(flag, env, settingsToken));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Persisting_Never_Undoes_An_In_Effect_Flag_For_The_Current_Process()
     {
         // Boot simulation exactly like ClientHost: settings carries warn, but --log-level error is present → HARD override for this process.
@@ -295,7 +295,7 @@ public class ClientLogLevelCleanArchiveTests : IAsyncLifetime
 
     // ---- POST /api/logs/clean ------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Clean_Removes_Only_Rows_Older_Than_Seven_Days_And_Reports_Deleted_Range()
     {
         var store = AttachSeededStore();
@@ -342,7 +342,7 @@ public class ClientLogLevelCleanArchiveTests : IAsyncLifetime
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Clean_Without_A_Store_Answers_Zero_Not_Error_And_Creates_Nothing()
     {
         // No store attached — the Android ring-only posture over HTTP: clean must still answer its shape without touching any DB.
@@ -358,7 +358,7 @@ public class ClientLogLevelCleanArchiveTests : IAsyncLifetime
 
     // ---- GET /api/logs/archive -------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Archive_Gunzips_To_Canonical_Lines_Matching_Window_And_Filters()
     {
         var store = AttachSeededStore();
@@ -420,7 +420,7 @@ public class ClientLogLevelCleanArchiveTests : IAsyncLifetime
         Assert.Single(ci);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Archive_Empty_Range_Yields_Valid_Empty_Gzip_And_Bad_Params_Are_Exact_400s()
     {
         AttachSeededStore();
@@ -451,7 +451,7 @@ public class ClientLogLevelCleanArchiveTests : IAsyncLifetime
 
     // ---- Android posture: direct handler invocation with NO store and a bare app -------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Handlers_Answer_Gracefully_With_No_Store_And_A_Bare_App_Like_ApiDispatcher()
     {
         AppLog.DetachStore(); // the ring-only posture; nothing below may touch storage or throw.

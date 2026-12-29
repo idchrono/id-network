@@ -17,7 +17,7 @@ public sealed class LinuxTunDisposeTests
     private static readonly TimeSpan ReaderBound = TimeSpan.FromSeconds(2);
     private static readonly byte[] Packet = new byte[20];
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Dispose_Wakes_A_Parked_Reader_And_Releases_The_Device()
     {
         if (!OperatingSystem.IsLinux())
@@ -47,7 +47,7 @@ public sealed class LinuxTunDisposeTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Cancellation_Wakes_The_Reader_And_Leaves_Closing_To_Dispose()
     {
         if (!OperatingSystem.IsLinux())
@@ -81,7 +81,7 @@ public sealed class LinuxTunDisposeTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Hung_Up_Device_Ends_The_Reader()
     {
         if (!OperatingSystem.IsLinux())
@@ -107,7 +107,7 @@ public sealed class LinuxTunDisposeTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Dispose_On_The_Reader_Thread_Does_Not_Join_Itself()
     {
         if (!OperatingSystem.IsLinux())
@@ -144,7 +144,7 @@ public sealed class LinuxTunDisposeTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Dispose_Returns_After_The_Join_Timeout_And_The_Device_Closes_When_The_Reader_Returns()
     {
         if (!OperatingSystem.IsLinux())

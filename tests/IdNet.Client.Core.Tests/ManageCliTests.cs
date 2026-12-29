@@ -47,16 +47,16 @@ public class ManageCliTests : IAsyncLifetime, IDisposable
         _app.Engine.ProviderHostResolver = _ => []; // no network, no local resolver in this test
     }
 
-    public Task InitializeAsync()
+    public ValueTask InitializeAsync()
     {
         _web = new ClientWebServer(new WebOptions("127.0.0.1", 0, Token, _app));
         _web.Start();
         _port = new Uri(_web.BaseUrl).Port;
         _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(5) };
-        return Task.CompletedTask;
+        return ValueTask.CompletedTask;
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         foreach (var l in _listeners)
         {
@@ -153,7 +153,7 @@ public class ManageCliTests : IAsyncLifetime, IDisposable
 
     // ---- AC 1: status echoes the running session's fields ------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Status_Echoes_Every_Field_Of_The_Idle_Session()
     {
         var (output, _, code) = await RunCliAsync(Target("status"));
@@ -166,7 +166,7 @@ public class ManageCliTests : IAsyncLifetime, IDisposable
         Assert.Contains($"web ui     : http://127.0.0.1:{_port}", output);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Status_Echoes_A_Live_Session_State_And_Profile()
     {
         var id = AddProfile("office", HangingPort()); // connected-looking as far as this env reaches: a live Connecting session
@@ -186,7 +186,7 @@ public class ManageCliTests : IAsyncLifetime, IDisposable
 
     // ---- AC 2: status against no instance -----------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Status_On_A_Closed_Port_Says_Start_The_Client_First_With_The_Port()
     {
         var closed = ClosedPort();
@@ -201,7 +201,7 @@ public class ManageCliTests : IAsyncLifetime, IDisposable
 
     // ---- AC 3/4: connect drives the running instance's POST /api/connect ----------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Connect_By_Profile_Name_Resolves_To_The_Id_And_Starts_The_Session()
     {
         AddProfile("office", HangingPort());
@@ -216,7 +216,7 @@ public class ManageCliTests : IAsyncLifetime, IDisposable
         Assert.Equal("office", await GetActiveProfileLabelAsync()); // the live session carries the named profile
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Connect_Unknown_Name_Resolves_To_The_One_Profile_And_Starts_It()
     {
         AddProfile("office", HangingPort()); // the store holds the ONE profile…
@@ -228,7 +228,7 @@ public class ManageCliTests : IAsyncLifetime, IDisposable
         Assert.Equal("office", await GetActiveProfileLabelAsync()); // the live session carries the stored profile, not the raw name
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Connect_With_An_Empty_Store_Echoes_The_Import_Refusal_And_Exits_Two()
     {
         var (_, error, code) = await RunCliAsync(Target("connect", "nosuchprofile")); // no profile imported — any name refuses the same way
@@ -239,7 +239,7 @@ public class ManageCliTests : IAsyncLifetime, IDisposable
 
     // ---- AC 5: disconnect after a connect ------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Disconnect_After_Connect_Tears_The_Session_Down()
     {
         AddProfile("office", HangingPort());
@@ -255,7 +255,7 @@ public class ManageCliTests : IAsyncLifetime, IDisposable
 
     // ---- AC 6: unreachable + per-command help ---------------------------------------------------------------------
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("connect")]
     [InlineData("disconnect")]
     public async Task Connect_And_Disconnect_On_A_Closed_Port_Exit_One_With_The_Established_Error(string command)
@@ -269,7 +269,7 @@ public class ManageCliTests : IAsyncLifetime, IDisposable
         Assert.Contains(closed.ToString(), error);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("status", "idnet-client-test status [--web-port N] [--web-host IP]")]
     [InlineData("connect", "idnet-client-test connect [profile-name] [--web-port N] [--web-host IP]")]
     [InlineData("disconnect", "idnet-client-test disconnect [--web-port N] [--web-host IP]")]
@@ -283,7 +283,7 @@ public class ManageCliTests : IAsyncLifetime, IDisposable
 
     // ---- #447: the one-shot target — flags > the token file's URL line > loopback ---------------------------------
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(null, null, null, "http://127.0.0.1:8788")] // nothing given: the loopback default
     [InlineData("10.1.2.3", null, null, "http://10.1.2.3:8788")] // the host flag alone
     [InlineData(null, 7000, null, "http://127.0.0.1:7000")] // the port flag alone
@@ -300,7 +300,7 @@ public class ManageCliTests : IAsyncLifetime, IDisposable
         Assert.Equal(new Uri(expected), OneShotClient.ResolveBaseUrl(hostFlag, portFlag, tokenFileText));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task One_Shot_Web_Host_Must_Be_An_Ip_Literal()
     {
         var (_, error, code) = await RunCliAsync("status", "--web-host", "example");
@@ -309,7 +309,7 @@ public class ManageCliTests : IAsyncLifetime, IDisposable
         Assert.Contains("error: --web-host 'example' is not an IP address", error);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task One_Shot_Web_Host_Needs_An_Value()
     {
         var (_, error, code) = await RunCliAsync("status", "--web-host");

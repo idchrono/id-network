@@ -103,7 +103,7 @@ public sealed class AppFlowGatewayResolverTests
         return new FlowKey(protocol, Self, port, Web, 443);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Row_Named_App_Answers_Its_Id_Every_Protocol()
     {
         var resolver = NewResolver();
@@ -114,7 +114,7 @@ public sealed class AppFlowGatewayResolverTests
         Assert.Empty(_warnings);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Apps_Without_A_Node_And_Local_Row_Apps_Are_Named_Too_The_Table_Decides_What_They_Do()
     {
         var resolver = NewResolver();
@@ -123,7 +123,7 @@ public sealed class AppFlowGatewayResolverTests
         Assert.Equal("org.example.maps", resolver.AppFor(Flow(MapsUid, 40_002)));       // a local row's app is an app too
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(OtherUid)] // no row names it
     [InlineData(EmptyUid)] // a uid without packages
     [InlineData(null)]     // the system knows no owner (Process.INVALID_UID)
@@ -139,7 +139,7 @@ public sealed class AppFlowGatewayResolverTests
         Assert.Empty(_warnings);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Shared_Uid_Follows_Its_First_Package_That_A_Row_Names()
     {
         var resolver = NewResolver();
@@ -153,7 +153,7 @@ public sealed class AppFlowGatewayResolverTests
         Assert.Equal("org.example.browser", resolver.AppFor(Flow(SharedUid + 1, 40_002))); // a row without a node names its app all the same
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Cache_Hit_Asks_Nothing_And_Every_Field_Of_The_Key_Names_Another_Flow()
     {
         var resolver = NewResolver();
@@ -172,7 +172,7 @@ public sealed class AppFlowGatewayResolverTests
         Assert.Equal(5, resolver.FlowCount);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Udp_Flows_Are_Forgotten_After_Two_Idle_Minutes_And_Tcp_Flows_After_Thirty()
     {
         var resolver = NewResolver();
@@ -201,7 +201,7 @@ public sealed class AppFlowGatewayResolverTests
         Assert.Equal(4, _ownerLookups);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Cache_Never_Holds_More_Than_8192_Flows_The_Least_Recently_Seen_Goes_First()
     {
         var resolver = NewResolver();
@@ -229,7 +229,7 @@ public sealed class AppFlowGatewayResolverTests
         Assert.Equal(AppFlowGatewayResolver.MaxFlows, resolver.FlowCount); // …and still never more than the cap
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Full_Cache_Drops_Its_Expired_Flows_On_The_Next_Insert()
     {
         var resolver = NewResolver();
@@ -246,7 +246,7 @@ public sealed class AppFlowGatewayResolverTests
         Assert.Equal(1, resolver.FlowCount); // …then every expired flow goes at once
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("owner")]
     [InlineData("packages")]
     [InlineData("routes")]
@@ -290,7 +290,7 @@ public sealed class AppFlowGatewayResolverTests
         Assert.Equal(2, _warnings.Count);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Rows_Change_Reaches_New_Flows_Only()
     {
         var resolver = NewResolver();
@@ -306,7 +306,7 @@ public sealed class AppFlowGatewayResolverTests
         Assert.Null(resolver.AppFor(Flow(VideoUid, 40_003)));                       // a new one: no row, no question asked
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void While_No_Row_Names_An_App_The_System_Is_Not_Asked()
     {
         var resolver = NewResolver();
@@ -318,7 +318,7 @@ public sealed class AppFlowGatewayResolverTests
         Assert.Equal(1, resolver.FlowCount);                    // still cached — the routes are not re-read per packet
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Local_Row_Names_Its_App_And_A_Blocked_One_Keeps_Its_Identity()
     {
         // Built straight from table rows (plan one-routing-table #283): membership stays gateway/local, identity also covers block.
@@ -335,7 +335,7 @@ public sealed class AppFlowGatewayResolverTests
         Assert.Equal((2, 2), (_ownerLookups, _packageLookups));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Only_Tcp_And_Udp_Flows_Are_Looked_Up()
     {
         var resolver = NewResolver();
@@ -346,7 +346,7 @@ public sealed class AppFlowGatewayResolverTests
         Assert.Equal(0, resolver.FlowCount);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Uids_Packages_Are_Trusted_For_Ten_Minutes_Uids_Are_Reused_After_An_Uninstall()
     {
         var resolver = NewResolver();
@@ -362,13 +362,13 @@ public sealed class AppFlowGatewayResolverTests
         Assert.Equal(2, _packageLookups);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Default_Owner_Ttl_Is_Androids_Ten_Minutes()
     {
         Assert.Equal(10 * 60_000, AppFlowGatewayResolver.DefaultOwnerTtlMs); // plan macos-app-groups: Android's behaviour is unchanged
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_First_Named_App_Is_Cached_Across_Protocols_Of_One_Family()
     {
         // The per-flow answer is the IDENTITY; two ports of one app resolve independently and agree.

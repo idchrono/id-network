@@ -9,21 +9,21 @@ namespace IdNet.Tests;
 /// itself is driven off-host in <see cref="PfAnchorTests"/>.</summary>
 public class PfNatTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void NatLine_Rewrites_Overlay_Sources_To_The_Wans_Own_Address()
     {
         // The pf form of MASQUERADE: sources in the CGNAT overlay block leave as the WAN's own address.
         Assert.Equal("nat on {en0} inet from 100.64.0.0/10 to any -> (en0)", PfNat.NatLine("en0"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void PassRule_Is_Stateful_And_Outbound_Only()
     {
         // New connections overlay→out; replies ride the created states, so inbound-initiated flows into the mesh are never opened.
         Assert.Equal("pass quick inet from 100.64.0.0/10 to any keep state", PfNat.PassLine());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Block_Is_Marker_Delimited_Around_The_Rules()
     {
         var block = PfNat.Block("en7");
@@ -32,14 +32,14 @@ public class PfNatTests
         Assert.EndsWith(PfNat.MarkerEnd + "\n", block);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Strip_Removes_Only_Our_Block_And_Touches_Nothing_Else()
     {
         var with = "set skip on lo0\n" + PfNat.Block("en0") + "scrub in all\n";
         Assert.Equal("set skip on lo0\nscrub in all\n", PfNat.StripBlock(with));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Strip_Leaves_The_Dns_Redirect_Block_Untouched()
     {
         // The two marker pairs coexist in one file: stripping the exit-node block must leave the DNS-redirect pair byte-for-byte.
@@ -51,14 +51,14 @@ public class PfNatTests
         Assert.Equal("set skip on lo0\n" + PfNat.Block("en0") + "scrub in all\n", PfDnsRedirect.StripBlock(other));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Strip_Is_A_No_Op_Without_Markers()
     {
         const string user = "set skip on lo0\nscrub in all\n";
         Assert.Equal(user, PfNat.StripBlock(user));
     }
 
-    [Fact] // issue #254: the install path plans an anchor load — the host's /etc/pf.conf is never written or reloaded
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // issue #254: the install path plans an anchor load — the host's /etc/pf.conf is never written or reloaded
     public void Plan_ReturnsTheNatAnchor_AndTheVerbatimNatBlock()
     {
         var (anchor, rules, signatures) = PfNat.Plan("en0");
@@ -70,7 +70,7 @@ public class PfNatTests
         Assert.Equal(new[] { "-> (en0)", "from 100.64.0.0/10" }, signatures);
     }
 
-    [Fact] // issue #254: Remove flushes only the NAT anchor, then strips only its own legacy marker block, once
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // issue #254: Remove flushes only the NAT anchor, then strips only its own legacy marker block, once
     public void RemoveWith_FlushesTheNatAnchor_AndStripsOnlyTheLegacyNatBlock()
     {
         var path = Path.Combine(Path.GetTempPath(), "pf-legacy-nat-" + Guid.NewGuid().ToString("N"));
@@ -97,7 +97,7 @@ public class PfNatTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Overlay_Space_Matches_The_Linux_Exit_Node_Range()
     {
         // Both platforms must NAT the same CGNAT block or non-default networks (100.65.x.0/24) would silently fail to exit through one but not the other.

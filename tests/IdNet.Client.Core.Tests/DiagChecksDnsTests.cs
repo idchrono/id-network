@@ -101,7 +101,7 @@ public class DiagChecksDnsTests
 
     // ---- mesh-dns --------------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task MeshDns_Pass_OnCorrectAnswersForSelfAndOnlinePeer()
     {
         var expected = new Dictionary<string, IPAddress>(StringComparer.OrdinalIgnoreCase)
@@ -121,7 +121,7 @@ public class DiagChecksDnsTests
         Assert.Null(result.Hint);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task MeshDns_Fail_OnNxdomainForOwnName()
     {
         await using var resolver = new LoopbackCodecResponder(_ => (DnsWire.RcodeNxDomain, null));
@@ -134,7 +134,7 @@ public class DiagChecksDnsTests
         Assert.Contains("alice.net.idnet", result.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task MeshDns_Fail_OnRefusedResolverPort()
     {
         int deadPort;
@@ -156,7 +156,7 @@ public class DiagChecksDnsTests
         Assert.Contains("resolver", result.Hint);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task MeshDns_Warn_WhenNoOnlinePeerInDirectory()
     {
         await using var resolver = new LoopbackCodecResponder(n => n.Equals("alice.net.idnet", StringComparison.OrdinalIgnoreCase)
@@ -170,7 +170,7 @@ public class DiagChecksDnsTests
         Assert.Contains("peer", result.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task MeshDns_Warn_OnAnswerMismatchWithDirectory()
     {
         await using var resolver = new LoopbackCodecResponder(n => n.Equals("bob.net.idnet", StringComparison.OrdinalIgnoreCase)
@@ -184,7 +184,7 @@ public class DiagChecksDnsTests
         Assert.Contains("expected 10.99.0.7", result.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task MeshDns_Skip_WithoutLiveDirectory()
     {
         var result = await new MeshDnsCheck().RunAsync(DiagContext.Empty, CancellationToken.None);
@@ -231,7 +231,7 @@ public class DiagChecksDnsTests
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Doh_Skip_InSystemMode()
     {
         var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK));
@@ -242,7 +242,7 @@ public class DiagChecksDnsTests
         Assert.Empty(handler.RequestedUrls); // system mode must not probe at all
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Doh_Pass_ProbesResolvedProviderUrl()
     {
         var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK));
@@ -255,7 +255,7 @@ public class DiagChecksDnsTests
         Assert.Contains("200", result.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Doh_Fail_OnTransportFailure_HintsWithTunnelPath()
     {
         var handler = new StubHandler(_ => throw new HttpRequestException("no route"));
@@ -268,7 +268,7 @@ public class DiagChecksDnsTests
         Assert.Contains("connection", result.Hint);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Doh_Pass_When_One_Of_Three_Providers_Answers_Naming_The_Failures() // plan dns-doh-failover-cache AC: the doctor's bar is the chain's own bar
     {
         var handler = new StubHandler(req => req.RequestUri!.Host.Contains("cloudflare")
@@ -288,7 +288,7 @@ public class DiagChecksDnsTests
         Assert.Equal(3, handler.RequestedUrls.Count); // every provider is probed, not just the first
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Doh_Fail_Only_When_The_Whole_Chain_Is_Dead()
     {
         var handler = new StubHandler(_ => throw new HttpRequestException("no route"));
@@ -304,7 +304,7 @@ public class DiagChecksDnsTests
 
     // ---- the `system` alias (plan system-dns #167) -------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Doh_System_Alias_Probes_Detected_Servers_On_The_Plain_Seam()
     {
         // The alias is probed as what it MEANS NOW: each detected address pinged on the plain seam at :53 — the first
@@ -322,7 +322,7 @@ public class DiagChecksDnsTests
         Assert.Contains("192.168.1.1:53 answered", result.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Doh_System_Alias_Fails_When_No_Detected_Server_Answers()
     {
         var probed = new List<System.Net.IPEndPoint>();
@@ -339,7 +339,7 @@ public class DiagChecksDnsTests
         Assert.Contains("8.8.8.8: no DNS answer", result.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Doh_System_Alias_Without_Detection_Says_So()
     {
         // Nothing detected (the honest empty list): the true sentence, not the old "set it again" insult —
@@ -357,7 +357,7 @@ public class DiagChecksDnsTests
         Assert.Equal(0, probedPlain); // nothing was probed because there is nothing to probe
     }
 
-    [Fact] // spec #619 item 6 (F3): the detected entries carry their OWN port — the probe dials each endpoint on its
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // spec #619 item 6 (F3): the detected entries carry their OWN port — the probe dials each endpoint on its
     // own port (the engine's expansion shape, never a hardcoded :53), and the label carries every non-default port
     public async Task Doh_System_Alias_Dials_Each_Detected_Endpoints_Own_Port()
     {
@@ -378,7 +378,7 @@ public class DiagChecksDnsTests
         Assert.Contains("system (127.0.0.1:5053, 127.0.0.1:5054): the probe seam refused", result.Detail); // the label carries both ports
     }
 
-    [Fact] // plan dns-forwarding #135: mixed list — the plain entry rides a REAL udp exchange, the dead DoH entry is named
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // plan dns-forwarding #135: mixed list — the plain entry rides a REAL udp exchange, the dead DoH entry is named
     public async Task Doh_Mixed_List_PlainEntryPassesAndDeadDohIsNamed()
     {
         using var server = new FakePlainDnsServer();
@@ -404,7 +404,7 @@ public class DiagChecksDnsTests
         Assert.Contains(DohProviders.CloudflareUrl, result.Detail); // the dead DoH entry is named in the verdict
     }
 
-    [Fact] // plan dns-forwarding #135: all dead = Fail listing EVERY entry on both transports
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // plan dns-forwarding #135: all dead = Fail listing EVERY entry on both transports
     public async Task Doh_Mixed_List_AllDead_FailsListingEachEntry()
     {
         var handler = new StubHandler(_ => throw new HttpRequestException("no route"));
@@ -418,7 +418,7 @@ public class DiagChecksDnsTests
         Assert.Contains("UDP/TCP DNS", result.Hint);
     }
 
-    [Fact] // #139 AC1: a hanging provider must not swallow the verdict a later provider earns
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // #139 AC1: a hanging provider must not swallow the verdict a later provider earns
     public async Task Doh_Pass_HangingProviderDoesNotMaskAnsweringOne()
     {
         var handler = new StubHandler(async (req, ct) =>
@@ -446,7 +446,7 @@ public class DiagChecksDnsTests
         Assert.Contains("answered HTTP 400", result.Detail); // …and the answering one with its
     }
 
-    [Fact] // #139 AC2: all hang → Fail only after the budget, every provider's timeout named (not a bare generic timeout)
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // #139 AC2: all hang → Fail only after the budget, every provider's timeout named (not a bare generic timeout)
     public async Task Doh_Fail_AllProvidersHang_PerProviderTimeoutsInDetail()
     {
         var handler = new StubHandler(async (_, ct) =>
@@ -465,7 +465,7 @@ public class DiagChecksDnsTests
         Assert.Contains($"{DohProviders.GoogleUrl}: timed out", result.Detail);
     }
 
-    [Fact] // #139 AC3: the first answer passes without waiting for the rest — pending probes are cancelled, not leaked
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // #139 AC3: the first answer passes without waiting for the rest — pending probes are cancelled, not leaked
     public async Task Doh_Pass_FirstAnswerCancelsPendingProbes()
     {
         var hangToken = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -493,7 +493,7 @@ public class DiagChecksDnsTests
         Assert.True(token.IsCancellationRequested); // the pending probe was cancelled before the check returned
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Doh_Warn_WhenSessionDegradedToSystem()
     {
         var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK));
@@ -506,7 +506,7 @@ public class DiagChecksDnsTests
         Assert.Empty(handler.RequestedUrls); // a degraded session runs no DoH — probing would measure nothing real
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Doh_FallsBackToRoutingSettings_WithoutEgressProvider()
     {
         // #352: with no EgressProvider the check falls back to routing.json — and the settings now answer the FIXED

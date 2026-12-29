@@ -2,16 +2,38 @@
   <!-- Spec #621: the ten per-product test projects share one package/using baseline. The SDK takes the NEAREST
        Directory.Build.props, so this file chain-imports the repository root's (TFM/nullable/implicit usings/lang
        version/invariant globalization) instead of replacing it, and carries what the old single IdNet.Tests.csproj
-       repeated: the xunit + Test.Sdk + coverlet references and the global `using Xunit`. -->
+       repeated: the xunit.v3 + Test.Sdk + coverlet references and the global `using Xunit`. -->
   <Import Project="../Directory.Build.props" />
   <PropertyGroup>
     <IsPackable>false</IsPackable>
+    <!-- Spec #627: xUnit v3 test projects are executables — the VSTest adapter (xunit.runner.visualstudio) drives
+         the test assembly from here, and v3's per-test [Fact(Timeout = …)] cancellation needs the runner's own
+         execution model. -->
+    <OutputType>Exe</OutputType>
+    <!-- Spec #627: keep the suite on the VSTest path (dotnet test / TRX / coverlet unchanged). The xUnit v3
+         MTP flavor marks the project IsTestingPlatformApplication, and on the .NET 10 SDK Microsoft.Testing.Platform
+         then refuses the VSTest target outright — its own docs move MTP apps to the new `dotnet test` MTP mode,
+         which rejects the positional project/solution paths this repo's CI matrix, load-verify.sh and the
+         `dotnet test IdNet.slnx` gate all use. Pre-setting the flag here opts the projects out of the MTP
+         dotnet-test integration (the xUnit props only default it, and Microsoft.Testing.Platform.MSBuild's targets
+         carry this opt-out for exactly this shape — MSTest's runner does the same); the test assembly is then run
+         through xunit.runner.visualstudio like any other VSTest project. The adapter must pair with the framework
+         line (4.0.x adapter ↔ 4.0.x runner utility), hence 4.0.2 rather than the 3.1.x the v2 stack carried. -->
+    <IsTestingPlatformApplication>false</IsTestingPlatformApplication>
+    <!-- Spec #627: xUnit v3's analyzer set adds advisories over shapes the mechanical migration must not rewrite:
+         xUnit1051 (~1620 sites — tests calling product methods that take a CancellationToken without forwarding
+         TestContext.Current.CancellationToken) and xUnit1069 (every Timeout-stamped test that does not reference the
+         same token — the stamp is mechanical, and the v3 timeout fires and fails the test with or without the
+         reference; forwarding only makes the test's own work abort sooner), plus xUnit1031 (bounded Task.WaitAll/
+         Wait timeouts in the #442 torn-read concurrency test, deliberate). Suppressing keeps the build's warning
+         output at the baseline's; forwarding tokens / reworking those waits is follow-up work. -->
+    <NoWarn>$(NoWarn);xUnit1031;xUnit1051;xUnit1069</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="coverlet.collector" Version="6.0.4" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
-    <PackageReference Include="xunit" Version="2.9.3" />
-    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+    <PackageReference Include="xunit.v3" Version="4.0.4" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />

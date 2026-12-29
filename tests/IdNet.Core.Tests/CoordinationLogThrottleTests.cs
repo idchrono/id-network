@@ -29,7 +29,7 @@ public class CoordinationLogThrottleTests
         conn.Dispose(); // clean EOF: the handler logs the connect / malformed-first-frame / never-registered triple, then returns
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Unauthenticated_Flood_Volume_Is_Bounded_Per_Source_Per_Window()
     {
         var lines = new List<string>();
@@ -80,7 +80,7 @@ public class CoordinationLogThrottleTests
         Assert.Contains(lines, l => l.Contains("never registered") && l.Contains("(+11 suppressed)"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Authenticated_Close_Lines_Are_Never_Throttled()
     {
         var lines = new List<string>();
@@ -108,7 +108,7 @@ public class CoordinationLogThrottleTests
         Assert.DoesNotContain(lines, l => l.Contains("never registered")); // none were unauthenticated
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Zero_Log_Window_Logs_Every_Line_Verbatim()
     {
         var lines = new List<string>();

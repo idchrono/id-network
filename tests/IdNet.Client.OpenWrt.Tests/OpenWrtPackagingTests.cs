@@ -104,7 +104,7 @@ public class OpenWrtPackagingTests
         return calls;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Luci_Views_Render_Once_And_Poll_Once()
     {
         var scripts = ViewScripts();

@@ -28,14 +28,14 @@ public sealed class TrustProxyTests : IAsyncLifetime
     private readonly List<Func<Task>> _cleanup = [];
     private string _root = null!;
 
-    public Task InitializeAsync()
+    public ValueTask InitializeAsync()
     {
         _root = Path.Combine(Path.GetTempPath(), $"idnet-trustproxy-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_root);
-        return Task.CompletedTask;
+        return ValueTask.CompletedTask;
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         foreach (var f in _cleanup)
         {
@@ -47,7 +47,7 @@ public sealed class TrustProxyTests : IAsyncLifetime
 
     // ---- parsing unit pins ------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Entries_Reads_The_Comma_Separated_Env_List()
     {
         Assert.Null(TrustProxyArg.Entries(null));       // unset ⇒ feature off, no middleware
@@ -60,7 +60,7 @@ public sealed class TrustProxyTests : IAsyncLifetime
         Assert.Equal(new[] { "203.0.113.7", "203.0.113.8" }, TrustProxyArg.Entries(" 203.0.113.7 , 203.0.113.8 "));          // splits on commas, trims
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Parse_Splits_Ips_And_Cidrs_And_Rejects_Garbage_Naming_The_Entry()
     {
         var t = ProxyTrust.Parse(["10.9.9.9", "127.0.0.0/8", "::1", "fd00::/8"]);
@@ -135,7 +135,7 @@ public sealed class TrustProxyTests : IAsyncLifetime
         return false;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Untrusted_Peer_Forged_Xff_Mints_No_Buckets_And_Cannot_Hide_The_Source()
     {
         // Trust list names ONLY 10.9.9.9 — our real peer (loopback) is outside it, so the middleware must drop XFF entirely.
@@ -158,7 +158,7 @@ public sealed class TrustProxyTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.TooManyRequests, await LoginAsync(http, Token, xff: "1.2.3.4")); // …and a fresh forgery cannot escape it
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Trusted_Proxy_Cidr_Distinct_Client_Ips_Get_Independent_Lockout_Budgets()
     {
         // Trust the CIDR covering our real peer — exercises KnownIPNetworks matching AND rewrites RemoteIpAddress per XFF.
@@ -175,7 +175,7 @@ public sealed class TrustProxyTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, await LoginAsync(http, Token, xff: "203.0.113.2"));   // …while a different forwarded IP keeps its full budget
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Forwarded_Probe_Scheme_Reaches_Join_Links_Only_From_Trusted_Peer()
     {
         // X-Forwarded-Proto effect end-to-end: join-link URLs are built from ctx.Request.Scheme + Host (ClientsEndpoints),
@@ -222,7 +222,7 @@ public sealed class TrustProxyTests : IAsyncLifetime
         return doc.RootElement.GetProperty("joinLink").GetString()!;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Trusted_Proxy_Join_Link_Is_Exactly_The_Public_Https_Origin()
     {
         // Behind NPM (issue #13): trusted peer ⇒ forwarded proto + the public Host, no listen port, no WAN IP.
@@ -232,7 +232,7 @@ public sealed class TrustProxyTests : IAsyncLifetime
         Assert.Equal("https://admin.example.com/join/" + token, link);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Untrusted_Peer_Join_Link_Keeps_Http_But_Follows_The_Host()
     {
         // Middleware present, peer (loopback) NOT in the trust list ⇒ X-Forwarded-Proto is ignored; the host always
@@ -245,7 +245,7 @@ public sealed class TrustProxyTests : IAsyncLifetime
 
     // ---- no downloadsUrl in minted configs (plan #38: the update origin is the client's source list) -------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Minted_Config_Carries_No_DownloadsUrl()
     {
         // The redeemed /join/<token>/config of a device minted through POST /api/clients behind the public https origin:
@@ -261,7 +261,7 @@ public sealed class TrustProxyTests : IAsyncLifetime
 
     // ---- live list swap (spec #236 task 02): effective on the NEXT request --------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Saved_Trust_List_Rekeys_The_Lockout_Bucket_On_The_Next_Request()
     {
         // Boot trust names ONLY 10.9.9.9 — our loopback peer is outside it: X-Forwarded-For stays untrusted noise…

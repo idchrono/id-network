@@ -70,7 +70,7 @@ public sealed class DesiredConnectionStateTests
 
     // ---- successful connect request marks the desire ----------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Successful_RequestConnect_Marks_The_Desire_With_The_Profile_Id()
     {
         using var fx = new Fixture();
@@ -89,7 +89,7 @@ public sealed class DesiredConnectionStateTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Failed_Validation_Marks_Nothing()
     {
         using var fx = new Fixture();
@@ -105,7 +105,7 @@ public sealed class DesiredConnectionStateTests
 
     // ---- explicit disconnect clears the desire ----------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void RequestDisconnect_Clears_The_Desire()
     {
         using var fx = new Fixture();
@@ -139,7 +139,7 @@ public sealed class DesiredConnectionStateTests
         NodeKeyHex = nodeKeyHex,
     }.ToJson();
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Reimport_Of_The_Same_Device_Keeps_The_Desire()
     {
         using var fx = new Fixture();
@@ -153,7 +153,7 @@ public sealed class DesiredConnectionStateTests
         Assert.Equal(desired.Id, fx.App.ConnectionState.ProfileId);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Replacing_The_Desired_Profile_With_A_Different_Device_Clears_It()
     {
         using var fx = new Fixture();
@@ -174,7 +174,7 @@ public sealed class DesiredConnectionStateTests
 
     // ---- start-up restore (ClientHost's decision, unit-tested on DesktopApp) ---------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryRestoreConnection_With_A_Known_Desired_Profile_Attempts_The_Connect_And_Keeps_The_Desire()
     {
         using var fx = new Fixture();
@@ -190,7 +190,7 @@ public sealed class DesiredConnectionStateTests
         Assert.Equal(p.Id, fx.App.ConnectionState.ProfileId); // …naming the same profile, so the next restart retries
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryRestoreConnection_With_An_Unknown_Desired_Profile_Clears_The_Desire_And_Attempts_Nothing()
     {
         using var fx = new Fixture();
@@ -209,7 +209,7 @@ public sealed class DesiredConnectionStateTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryRestoreConnection_Without_A_Desire_Is_A_No_Op()
     {
         using var fx = new Fixture(); // fresh machine: no connection-state.json, nothing desired — idle start is the normal case
@@ -223,7 +223,7 @@ public sealed class DesiredConnectionStateTests
         Assert.False(File.Exists(fx.ConnectionStatePath)); // a no-op wrote nothing
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryRestoreConnection_When_This_Start_Already_Requested_A_Connect_Is_A_No_Op_And_Keeps_The_Desire()
     {
         using var fx = new Fixture();
@@ -239,7 +239,7 @@ public sealed class DesiredConnectionStateTests
         Assert.Equal(p.Id, fx.App.ConnectionState.ProfileId);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryRestoreConnection_In_Service_Mode_Restores_A_Standing_Desire_Like_Any_Other_Start()
     {
         // Plan #205: the profile store is authoritative and --config is bootstrap-only — ClientHost therefore calls
@@ -258,7 +258,7 @@ public sealed class DesiredConnectionStateTests
         Assert.Equal(p.Id, fx.App.ConnectionState.ProfileId);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void HasStoredProfiles_Reflects_The_Store()
     {
         using var fx = new Fixture();
@@ -268,7 +268,7 @@ public sealed class DesiredConnectionStateTests
         Assert.True(fx.App.HasStoredProfiles); // anything stored → profiles.json is authoritative, --config is never read again
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryRestoreConnection_After_An_Explicit_Disconnect_Does_Nothing()
     {
         using var fx = new Fixture();

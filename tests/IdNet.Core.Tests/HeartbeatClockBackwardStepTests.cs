@@ -9,7 +9,7 @@ public class HeartbeatClockBackwardStepTests
     /// whenever an inbound frame wakes the read loop, so the step bites when a directory frame (here a member joining)
     /// arrives before the next tick: a wall-clock deadline then waits an hour, the 10 s reaper evicts the node and the
     /// link drops as <c>server-closed</c>.</summary>
-    [Fact]
-    public Task Backward_Wall_Clock_Step_Does_Not_Stop_The_Heartbeat() =>
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public Task Backward_Wall_Clock_Step_Does_Not_Stop_The_Heartbeat() => // meaningfulness: asserts via HeartbeatClockTestSupport.AssertLinkSurvivesStep
         HeartbeatClockTestSupport.AssertLinkSurvivesStep(TimeSpan.FromHours(-1), memberJoinsAfterStep: true);
 }

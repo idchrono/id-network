@@ -25,7 +25,7 @@ public class TempWebApiTests
 
     // ---- AC: listing includes a pre-existing artifact with bytes/count and omits the current StagedFile; clean removes it,
     // ----     leaves the staged one, answers the exact body; the following report is zero.
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Temp_ListsStaleArtifact_OmitsStagedFile_CleanTakesTheRest_AndReportGoesZero()
     {
         using var fx = new Fixture();
@@ -72,7 +72,7 @@ public class TempWebApiTests
     }
 
     // ---- AC: an idnet-update-* touched 10 s ago (a download still streaming) is invisible to both routes.
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Temp_FreshArtifact_IsSkippedByBothRoutes()
     {
         using var fx = new Fixture();
@@ -91,7 +91,7 @@ public class TempWebApiTests
     }
 
     // ---- AC: <exe>.new/<exe>.old + a stale <config>/*.tmp are listed and removed; a fresh .tmp survives.
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Temp_ExeLeftoversAndStaleSettingsTmp_AreListedAndRemoved_FreshTmpSurvives()
     {
         using var fx = new Fixture();
@@ -134,7 +134,7 @@ public class TempWebApiTests
     }
 
     // ---- AC: a locked <exe>.old lands in failed, the rest of the sweep still reclaims everything.
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Temp_LockedExeOld_LandsInFailed_WhileTheRestIsRemoved()
     {
         if (OperatingSystem.IsWindows())

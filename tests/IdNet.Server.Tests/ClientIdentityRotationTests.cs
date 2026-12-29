@@ -12,7 +12,7 @@ public class ClientIdentityRotationTests
 {
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(20);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Rotation_Evicts_The_Old_Session_And_Registers_The_New_Identity_On_The_Same_Ip()
     {
         using var cts = new CancellationTokenSource(Budget);

@@ -25,7 +25,7 @@ public sealed class MacBpfFramingTests
 
     // ---- builders ---------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void BuildTcpFrame_Stamps_Hand_Computed_Checksums_And_Pads_To_The_Minimum_Frame()
     {
         // 192.168.1.10:49152 → 93.184.216.34:443, SYN, seq 0x11223344. Hand-computed (RFC 1071):
@@ -69,7 +69,7 @@ public sealed class MacBpfFramingTests
         Assert.Equal(0, Sum16(pseudo));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void BuildUdpFrame_Fills_Length_And_Pseudo_Header_Checksum_On_An_Odd_Payload()
     {
         // A DNS-shaped query to the server; a 5-byte payload exercises the odd-length carry.
@@ -89,7 +89,7 @@ public sealed class MacBpfFramingTests
         Assert.Equal(payload, frame.AsSpan(42, 5).ToArray());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void BuildIcmpFrame_Carries_Echo_Id_Seq_And_Hand_Computed_Message_Checksum()
     {
         // The spike's ping shape: echo request, id 0x1234, seq 1, 14 payload bytes. Hand-computed:
@@ -110,7 +110,7 @@ public sealed class MacBpfFramingTests
 
     // ---- parser -----------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryParseFrame_RoundTrips_Each_Built_Protocol()
     {
         var tcp = BpfFraming.BuildTcpFrame(WanMac, GatewayMac, WanIp, ServerIp, 49152, 443, 1, 2, 0x18, "hi"u8);
@@ -140,7 +140,7 @@ public sealed class MacBpfFramingTests
         Assert.Equal(BpfFraming.EthernetHeaderLen + 20, parsed.TransportOffset);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryParseFrame_Rejects_Malformed_And_Truncated_Frames()
     {
         var good = BpfFraming.BuildTcpFrame(WanMac, GatewayMac, WanIp, ServerIp, 49152, 443, 1, 2, 0x02);
@@ -156,7 +156,7 @@ public sealed class MacBpfFramingTests
         Assert.False(BpfFraming.TryParseFrame(With(good, 46, 0x40), out _)); // TCP data offset 4 (< 20)
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryParseFrame_Exposes_NonIpv4_And_Fragment_Views()
     {
         // An ARP request: an Ethernet frame that is not ours to parse, counted, not rejected.
@@ -185,7 +185,7 @@ public sealed class MacBpfFramingTests
         Assert.Equal(0, parsed.SourcePort);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void IsFrom_Recognises_Our_Own_Transmitted_Echo_On_The_Tap()
     {
         // Measured (spike #2 leg (b)): the BPF rx tap sees our own transmitted frames; the caller drops
@@ -199,7 +199,7 @@ public sealed class MacBpfFramingTests
 
     // ---- BPF rx buffer iteration ------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryReadRecord_Iterates_Records_At_The_Kernel_Reported_Header_Length()
     {
         // Two records with this kernel's measured 18-byte header (bpftap.py's layout); the odd caplen
@@ -232,7 +232,7 @@ public sealed class MacBpfFramingTests
         Assert.False(BpfDevice.TryReadRecord(chunk, ref at, out _));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryReadRecord_Stops_On_Desynchronised_Or_Truncated_Records()
     {
         // A header shorter than the fixed 18 bytes is not a record: stop at once, emit nothing.
@@ -253,7 +253,7 @@ public sealed class MacBpfFramingTests
 
     // ---- next-hop command output parsers ------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryParseRouteOutput_Reads_Gateway_And_Interface_From_Route_Get_Output()
     {
         // A real `route -n get -inet 8.8.8.8` capture (macOS 26, default route through the LAN gateway).
@@ -276,7 +276,7 @@ public sealed class MacBpfFramingTests
         Assert.False(BpfFraming.TryParseRouteOutput("route: writing to routing socket: not in table\n", out _, out _));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryParseArpEntry_Reads_Mac_Groups_And_Rejects_Incomplete_Cache_Entries()
     {
         Assert.True(BpfFraming.TryParseArpEntry(

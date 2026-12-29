@@ -64,7 +64,7 @@ public sealed class NetworkResetTests
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => throw new PlatformNotSupportedException();
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Run_Drains_Lifts_The_Guard_Tears_The_Nat_Then_Probes()
     {
         var platform = new RecordingHost();
@@ -77,7 +77,7 @@ public sealed class NetworkResetTests
         Assert.Equal(NetworkReset.SuccessDetail, result.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Keep_Leak_Guard_Skips_The_Guard_Debris_But_Still_Tears_The_Nat()
     {
         // The systemd stop hook's mode (#319 + #337): the standing egress block belongs to a still-wanted connection, so
@@ -91,7 +91,7 @@ public sealed class NetworkResetTests
         Assert.Equal(NetworkReset.SuccessDetail, result.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Leftovers_Report_Not_Ok_And_Name_Administrator_Rights()
     {
         var platform = new RecordingHost { Leftovers = true };
@@ -104,7 +104,7 @@ public sealed class NetworkResetTests
         Assert.Contains("administrator rights", result.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Throwing_Drain_Becomes_A_Failed_Result_With_The_Message()
     {
         var platform = new RecordingHost { DrainFailure = new InvalidOperationException("nft: operation not permitted") };
@@ -116,7 +116,7 @@ public sealed class NetworkResetTests
         Assert.Equal("nft: operation not permitted", result.Detail); // nothing escapes to become a 500
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Host_Without_A_Platform_Refuses_By_Name()
     {
         Assert.Equal("no platform layer is wired into this process", NoClientPlatform.Instance.NetworkResetUnavailableReason);

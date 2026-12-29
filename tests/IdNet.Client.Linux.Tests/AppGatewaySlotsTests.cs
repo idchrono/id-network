@@ -24,7 +24,7 @@ public sealed class AppGatewaySlotsTests
 
     private static int Port(int slot) => Rt.AppPortRange(slot).First + 7; // somewhere inside the slot's range
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Without_Routes_No_Port_Has_An_Opinion()
     {
         var slots = NewSlots();
@@ -36,7 +36,7 @@ public sealed class AppGatewaySlotsTests
         Assert.Null(slots.GatewayForPort(Port(1)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Slots_Go_To_The_Distinct_Nodes_In_Group_Order()
     {
         var slots = NewSlots();
@@ -61,7 +61,7 @@ public sealed class AppGatewaySlotsTests
         Assert.Empty(_warnings);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Node_Keeps_Its_Slot_Across_Route_Updates_And_A_Freed_Slot_Still_Answers_Its_Old_Node()
     {
         var slots = NewSlots();
@@ -79,7 +79,7 @@ public sealed class AppGatewaySlotsTests
         Assert.Equal((1, 2, 3), (slots.SlotOf("gw-a"), slots.SlotOf("gw-b"), slots.SlotOf("gw-c")));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Freed_Slots_Are_Reused_Oldest_Freed_First_Once_No_Slot_Is_Left_Unused()
     {
         var slots = NewSlots();
@@ -102,7 +102,7 @@ public sealed class AppGatewaySlotsTests
         Assert.Empty(_warnings);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Fifteen_Nodes_All_Hold_Slots_No_Warning_No_Overflow() // spec #370's ceiling: exactly the slot count stays quiet
     {
         var slots = NewSlots();
@@ -116,7 +116,7 @@ public sealed class AppGatewaySlotsTests
         Assert.Empty(_warnings); // the warning is for "more than 15" — 15 must not fire it
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void More_Than_Fifteen_Nodes_Ride_Slot_0_With_One_Warning()
     {
         var slots = NewSlots();
@@ -145,7 +145,7 @@ public sealed class AppGatewaySlotsTests
         Assert.Single(_warnings); // the warning stays one per session
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(0, null)]
     [InlineData(1023, null)]     // below the slot space
     [InlineData(1024, null)]     // range 0 starts
@@ -189,7 +189,7 @@ public sealed class AppGatewaySlotsTests
         Assert.Equal(node, slots.GatewayForPort(port));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Marks_Per_App_Kind_With_The_Desktop_Suffix_Tolerated_On_Either_Side()
     {
         var slots = NewSlots();
@@ -210,7 +210,7 @@ public sealed class AppGatewaySlotsTests
         Assert.Equal(0x14945, slots.MarkFor("firefox", routes));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Concurrent_Readers_Only_Ever_See_A_Whole_Table()
     {
         var slots = NewSlots();

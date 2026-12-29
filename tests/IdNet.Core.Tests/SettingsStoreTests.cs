@@ -17,7 +17,7 @@ public class SettingsStoreTests
 {
     private static string TempPath() => Path.Combine(Directory.CreateTempSubdirectory("idnet-settings-").FullName, "settings.json");
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Absent_File_Reads_As_Defaults_And_The_First_Save_Writes_The_Pinned_Shape()
     {
         var path = TempPath(); // never written — fresh machine
@@ -34,7 +34,7 @@ public class SettingsStoreTests
         Assert.True(doc.RootElement.GetProperty("settings").GetProperty("x").GetBoolean());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Values_Round_Trip_Across_Reopen()
     {
         var path = TempPath();
@@ -55,7 +55,7 @@ public class SettingsStoreTests
         Assert.Equal("b", second.Get<Dictionary<string, string>>("nested", [])["a"]);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Set_Persists_Atomic_And_A_Planted_Stale_Tmp_Survives_Unadopted()
     {
         var path = TempPath();
@@ -68,7 +68,7 @@ public class SettingsStoreTests
         Assert.Equal("info", doc.RootElement.GetProperty("settings").GetProperty("logLevel").GetString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Corrupt_File_Falls_Back_To_Defaults_But_Its_Bytes_Are_Preserved_For_Forensics()
     {
         var path = TempPath();
@@ -88,7 +88,7 @@ public class SettingsStoreTests
         Assert.Contains("not json at all", File.ReadAllText(path + ".corrupt")); // and the evidence is still there afterwards
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Permission_Denied_File_Falls_Back_To_Defaults_Instead_Of_Crashing_Startup()
     {
         var path = TempPath();
@@ -122,7 +122,7 @@ public class SettingsStoreTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Valid_Json_Of_The_Wrong_Shape_Counts_As_Corrupt()
     {
         var path = TempPath();
@@ -134,7 +134,7 @@ public class SettingsStoreTests
         Assert.True(File.Exists(path + ".corrupt"));                // even shape corruption keeps its bytes — only OUR writes replace them
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Unknown_Future_Keys_Survive_A_Rewrite_Verbatim()
     {
         var path = TempPath();                                      // a document written by a NEWER build, with keys this one ignores
@@ -156,7 +156,7 @@ public class SettingsStoreTests
         Assert.Equal(SettingsStore.CurrentVersion, doc.RootElement.GetProperty("version").GetInt32()); // our writer restamps its own version on save
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Changed_Fires_With_The_Key_After_The_Value_Is_On_Disk()
     {
         var path = TempPath();
@@ -177,7 +177,7 @@ public class SettingsStoreTests
         Assert.Equal(["info", "debug"], onDiskAtFireTime);          // each fire saw ITS OWN value already persisted
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void LogLevel_Property_Round_Trips_As_Canonical_Tokens()
     {
         foreach (var (level, token) in new[]
@@ -197,7 +197,7 @@ public class SettingsStoreTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void LogLevel_Falls_Back_To_Default_On_Garbage_And_Wrong_Type_Values_Read_As_Fallback()
     {
         var path = TempPath();
@@ -213,7 +213,7 @@ public class SettingsStoreTests
         Assert.Equal("error", doc.RootElement.GetProperty("settings").GetProperty("logLevel").GetString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Saved_Settings_File_Is_Born_0600()
     {
         if (OperatingSystem.IsWindows())
@@ -227,7 +227,7 @@ public class SettingsStoreTests
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path)); // #211: born 0600, not the umask's 0644
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Server_Settings_Keys_Round_Trip_Across_Reopen()
     {
         // Spec #236 task 02: the Web settings cards persist through these pinned keys — the file shape is the contract
@@ -261,7 +261,7 @@ public class SettingsStoreTests
         Assert.Null(SettingsStore.Open(path).Get<string?>(SettingsStore.PublicIpPinKey, null));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Retired_Downloads_Keys_Are_Forgotten_And_Dropped_On_The_Next_Save()
     {
         // Spec #461: the server no longer hosts client downloads — a settings.json written before keeps downloadsEnabled /

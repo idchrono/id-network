@@ -21,7 +21,7 @@ public class DesktopWebApiAppBlockKernelSplitTests
 
     private const string KernelSplitBlockReason = LinuxPlatform.KernelSplitBlockReason; // the AC5 wording pin: the test asserts THE platform's sentence, not a copy
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_App_Block_On_A_Kernel_Split_Host_Is_400_Naming_The_Reason()
     {
         // AC1/#285: the Linux cgroup-v2 shape — per-app exit nodes work, the data path names no flow — refuses the row nothing
@@ -40,7 +40,7 @@ public class DesktopWebApiAppBlockKernelSplitTests
         Assert.Equal(KernelSplitBlockReason, routing.GetProperty("appBlockReason").GetString()); // AC3: the reason rides the table's own surface
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_Check_Answers_The_Block_Refusal_For_The_Draft()
     {
         // AC4/#285: the dry run never shows the editor an app→block draft the save would 400 — the reason rides that row's error,

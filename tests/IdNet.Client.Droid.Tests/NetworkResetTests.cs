@@ -7,7 +7,7 @@ namespace IdNet.Tests;
 /// NetworkResetTests (spec #621); the shared reset sequence lives in IdNet.Client.Core.Tests.</summary>
 public sealed class NetworkResetTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Android_Refuses_The_Reset_With_The_Pure_Desktop_Only_Sentence()
     {
         Assert.False(string.IsNullOrWhiteSpace(NetworkResetWhy.DesktopOnly));

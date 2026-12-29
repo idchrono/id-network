@@ -12,7 +12,7 @@ public class ServerRetiredDownloadsCliTests
 {
     private const string Marker = "generated admin code stored here"; // the token-file Warn: startup reached the web listener
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Publish_Release_Is_An_Unknown_Command_With_Exit_2()
     {
         var dir = Path.Combine(Path.GetTempPath(), $"idnet-publish-{Guid.NewGuid():N}");
@@ -23,7 +23,7 @@ public class ServerRetiredDownloadsCliTests
         Assert.Contains("unknown command 'publish-release'", stderr);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Server_Help_Names_No_Release_Hosting()
     {
         var (exit, stdout, _) = await LogLevelConfigTests.RunToExit("idnet-server.dll", ["--help"]);
@@ -33,7 +33,7 @@ public class ServerRetiredDownloadsCliTests
         Assert.DoesNotContain("--dl-dir", stdout);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Retired_Downloads_Inputs_Start_Normally_With_One_Warn_Each()
     {
         var data = Path.Combine(Path.GetTempPath(), $"idnet-retired-dl-{Guid.NewGuid():N}");

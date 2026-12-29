@@ -83,7 +83,7 @@ public class CliHelpTests : IDisposable
 
     // ---- AC 1: peers / doctor print usage on -h/--help and never reach the web ui -------------------------------
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("-h")]
     [InlineData("--help")]
     public async Task Peers_Prints_Its_Usage_On_Help_Without_Reaching_The_Web_Ui(string flag)
@@ -100,7 +100,7 @@ public class CliHelpTests : IDisposable
         Assert.Equal("", error);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("-h")]
     [InlineData("--help")]
     public async Task Doctor_Prints_Its_Usage_On_Help_Without_Running_The_Checks(string flag)
@@ -117,7 +117,7 @@ public class CliHelpTests : IDisposable
 
     // ---- AC 1: the store commands print usage on -h/--help against a store path that stays untouched -------------
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("-h")]
     [InlineData("--help")]
     public void Rules_Prints_Its_Usage_On_Help_And_Creates_No_Store(string flag)
@@ -140,7 +140,7 @@ public class CliHelpTests : IDisposable
     // no case for them, so their args fall through to start-up handling exactly like any unknown command. With an
     // instance ahead of the single-instance gate the run stops at "already running" (exit 1, the ClientHostCliTests
     // bare-run proof) instead of ever reaching a command — and a dispatched command would have exited before the gate.
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("access-rules")]
     [InlineData("port-forwards")]
     public async Task Retired_Store_Commands_Are_Unknown_And_Fall_Through_Usage_Dispatch(string command)

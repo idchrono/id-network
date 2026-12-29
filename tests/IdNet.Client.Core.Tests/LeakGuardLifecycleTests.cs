@@ -172,7 +172,7 @@ public sealed class LeakGuardLifecycleTests
 
     // ---- arm at the press ---------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Connect_Press_Arms_Before_The_Tunnel_Equipment_Touches_The_Kernel()
     {
         using var fx = new Fixture();
@@ -195,7 +195,7 @@ public sealed class LeakGuardLifecycleTests
         Assert.Empty(fx.Platform.ResyncedSets[0]);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void This_Device_Target_Never_Arms()
     {
         using var fx = new Fixture();
@@ -207,7 +207,7 @@ public sealed class LeakGuardLifecycleTests
         Assert.False(fx.LeakGuardFlag());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Arm_Failure_Marks_The_Intent_And_Disconnect_Clears_It()
     {
         // #177 (the incident): Install threw, the lifecycle cleared the desire and the doctor saw a quiet idle pass while
@@ -230,7 +230,7 @@ public sealed class LeakGuardLifecycleTests
 
     // ---- the block survives everything EXCEPT the press of Disconnect --------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Failed_Connect_Keeps_The_Block_Standing()
     {
         using var fx = new Fixture();
@@ -242,7 +242,7 @@ public sealed class LeakGuardLifecycleTests
         Assert.True(fx.LeakGuardFlag());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Teardown_Keeps_The_Block_Disconnect_Clears_It()
     {
         var fx = new Fixture(); // no `using`: the teardown half runs manually below
@@ -263,7 +263,7 @@ public sealed class LeakGuardLifecycleTests
         fx2.Dispose();
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Unverified_Removal_Keeps_The_Flag_Standing_And_A_Later_Event_Retries()
     {
         // Spec #349 (AC3): a removal that does NOT verify is not a restoration — /api/state keeps the guard standing,
@@ -298,7 +298,7 @@ public sealed class LeakGuardLifecycleTests
         Assert.False(fx.LeakGuardFlag());   // VERIFIED → the truth clears
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Reconnect_Drop_Half_Keeps_The_Block_Through_The_Gap()
     {
         // The reconnect banner automates disconnect → connect; the user never said "stop", so the block must never
@@ -320,7 +320,7 @@ public sealed class LeakGuardLifecycleTests
 
     // ---- the live session half -----------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Session_Start_Reconverges_With_The_Live_Tunnel_Interface()
     {
         using var fx = new Fixture();
@@ -360,7 +360,7 @@ public sealed class LeakGuardLifecycleTests
         finally { await server.DisposeAsync(); }
     }
 
-    [Fact] // #449 (AC3): a PartialGuardInstallException at the press KEEPS the arm — the intent reports Armed with the
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // #449 (AC3): a PartialGuardInstallException at the press KEEPS the arm — the intent reports Armed with the
     // error and /api/state reads standing, the Connected edge still re-installs with the live tunnel interface (the
     // retry of the v6 half), and that clean install clears the error. On the pre-fix code the generic catch dropped
     // the profile and the armed flag, so the refresh never ran and the arm-time chain — no tunnel allow — stranded.
@@ -409,7 +409,7 @@ public sealed class LeakGuardLifecycleTests
         finally { await server.DisposeAsync(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Disconnect_Racing_The_Connected_Refresh_Leaves_No_Block()
     {
         // #445 (AC1): the Connected-edge refresh parks INSIDE the guard seam (a slow pfctl, in production) and the
@@ -456,7 +456,7 @@ public sealed class LeakGuardLifecycleTests
         finally { await server.DisposeAsync(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task This_Device_Saved_Mid_Flight_Lifts_Only_At_The_Settled_Edge()
     {
         // #347: the live switch is gone — a saved "this device" no longer lifts a LIVE session's block (the frozen
@@ -482,7 +482,7 @@ public sealed class LeakGuardLifecycleTests
         Assert.Equal(2, fx.Platform.Installs);
     }
 
-    [Fact] // #533: the guard-lift latch let two Removes through — pre-#445 `LiftLeakGuardBlock` checked AND
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // #533: the guard-lift latch let two Removes through — pre-#445 `LiftLeakGuardBlock` checked AND
     // wrote `_guardBlockMayStand` UNLOCKED, so concurrent re-evaluation sources (the routing-Changed and the
     // engine-StateChanged subscriptions, plus every retry of each) could all pass the `!_guardBlockMayStand`
     // check before any wrote it false, and EACH call the seam's Remove — the intermittent 2≠1 failure of the
@@ -519,7 +519,7 @@ public sealed class LeakGuardLifecycleTests
 
     // ---- plan leak-guard-yields-this-device #172: convergence on the "this device" intent -------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Idle_Target_Switch_To_This_Device_Lifts_The_Block_At_Once()
     {
         // Spec AC1/AC2 (idle picker persist, no session, no engine event, no manual re-evaluation): the
@@ -536,7 +536,7 @@ public sealed class LeakGuardLifecycleTests
         Assert.False(fx.LeakGuardFlag());                              // …and /api/state tells the truth
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Press_With_Local_Target_Lifts_Standing_Debris_Once_And_Keeps_Quiet()
     {
         // Spec AC3 (the orphaned-flag hole): a block armed by a predecessor meets the first "this device" press —
@@ -555,7 +555,7 @@ public sealed class LeakGuardLifecycleTests
         Assert.Equal(0, fx.Platform.Installs);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task External_Routing_Edit_To_This_Device_Lifts_The_Block_Back()
     {
         // Spec AC: the hot-reload watcher path (a CLI write / hand edit of routing.json) lifts the standing block too —
@@ -574,7 +574,7 @@ public sealed class LeakGuardLifecycleTests
         Assert.False(fx.LeakGuardFlag());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Tunnel_Target_Repeated_Presses_Never_Remove()
     {
         // Spec AC5: the tunnel-intent posture is untouched — presses and retries under a tunnel target arm, never lift.
@@ -589,7 +589,7 @@ public sealed class LeakGuardLifecycleTests
 
     // ---- spec #319: the start-time reconcile keys on the DESIRE, not just the target -------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Restart_With_A_Wanted_Tunnel_Connection_Keeps_The_Standing_Block()
     {
         // AC: a service start with a wanted connection and the tunnel target never calls the guard's Remove() — the
@@ -606,7 +606,7 @@ public sealed class LeakGuardLifecycleTests
         app2.Dispose();
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Restart_Without_A_Connect_Desire_Lifts_The_Standing_Block_Once()
     {
         // AC: ConnectionState.ConnectOnStart == false while a block stands → one Remove() + the reason line. Real
@@ -640,7 +640,7 @@ public sealed class LeakGuardLifecycleTests
 
     // ---- #416: the exit-node role NEVER guards ----------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Exit_Role_Press_Never_Arms()
     {
         // AC: a connect press in the exit-node role on a guard-capable platform that supports the role never calls the
@@ -659,7 +659,7 @@ public sealed class LeakGuardLifecycleTests
         Assert.False(fx.LeakGuardFlag());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Exit_Role_Press_Lifts_Standing_Debris_Once()
     {
         // AC: the same press with a block standing from before CONVERGES (#172 posture, now keyed on the role): exactly
@@ -680,7 +680,7 @@ public sealed class LeakGuardLifecycleTests
         Assert.Equal(0, fx.Platform.Installs);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Exit_Role_Refused_By_The_Platform_Leaves_No_Block()
     {
         // AC (the Windows/OpenWrt shape): ExitNodeUnsupported set → the press returns the engine's refusal and the guard
@@ -698,7 +698,7 @@ public sealed class LeakGuardLifecycleTests
         Assert.False(fx.LeakGuardFlag());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Restart_In_Exit_Role_Lifts_The_Standing_Block_Once()
     {
         // AC: a start in the exit role with a STANDING connect desire (tunnel target) — the role never guards, so the
@@ -720,7 +720,7 @@ public sealed class LeakGuardLifecycleTests
 
     // ---- issue #490: the leak-guard opt-in (off by default) ---------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Leak_Guard_Disabled_Never_Arms()
     {
         // AC: a fresh desktop install reads leakGuard off — the press installs no guard (no Install, no /api/state flag),
@@ -738,7 +738,7 @@ public sealed class LeakGuardLifecycleTests
         Assert.False(fx.LeakGuardFlag());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Toggle_On_Arms_At_The_Connect_Press()
     {
         // AC: toggling leak guard on in settings, then Connect — the block installs before the dial, /api/state.leakGuard true.
@@ -757,7 +757,7 @@ public sealed class LeakGuardLifecycleTests
         Assert.True(fx.LeakGuardFlag());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Idle_Toggle_Off_Lifts_The_Standing_Block()
     {
         // AC: idle with a standing block (debris from a crashed guarded run), toggling off lifts it via the verified
@@ -775,7 +775,7 @@ public sealed class LeakGuardLifecycleTests
         Assert.False(fx.LeakGuardFlag());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Mid_Session_Toggle_Off_Is_Frozen_At_Connect()
     {
         // AC: with the guard enabled and a live session, toggling off does NOT lift the running session's block (the
@@ -821,7 +821,7 @@ public sealed class LeakGuardLifecycleTests
         finally { await server.DisposeAsync(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Android_Always_On_Arms_Regardless_Of_The_Setting()
     {
         // AC: Android implements the guard as the blocking VpnService itself — the toggle is hidden and Connect always
@@ -845,7 +845,7 @@ public sealed class LeakGuardLifecycleTests
         Assert.True(fx.LeakGuardFlag());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Android_Always_On_State_Reports_The_Hidden_Toggle_Reason()
     {
         // AC: the always-on capability projects to the GetState seam as platform.leakGuard false + leakGuardReason — the

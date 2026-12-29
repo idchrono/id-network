@@ -18,15 +18,15 @@ public class SelfUpdateInstallTests : IDisposable
 
     // ---- macOS: label + kickstart construction (pure) and the shared replace mechanics ---------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Launch_Daemon_Label_Follows_The_Installer_Script() =>
         Assert.Equal("network.idnet.mac", MacPlatform.LaunchDaemonLabel); // the product installer installs the daemon under exactly this label — kickstart must address it or restart a ghost
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Kickstart_Command_Kills_And_Restarts_The_System_Daemon() =>
         Assert.Equal("kickstart -k system/network.idnet.mac", MacPlatform.KickstartCommand(MacPlatform.LaunchDaemonLabel)); // launchctl arguments: kill the running job (SIGTERM → our graceful handler) and start it again from the plist
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(true)]
     [InlineData(false)]
     public void Mac_Restart_Plan_Follows_The_Daemon_Active_State(bool daemonActive)
@@ -46,7 +46,7 @@ public class SelfUpdateInstallTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Mac_Install_Replaces_At_The_Target_And_Plans_Kickstart() // real file ops on a throwaway dir; the replace mechanics are OS-neutral, so they run off-macOS too — restart recorded through the seam
     {
         var exe = Path.Combine(_dir, "idnet-client-mac");

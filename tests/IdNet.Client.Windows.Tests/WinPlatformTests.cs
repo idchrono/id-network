@@ -20,7 +20,7 @@ public class WinPlatformTests
 
     // ---- what Windows cannot do is refused BY NAME, not silently no-oped ------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Exit_Node_Is_Refused_With_A_Reason()
     {
         Assert.NotNull(Platform.ExitNodeUnsupported);
@@ -28,7 +28,7 @@ public class WinPlatformTests
         Assert.Throws<PlatformNotSupportedException>(() => Platform.SetupExitNodeNat());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Connect_As_An_Exit_Node_Is_Refused_Before_Any_Kernel_Call()
     {
         var app = NewApp(out _);
@@ -44,7 +44,7 @@ public class WinPlatformTests
 
     // ---- full tunnel needs the server IP (Windows has no fwmark/SO_MARK to exempt idnet's own traffic) --
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Full_Tunnel_Refuses_Without_ServerIp()
     {
         var routing = new TunnelRouting("idnet", null, IPAddress.Parse("100.64.3.4"), null);
@@ -53,7 +53,7 @@ public class WinPlatformTests
         Assert.Contains("server IP", ex.Message);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Routing_A_Refused_When_This_Process_Never_Created_The_Adapter()
     {
         var routing = new TunnelRouting("somebody-elses-tun", IPAddress.Parse("203.0.113.10"), IPAddress.Parse("100.64.3.4"), null);
@@ -61,14 +61,28 @@ public class WinPlatformTests
         Assert.Throws<Exception>(() => Platform.SetupFullTunnel(routing)); // _tun is null here — the LUID guard fires first
     }
 
-    [Fact]
-    public void Teardown_Is_Best_Effort_And_Never_Throws() =>
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void Teardown_Is_Best_Effort_And_Never_Throws() => // meaningfulness: the assertion is the absence of a throw — full-tunnel teardown is best-effort by contract
         Platform.TeardownFullTunnel(new TunnelRouting("idnet", null, null, ["192.168.1.0/24"])); // no LUID needed: routes match by destination
 
-    [Fact]
-    public void Cleanup_Routing_Is_Best_Effort_And_Never_Throws() => Platform.CleanupRouting(); // crash recovery calls it unconditionally
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void Cleanup_Routing_Is_Best_Effort_And_Never_Throws() // crash recovery calls it unconditionally
+    {
+        var drained = 0;
+        Platform.CarveDrain = () => drained++; // record the sweep's carve drain instead of touching the firewall store
+        try
+        {
+            Platform.CleanupRouting();
+        }
+        finally
+        {
+            Platform.CarveDrain = null; // the production seam back for the next test
+        }
 
-    [Fact]
+        Assert.Equal(1, drained); // the unconditional sweep ran through to the carve drain — it did not return early without doing its job
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Cleanup_Routing_Drains_The_Carve_Out_Group_Through_Its_Seam()
     {
         if (OperatingSystem.IsWindows())
@@ -85,10 +99,10 @@ public class WinPlatformTests
 
     // ---- local-exit routing + system-DNS redirection: now supported, refused only where a session is missing --
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Local_Exit_Is_Supported_By_Name() => Assert.Null(Platform.LocalExitUnsupported); // plan desktop-platform-parity: per-/32 forward entries on the Wintun vs physical LUIDs
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Per_Destination_Routes_Refuse_Before_Any_Kernel_Call_Without_A_Session()
     {
         var ex = Assert.Throws<Exception>(() => Platform.AddDirectRoute(IPAddress.Parse("93.184.216.34"))); // no captured egress — the guard fires before any iphlpapi call (safe off-Windows)
@@ -98,26 +112,35 @@ public class WinPlatformTests
         Assert.Contains("active session", ex2.Message);
     }
 
-    [Fact]
-    public void Per_Destination_Route_Removal_Is_Best_Effort_And_Never_Throws()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void Per_Destination_Route_Removal_Is_Best_Effort_And_Never_Throws() // meaningfulness: the assertion is the absence of a throw — per-destination route removal is best-effort by contract
     {
         Platform.RemoveDirectRoute(IPAddress.Parse("93.184.216.34")); // destination-matched delete needs no stored state — crash recovery calls these with none
         Platform.RemoveTunnelRoute(IPAddress.Parse("93.184.216.34"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Install_Global_Tunnel_Default_Refuses_Without_A_Session() => // live switch only: the server IP + adapter LUID are captured at setup
         Assert.Throws<Exception>(() => Platform.InstallGlobalTunnelDefault());
 
-    [Fact]
-    public void Remove_Global_Tunnel_Default_Is_Best_Effort_And_Never_Throws() =>
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void Remove_Global_Tunnel_Default_Is_Best_Effort_And_Never_Throws() => // meaningfulness: the assertion is the absence of a throw — removing the global tunnel default is best-effort (quiet no-ops with no context)
         Platform.RemoveGlobalTunnelDefault(); // null context = never connected → quiet no-ops, even off-Windows (the P/Invoke layer swallows its own failures)
 
-    [Fact]
-    public void Local_Exit_Base_Needs_No_Kernel_Work_And_Survives_Off_Platforms() =>
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void Local_Exit_Base_Needs_No_Kernel_Work_And_Survives_Off_Platforms()
+    {
         Platform.SetupLocalExitBase(new TunnelRouting("idnet", null, IPAddress.Parse("100.64.3.4"), ["192.168.1.0/24"])); // without a /1 split everything already exits directly; the egress capture is skipped when there is no server IP
 
-    [Fact]
+        // The base installed no kernel state and captured no egress: the platform is exactly as session-less as before —
+        // the live switch and the direct routes still refuse for want of a session.
+        var ex = Assert.Throws<Exception>(() => Platform.InstallGlobalTunnelDefault());
+        Assert.Contains("active session", ex.Message);
+        var ex2 = Assert.Throws<Exception>(() => Platform.AddDirectRoute(IPAddress.Parse("93.184.216.34")));
+        Assert.Contains("active session", ex2.Message);
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Dns_Redirection_Refuses_Off_Windows_By_Name()
     {
         if (OperatingSystem.IsWindows())
@@ -128,11 +151,11 @@ public class WinPlatformTests
         Assert.Throws<PlatformNotSupportedException>(() => Platform.SetupDnsRedirect(53)); // adapter-DNS override needs the IP Helper API + the external write tool — the OS gate fires before any state file is touched
     }
 
-    [Fact]
-    public void Teardown_Dns_Redirection_Is_A_No_Op_Off_Windows_And_Never_Throws() =>
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void Teardown_Dns_Redirection_Is_A_No_Op_Off_Windows_And_Never_Throws() => // meaningfulness: the assertion is the absence of a throw — DNS-redirection teardown is a no-op off-Windows by contract
         Platform.TeardownDnsRedirect(); // best-effort by contract: no state file → nothing to do, on any platform
 
-    [Fact] // spec #373
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // spec #373
     public void Add_Carve_Allow_Refuses_Off_Windows_By_Name()
     {
         if (OperatingSystem.IsWindows())
@@ -143,8 +166,8 @@ public class WinPlatformTests
         Assert.Throws<PlatformNotSupportedException>(() => Platform.AddCarveAllow(IPAddress.Parse("203.0.113.9"))); // the OS gate fires before any spawn — same shape as Install
     }
 
-    [Fact] // spec #373
-    public void Remove_Carve_Allow_Never_Throws_Off_Windows()
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // spec #373
+    public void Remove_Carve_Allow_Never_Throws_Off_Windows() // meaningfulness: the assertion is the absence of a throw — carve-allow removal is a silent no-op off-Windows by contract
     {
         if (OperatingSystem.IsWindows())
         {
@@ -154,7 +177,7 @@ public class WinPlatformTests
         Platform.RemoveCarveAllow(IPAddress.Parse("203.0.113.9")); // silent no-op by contract — crash recovery and the router call these with nothing installed
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Is_Elevated_Agrees_With_The_Token_Predicate_Authority()
     {
         if (!OperatingSystem.IsWindows())
@@ -173,7 +196,7 @@ public class WinPlatformTests
 
     // ---- the shared web UI asks the platform what it can do ------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void State_Reports_The_Platform_Capabilities_To_The_Shared_Ui()
     {
         var app = NewApp(out _);

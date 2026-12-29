@@ -12,7 +12,7 @@ public class DirectoryOverlapTests
     private static readonly string Root = Path.Combine(Path.GetTempPath(), "idnet-overlap-fixture");
     private static readonly string Data = Path.Combine(Root, "idnet");
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Installer_Layout_Is_Disjoint()
     {
         Assert.Null(DirectoryOverlap.Describe(Data, Path.Combine(Data, "backups")));     // default backup dir <data>/backups (inside the data dir is allowed)
@@ -20,7 +20,7 @@ public class DirectoryOverlapTests
         Assert.Null(DirectoryOverlap.Describe(Data, null));                               // backups not wired
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Shared_String_Prefix_Is_Not_Containment_But_A_Trailing_Separator_Is_The_Same_Dir()
     {
         var sibling = Path.Combine(Root, "idnet-backups");
@@ -31,14 +31,14 @@ public class DirectoryOverlapTests
         Assert.False(DirectoryOverlap.IsSameOrAncestor(Path.Combine(Data, "backups"), Data));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Paths_Compare_Case_Insensitively_Only_On_Windows()
     {
         var upper = Data.ToUpperInvariant();
         Assert.Equal(OperatingSystem.IsWindows(), DirectoryOverlap.IsSameOrAncestor(upper, Path.Combine(Data, "backups")));
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(false)] // the data dir itself
     [InlineData(true)]  // one of its parents
     public void A_Backup_Dir_Covering_The_Data_Dir_Is_Named(bool parent)

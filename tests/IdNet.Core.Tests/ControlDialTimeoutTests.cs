@@ -24,7 +24,7 @@ public sealed class ControlDialTimeoutTests
     /// timeout + margin naming the endpoint and the timeout — and the loop proceeds to the next attempt instead of
     /// parking on the failed one. The first dial is the real connect, so the node registers and the redial loop arms;
     /// after that the fixture server dies inside the live session, exactly the #379 incident shape.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Never_Completing_Dial_Fails_Within_The_Deadline_Naming_Endpoint_And_Timeout_And_The_Loop_Keeps_Redialling()
     {
         var fx = MeshServerFixture.Create();
@@ -105,7 +105,7 @@ public sealed class ControlDialTimeoutTests
     /// narrates it and the loop returns) — never the descriptive timeout. Pins the
     /// <c>when (!ct.IsCancellationRequested)</c> filter against a regression that would turn every shutdown mid-dial
     /// into a "the endpoint never accepted the connection" failure.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Shutdown_Cancel_During_The_Dial_Stays_A_Cancel_Not_A_Timeout()
     {
         var fx = MeshServerFixture.Create();

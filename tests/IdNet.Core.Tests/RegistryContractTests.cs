@@ -10,7 +10,7 @@ public class RegistryContractTests
     private static DeviceStatus Dev(string nodeId, string name, string ip) =>
         new(nodeId, name, ip, Online: true, DateTime.UtcNow);
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("home-net", true)]
     [InlineData("default", true)]
     [InlineData("a", true)]
@@ -22,14 +22,14 @@ public class RegistryContractTests
     public void IsSafeLabel_enforces_dns_label_rules(string s, bool expected) =>
         Assert.Equal(expected, NetworkInfo.IsSafeLabel(s));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Fresh_registry_reads_are_empty_not_throwing()
     {
         var r = new InMemoryNetworkRegistry();
         Assert.Empty(r.GetDevices());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Upsert_fires_joined_once_then_updates_are_silent()
     {
         var r = new InMemoryNetworkRegistry();
@@ -44,7 +44,7 @@ public class RegistryContractTests
         Assert.Equal("aa", e.NodeIdHex);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Remove_fires_left_with_last_snapshot_once()
     {
         var r = new InMemoryNetworkRegistry();
@@ -60,7 +60,7 @@ public class RegistryContractTests
         Assert.Equal(("alice-laptop", "100.64.1.2"), (e.Name, e.OverlayIp)); // last known labels for the toast
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Resolve_is_case_insensitive_and_only_for_registered_members()
     {
         var r = new InMemoryNetworkRegistry();

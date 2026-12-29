@@ -134,7 +134,7 @@ public class RestoreCommandTests : IDisposable
         return (code, stdout.ToString(), stderr.ToString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Restores_the_archive_and_keeps_a_safety_copy()
     {
         var data = DataDir();
@@ -163,7 +163,7 @@ public class RestoreCommandTests : IDisposable
         Assert.DoesNotContain("restored-key", stdout, StringComparison.Ordinal); // the credential dump is never echoed
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Non_root_refuses_and_touches_nothing()
     {
         var runner = new HybridRunner();
@@ -177,7 +177,7 @@ public class RestoreCommandTests : IDisposable
         Assert.Empty(runner.Calls);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_missing_unit_refuses_unless_data_is_explicit()
     {
         var runner = new HybridRunner();
@@ -195,7 +195,7 @@ public class RestoreCommandTests : IDisposable
         Assert.DoesNotContain(runner.Systemctl(), c => c[0] is "stop" or "start");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_corrupt_archive_fails_the_probe_before_any_service_call()
     {
         var runner = new HybridRunner();
@@ -210,7 +210,7 @@ public class RestoreCommandTests : IDisposable
         Assert.DoesNotContain(runner.Systemctl(), c => c[0] is "stop" or "start");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Dry_run_prints_the_steps_and_changes_nothing()
     {
         var runner = new HybridRunner();
@@ -227,7 +227,7 @@ public class RestoreCommandTests : IDisposable
         Assert.Empty(Directory.GetFiles(data));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void An_archive_member_that_would_escape_the_data_dir_is_refused()
     {
         var runner = new HybridRunner();
@@ -243,7 +243,7 @@ public class RestoreCommandTests : IDisposable
         Assert.DoesNotContain(runner.Calls, c => c.File == "tar" && c.Args[0] == "-xzf");
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("ok/file", true)]
     [InlineData("./ok/file", true)]
     [InlineData("2026/state.json", true)]
@@ -256,7 +256,7 @@ public class RestoreCommandTests : IDisposable
         Assert.Equal(expected, RestoreCommand.IsSafeArchiveMember(member));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_failed_chown_is_reported_as_a_note_not_silently_swallowed()
     {
         var runner = new HybridRunner { FailChown = true };
@@ -269,7 +269,7 @@ public class RestoreCommandTests : IDisposable
         Assert.Contains("could not chown", stdout, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_service_that_does_not_stay_running_fails_the_restore()
     {
         // #444: the data landed, but the unit crash-loops within the settle window — the second systemctl show sample
@@ -295,7 +295,7 @@ public class RestoreCommandTests : IDisposable
         Assert.Contains("data.pre-restore-2026.11.15-163000", stderr, StringComparison.Ordinal); // the safety copy is named
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Parser_maps_flags_and_requires_an_archive()
     {
         var (options, error) = RestoreCommand.Parse(["restore", "/srv/backup.tar.gz", "--data", "/srv/data", "--unit", "custom", "--dry-run"]);
@@ -316,7 +316,7 @@ public class RestoreCommandTests : IDisposable
 
     // ---- #277: a restore never leaves a secret world-readable and never runs tar as owner/permission-preserving ----
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Restore_Ends_The_Secrets_0600_And_The_Data_Dir_0700_Even_From_Old_0644_Archives()
     {
         if (OperatingSystem.IsWindows())
@@ -338,7 +338,7 @@ public class RestoreCommandTests : IDisposable
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(data)); // 0700 territory
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Fresh_Data_Dir_Born_By_The_Restore_Is_0700()
     {
         if (OperatingSystem.IsWindows())
@@ -381,7 +381,7 @@ public class RestoreCommandTests : IDisposable
         return path;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_symlink_member_with_a_relative_escaping_target_is_refused_before_extraction()
     {
         var runner = new HybridRunner();
@@ -399,7 +399,7 @@ public class RestoreCommandTests : IDisposable
         Assert.DoesNotContain(runner.Calls, c => c.File == "tar" && c.Args[0] == "-xzf");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_symlink_to_an_absolute_target_is_refused()
     {
         var runner = new HybridRunner();
@@ -412,7 +412,7 @@ public class RestoreCommandTests : IDisposable
         Assert.Contains("refusing to restore", stderr, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_hardlink_member_is_refused()
     {
         var runner = new HybridRunner();
@@ -426,7 +426,7 @@ public class RestoreCommandTests : IDisposable
         Assert.DoesNotContain(runner.Calls, c => c.File == "tar" && c.Args[0] == "-xzf");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Dry_run_reports_a_type_hostile_archive_instead_of_previewing_it()
     {
         var runner = new HybridRunner();
@@ -441,7 +441,7 @@ public class RestoreCommandTests : IDisposable
         Assert.DoesNotContain("systemctl stop", stdout, StringComparison.Ordinal);
     }
 
-    [Theory] // the listing-parser level: real GNU tar -tvzf shapes for every type letter
+    [Theory(Timeout = TestTimeouts.DefaultMs)] // the listing-parser level: real GNU tar -tvzf shapes for every type letter
     [InlineData("-rw-r--r-- root/root 12 2026-01-01 00:00 ./server-key.json", true)]
     [InlineData("drwxr-xr-x root/root 0 2026-01-01 00:00 ./", true)]
     [InlineData("-rw-rw-r-- idc/idc 2 2026-11-20 03:55 ./a -> b", true)] // a plain file whose NAME carries the arrow shape

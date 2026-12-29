@@ -17,7 +17,7 @@ public sealed class ExitRttProbeTests
     /// <summary>Full round trip on the relay-only mesh: the request reaches the gateway's "kernel" as an echo from the
     /// client's own overlay IP, the kernel answer becomes a plausible sample ring naming that gateway, and the client's
     /// stack never sees the reply.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Exit_Rtt_Accumulates_Samples_And_The_Reply_Never_Reaches_The_Host()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -77,8 +77,8 @@ public sealed class ExitRttProbeTests
     /// <summary>#347: the effective gateway is frozen per session — each session's ring claims its own node, and the
     /// reconnect that carries a changed target starts a FRESH ring: avg/jitter restarting proves the old samples died
     /// with the old session, and the old node never reappears in the new snapshot.</summary>
-    [Fact]
-    public async Task Exit_Rtt_Retargets_When_The_Effective_Gateway_Changes()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Exit_Rtt_Retargets_When_The_Effective_Gateway_Changes() // meaningfulness: asserts via WaitUntilAsync/Wait.SettleAsync outcome waits (each throws when its ceiling passes with the condition unmet)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         await using var fx = MeshServerFixture.Create();
@@ -118,7 +118,7 @@ public sealed class ExitRttProbeTests
     }
 
     /// <summary>No advertised gateway → no probes, and the snapshot is null: nothing may be measured or claimed.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Exit_Rtt_Is_Null_Without_A_Gateway()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -134,7 +134,7 @@ public sealed class ExitRttProbeTests
 
     /// <summary>The silent roles: an exit-role node (advertising, even with a full tunnel set) and a non-tunnel client
     /// both sit on the mesh next to an answering gateway and never send it a probe — and report no RTT.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Role_And_Non_Tunnel_Nodes_Do_Not_Probe()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));

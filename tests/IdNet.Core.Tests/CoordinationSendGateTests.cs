@@ -14,7 +14,7 @@ namespace IdNet.Tests;
 /// acquire still succeeds.</summary>
 public class CoordinationSendGateTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Cancelled_Gate_Wait_In_Register_Propagates_And_Leaves_The_Gate_Unacquired()
     {
         var lines = new ConcurrentQueue<string>(); // the server's always-on channel: its last-resort handler catch logs any fault that escapes a connection task

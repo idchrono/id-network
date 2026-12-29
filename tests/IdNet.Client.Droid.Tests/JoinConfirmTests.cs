@@ -9,7 +9,7 @@ namespace IdNet.Tests;
 /// JoinConfirm, linked into this assembly like ApkUpdate.cs.</summary>
 public class JoinConfirmTests
 {
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("http://vps.example.com:8787/join/AbCdef1234567890123456/config", "vps.example.com:8787")] // the join page's real shape — port matters
     [InlineData("https://net.example/join/abc/config", "net.example")]                                        // default port is not repeated
     [InlineData("http://192.168.1.42:7443/cfg.json", "192.168.1.42:7443")]                                    // plain config urls too
@@ -17,7 +17,7 @@ public class JoinConfirmTests
     public void HostOf_Names_The_Target(string url, string expected)
         => Assert.Equal(expected, JoinConfirm.HostOf(url));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Body_Names_The_Host_And_Keeps_The_Token_Out()
     {
         const string url = "http://vps.example.com:8787/join/AbCdef1234567890123456/config";

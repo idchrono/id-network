@@ -10,7 +10,7 @@ namespace IdNet.Tests;
 /// /dev/net/tun needs a module-less host, so that end-to-end case is a manual check.</summary>
 public class TunOpenErrorTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void CreateTun_ReportsTheErrnoTranslatedHint_NotTheBlanketRootSuffix()
     {
         if (!OperatingSystem.IsLinux()) { return; } // real Linux platform integration; the suite also runs elsewhere

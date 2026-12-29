@@ -47,7 +47,7 @@ public class DiagnosticsApiTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Second_Concurrent_Run_Maps_To_409()
     {
         var blocker = new BlockingCheck();
@@ -96,7 +96,7 @@ public class DiagnosticsApiTests
             => Task.FromResult(new DiagCheckResult(Id, Layer, Title, Verdict, "scripted", null, 0));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Progress_Fires_Once_Per_Check_Including_Blocked_Skips()
     {
         var seen = new List<(string CheckId, DiagStatus Status)>();
@@ -117,7 +117,7 @@ public class DiagnosticsApiTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void EventStreams_DiagProgressFrame_Is_Tiny_CamelCase()
     {
         using var doc = JsonDocument.Parse(EventStreams.DiagProgressJson(new DiagProgress("run-1", "mesh-dns", DiagStatus.Warn)));
@@ -126,7 +126,7 @@ public class DiagnosticsApiTests
 
     // ---- end-to-end through the desktop adapter ----------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Run_Pushes_Progress_Frames_Onto_The_Sse_Channel()
     {
         using var fx = new Fixture();
@@ -168,7 +168,7 @@ public class DiagnosticsApiTests
         Assert.Equal(report.RootElement.GetProperty("runId").GetString(), frameRunId.GetString()); // …and it IS the report's runId
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Last_Report_Served_From_Cache_After_A_Run()
     {
         using var fx = new Fixture();
@@ -192,7 +192,7 @@ public class DiagnosticsApiTests
         Assert.Equal(runId, last.RootElement.GetProperty("runId").GetString()); // GET last replays the cached report verbatim
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Diag_Routes_Reject_Unauthorized_Like_Every_Other_Area()
     {
         using var fx = new Fixture();
@@ -205,7 +205,7 @@ public class DiagnosticsApiTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Report_Downloads_As_Markdown_Attachment_And_Rejects_Unauthorized()
     {
         // plan #171: the one-file AI-ready report route — same auth wall as every diag route, an honest Markdown
@@ -231,7 +231,7 @@ public class DiagnosticsApiTests
         Assert.Contains("not probeable", body, StringComparison.Ordinal); // the test platform implements no diagnostics seam
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Registry_Appends_The_Diagnostics_Then_Temp_Areas_At_The_End_Of_All()
     {
         var paths = ClientApiRegistry.All.Select(r => $"{r.Method} {r.Path}").ToList();
@@ -246,7 +246,7 @@ public class DiagnosticsApiTests
 
     // ---- spec #337: the network-settings reset action over the real route pipeline --------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Reset_Idle_Runs_The_Shared_Sequence_And_Pins_The_State_Capability()
     {
         var platform = new ResetPlatform();
@@ -274,7 +274,7 @@ public class DiagnosticsApiTests
         Assert.False(capability.TryGetProperty("networkResetReason", out _));    // …so no reason key rides the wire
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Reset_While_Connecting_Is_Refused_With_No_Drain()
     {
         var platform = new ResetPlatform();
@@ -291,7 +291,7 @@ public class DiagnosticsApiTests
         Assert.Empty(platform.Calls); // a refusal never touches the host's routing
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Reset_While_Connected_Is_Refused_With_No_Drain()
     {
         var platform = new ResetPlatform();
@@ -320,7 +320,7 @@ public class DiagnosticsApiTests
         await fx.App.Engine.DisconnectAsync(); // before the server fixture goes away
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Reset_While_A_Connect_Desire_Stands_Is_Refused_With_No_Drain()
     {
         var platform = new ResetPlatform();
@@ -334,7 +334,7 @@ public class DiagnosticsApiTests
         Assert.Empty(platform.Calls);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Reset_On_A_Host_That_Cannot_Reset_Carries_The_Reason()
     {
         var platform = new ResetPlatform { Unavailable = "network settings reset is desktop-only — VpnService owns the tunnel routes" };
@@ -352,7 +352,7 @@ public class DiagnosticsApiTests
         Assert.Equal(platform.Unavailable, capability.GetProperty("networkResetReason").GetString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Reset_With_Leftovers_Names_The_Administrator_Remedy()
     {
         var platform = new ResetPlatform { Leftovers = true };
@@ -368,7 +368,7 @@ public class DiagnosticsApiTests
         Assert.Contains("administrator rights", detail, StringComparison.OrdinalIgnoreCase);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Reset_Lifts_A_Standing_Guard_And_Pushes_A_State_Frame()
     {
         var platform = new ResetPlatform();
@@ -428,7 +428,7 @@ public class DiagnosticsApiTests
         Assert.False(state.RootElement.GetProperty("leakGuard").GetBoolean()); // /api/state agrees with the pushed frame
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Reset_With_An_Unverified_Removal_Keeps_The_Retry_Contract_Honest()
     {
         // Spec #349 F1 pin: the reset path converges the #172 latch from the VERIFIED removal result ALONE — a reset whose
@@ -469,7 +469,7 @@ public class DiagnosticsApiTests
 
     /// <summary>Spec #337 F1: one gate between the reset and every connect press — a connect that arrives while the
     /// blocking drain runs waits for it, then dials a host the drain already cleaned.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Reset_Serializes_Against_A_Concurrent_Connect_Press()
     {
         var drainEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

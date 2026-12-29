@@ -19,7 +19,7 @@ public class TempFilesTests : IDisposable
 
     // ---- selection: pattern, type, recursive sizing --------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Inspect_SelectsByPatternAndType_AndSumsDirectoriesRecursively()
     {
         var week = TimeSpan.FromHours(2);
@@ -49,7 +49,7 @@ public class TempFilesTests : IDisposable
 
     // ---- the stale window is strict and rides the injected clock --------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void StaleWindow_IsStrict_OnTheCallersClock()
     {
         var now = new DateTimeOffset(2030, 5, 5, 12, 0, 0, TimeSpan.Zero); // a fixed clock: the window boundary is exact, not timing-luck
@@ -70,7 +70,7 @@ public class TempFilesTests : IDisposable
 
     // ---- live paths are skipped exactly, by path, whatever their age ----------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void LivePaths_SkipIsExact_PrefixSiblingsStillGo()
     {
         var live = Write("idnet-update-a", 4, TimeSpan.FromHours(2));
@@ -88,7 +88,7 @@ public class TempFilesTests : IDisposable
 
     // ---- file trouble is reported, never thrown -------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Clean_CollectsUndeletableEntries_PerEntry_WithoutThrowing()
     {
         if (OperatingSystem.IsWindows())

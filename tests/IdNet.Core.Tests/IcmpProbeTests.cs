@@ -11,7 +11,7 @@ public class IcmpProbeTests
     private static readonly IPAddress Self = new(new byte[] { 100, 64, 0, 5 });
     private static readonly IPAddress Peer = new(new byte[] { 100, 64, 0, 9 });
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void PeerRequest_IsValidIpv4Icmp_FromOurOwnSrc_WithPeerMagic()
     {
         var pkt = IcmpProbe.BuildPeerEchoRequest(Self, Peer).AsSpan();
@@ -30,7 +30,7 @@ public class IcmpProbeTests
         Assert.True(IcmpChecksumIpHeaderSum(pkt.ToArray())); // and so does the IP header checksum
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void PeerKernelReply_IsRecognized_ButOnlyFromTheProbedPeer()
     {
         var reply = IcmpProbe.BuildPeerKernelReply(Peer, Self).AsSpan();
@@ -44,7 +44,7 @@ public class IcmpProbeTests
         Assert.False(IcmpProbe.IsPeerEchoReply(other.AsSpan()));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void SelfTestAndPeerProbes_NeverMatchEachOther()
     {
         Assert.False(IcmpProbe.IsPeerEchoReply(IcmpProbe.BuildKernelReply(Self).AsSpan()));

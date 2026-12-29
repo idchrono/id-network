@@ -15,7 +15,7 @@ namespace IdNet.Tests;
 [Collection("engine-session")] // runs a real Engine/DesktopApp but shares no process-wide static (spec #617 inventory) — the engine-only lane
 public sealed class ExitNatSessionTeardownTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Ending_an_exit_role_session_tears_the_nat_down_and_a_reconnect_reconverges()
     {
         await using var fx = MeshServerFixture.Create();
@@ -40,7 +40,7 @@ public sealed class ExitNatSessionTeardownTests
         finally { DisposeApp(app, dir); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_full_tunnel_session_never_touches_the_exit_nat()
     {
         await using var fx = MeshServerFixture.Create();

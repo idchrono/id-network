@@ -51,7 +51,7 @@ public sealed class MeshNodeLocalEgressTests
         new("local-app-overlay", 6, LocalAppPort, StrayOverlay, Via.Selection, Via.Selection),      // nor is the overlay space
     ];
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(true)]
     [InlineData(false)]
     public async Task Local_Verdicts_Are_Reflected_Only_While_The_Sink_Is_Wired(bool withEgress)
@@ -110,7 +110,7 @@ public sealed class MeshNodeLocalEgressTests
     /// replaces it; a dead default node falls through to the first gateway. #347: the preference is no longer switched live —
     /// the scenarios ride the same tail slot through the policy's default (the closure reads it per packet; the engine freezes
     /// it at connect). Switched live on one client — the closures read the policy per packet.</summary>
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(true)]
     [InlineData(false)]
     public async Task A_Local_Default_Reflects_Unmatched_Traffic(bool withEgress)
@@ -169,7 +169,7 @@ public sealed class MeshNodeLocalEgressTests
     /// <summary>Only the first fragment carries the ports the hook reads: when it gets a local verdict (its app's, or a local rule's),
     /// the later fragments of that datagram are reflected too; a datagram with another verdict, and later fragments whose first
     /// fragment never came by, take the usual order.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fragments_Follow_A_Local_First_Fragment()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -227,7 +227,7 @@ public sealed class MeshNodeLocalEgressTests
     // MeshNode is Core's code and those two need no Client.Core fixture); what remains here steers through the
     // Engine-shaped IpDomainMap/Gateway fixtures, whose subject is the client's routing wiring.
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Local_Sentinel_Is_The_Clients_Gateway_Local()
     {
         Assert.Equal(Gateway.Local, MeshNode.LocalGatewayId); // the hooks hand over the client's value; the node compares to its own

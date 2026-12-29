@@ -96,7 +96,7 @@ public sealed class CleanupRoutingCommandTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Cleanup_Routing_Runs_The_Drain_Then_Lifts_The_Guard()
     {
         var platform = new GuardOnlyHost();
@@ -108,7 +108,7 @@ public sealed class CleanupRoutingCommandTests
         Assert.Contains("left behind removed.", output);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Keep_Leak_Guard_Runs_Only_The_Routing_Half()
     {
         var platform = new GuardOnlyHost();
@@ -120,7 +120,7 @@ public sealed class CleanupRoutingCommandTests
         Assert.Contains("--keep-leak-guard", output); // the kept guard says so — not a silent "removed everything"
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Guard_Only_Leftovers_Exit_Zero_Under_Keep_Leak_Guard()
     {
         // The Linux ExecStopPost case: the ONLY idnet state left is the guard chains — a --keep-leak-guard run leaves
@@ -133,7 +133,7 @@ public sealed class CleanupRoutingCommandTests
         Assert.DoesNotContain("sudo", error);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Plain_Run_Still_Exits_One_When_Its_Guard_Removal_Was_Not_Permitted()
     {
         // CleanupLeakGuardDebris is best-effort: on a host where the guard survives the run (the unprivileged case),
@@ -147,7 +147,7 @@ public sealed class CleanupRoutingCommandTests
         Assert.Contains(NetworkReset.LeftoversDetail, error); // spec #337 F2: the verdict's own sentence rides a separate stderr line
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Throwing_Drain_Prints_Its_Message_Beside_The_Sudo_Hint()
     {
         // Spec #337 F2: NetworkReset.Run turns the boundary fault into a result — the CLI must not swallow that Detail
@@ -205,14 +205,14 @@ public sealed class CleanupRoutingCommandTests
     private static IReadOnlyList<string?> GuardOnlyListings() =>
         ["-P OUTPUT ACCEPT\n", "-P OUTPUT ACCEPT\n", "-N IDNETGUARD\n-A OUTPUT -j IDNETGUARD\n-N IDNETGUARD6\n-A OUTPUT -j IDNETGUARD6\n"];
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Guard_Chains_Are_Leftovers_When_The_Run_Was_To_Lift_Them()
     {
         Assert.True(NetConfig.RoutingLeftoversPresent(CleanRules, GuardOnlyListings()));                 // the plain command (includeLeakGuard default)
         Assert.True(NetConfig.RoutingLeftoversPresent(CleanRules, GuardOnlyListings(), includeLeakGuard: true));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Guard_Chains_Are_Not_Leftovers_For_A_Keep_Leak_Guard_Run()
     {
         Assert.False(NetConfig.RoutingLeftoversPresent(CleanRules, GuardOnlyListings(), includeLeakGuard: false));
@@ -220,7 +220,7 @@ public sealed class CleanupRoutingCommandTests
         Assert.False(NetConfig.RoutingLeftoversPresent(CleanRules, [null, null, "-N IDNETGUARD2\n-N IDNETGUARD62\n"], includeLeakGuard: false));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Keep_Leak_Guard_Still_Counts_Every_Non_Guard_Marker()
     {
         // The flag skips the guard, not the drain's verification: an app chain or an idnet-owned rule slot that
@@ -229,7 +229,7 @@ public sealed class CleanupRoutingCommandTests
         Assert.True(NetConfig.RoutingLeftoversPresent(CleanRules, ["-N IDNETAPP\n", null, "-N IDNETGUARD\n"], includeLeakGuard: false));
     }
 
-    [Fact] // spec #373: the carve-out chains ride the guard's umbrella — debris WITHOUT a guard is a leftover the
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // spec #373: the carve-out chains ride the guard's umbrella — debris WITHOUT a guard is a leftover the
     // plain run must report (the cleanup-routing verdict for stranded per-destination allows), while a
     // --keep-leak-guard run's kept guard carries the jump line into IDNETCARVE (and its standing jump keeps the
     // emptied shell undeletable — a flush succeeds, the -X fails busy), and neither may fail the run.

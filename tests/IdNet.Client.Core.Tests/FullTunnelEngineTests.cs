@@ -35,7 +35,7 @@ public sealed class FullTunnelEngineTests
     static RoutingSettings.RuleRecord Row(string id, string kind, string match, string action, string? node = null, bool? enabled = null) =>
         new(id, kind, match, action, node, enabled);
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(null)]     // a missing default is auto — no longer "this device"
     [InlineData("gw-eu")]  // a node target keeps the RU/EU steering: TUN-default, "local" rules carve their domains OUT
     public async Task Full_With_Auto_Or_Node_Target_Runs_Tun_Base_With_Router_Rule_Hooks_And_Observation(string? target)
@@ -90,7 +90,7 @@ public sealed class FullTunnelEngineTests
     // cannot be SAVED (the store's gate, covered by DesktopWebApiTests / RoutingSettingsTests / CliRulesTests). What is
     // left engine-side: a DISABLED block row never stands between a stored "this device" and the LOCAL base at connect.
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Disabled_Block_Row_Does_Not_Stop_The_Stored_This_Device_Target_At_Connect()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -114,7 +114,7 @@ public sealed class FullTunnelEngineTests
 
     // ---- #347: the target is frozen at connect and lands at the next one ---------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Saved_Target_Freezes_At_Connect_And_Lands_At_The_Next_One()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -152,7 +152,7 @@ public sealed class FullTunnelEngineTests
         finally { engine.Shutdown(); }
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(null, Gateway.Local)] // frozen auto, "this device" saved inside the window
     [InlineData(Gateway.Local, null)] // frozen "this device", auto saved inside the window
     public async Task A_Default_Save_Inside_The_Connect_Window_Cannot_Split_The_Base_From_The_Frozen_Target(string? frozen, string? saved)
@@ -183,7 +183,7 @@ public sealed class FullTunnelEngineTests
         await app.App.Engine.DisconnectAsync();
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Failed_Connect_Leaves_No_Frozen_Target_And_The_Next_One_Recomputes()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -210,7 +210,7 @@ public sealed class FullTunnelEngineTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Saving_Local_Mid_Session_Keeps_The_Leak_Guard_Block_Until_The_Reconnect()
     {
         // #347 AC5: the guard follows the FROZEN target — a stored "this device" mid-session does NOT lift the block
@@ -248,7 +248,7 @@ public sealed class FullTunnelEngineTests
         Assert.Equal(1, platform.Removes);         // and the lift stayed a single, latched Remove
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Trace_Host_Reports_The_Frozen_Target_And_A_Mid_Session_Save_Does_Not_Shift_It()
     {
         // #347 AC9: the trace reads the session's frozen target — a stored Default flip mid-session shifts neither the
@@ -308,7 +308,7 @@ public sealed class FullTunnelEngineTests
 
     // ---- plan service-start-cleanup-drain #148: the degraded base must be loud and actionable ---------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Full_Tunnel_Base_Install_Failure_Degrades_Loudly_And_Names_The_Cleanup_Routing_Remedy()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -334,7 +334,7 @@ public sealed class FullTunnelEngineTests
 
     // ---- engine: full tunnel, target this device (LOCAL-default) ---------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Full_With_Local_Target_Runs_Local_Base_With_Router_Rules_And_Observation()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -364,7 +364,7 @@ public sealed class FullTunnelEngineTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Connect_Params_Apply_Rules_In_Every_Full_Tunnel_Session_Only()
     {
         var p = new ConnectParams("t", "h", 1, 1, new byte[32], "k", "n", null);
@@ -373,7 +373,7 @@ public sealed class FullTunnelEngineTests
         Assert.False((p with { ExitNode = true }).RulesApply);  // …an exit node ignores them
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Flow_Gateway_Hook_Is_Handed_Over_Only_For_Rule_Applying_Sessions_On_A_Host_That_Knows_Flow_Apps()
     {
         // Plan traffic-rules-app-groups: the per-flow app gateway rides the rule hooks' gate (RulesApply) and needs a platform that
@@ -395,7 +395,7 @@ public sealed class FullTunnelEngineTests
     // #347: the live flip that used to answer AppliesAtNextConnect here is gone — the target saves and applies at the next
     // connect on EVERY platform; the connect-time shapes below are unchanged.
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Without_Local_Exit_This_Device_With_Apps_Runs_A_Per_App_Vpn_Without_The_Fallback_Warning()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -431,7 +431,7 @@ public sealed class FullTunnelEngineTests
         Assert.False(app.App.AppsOnlyVpn);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Without_Local_Exit_This_Device_With_An_Empty_List_Falls_Back_To_Full_Tunnel_And_Says_Why()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -450,7 +450,7 @@ public sealed class FullTunnelEngineTests
         await app.App.Engine.DisconnectAsync();
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Exit_Nodes_And_Platforms_With_Local_Exit_Never_Run_A_Per_App_Vpn()
     {
         using var android = new AppFixture(new RecordingPlatform { LocalExitReason = "no per-destination routing here" });
@@ -466,7 +466,7 @@ public sealed class FullTunnelEngineTests
         Assert.False(desktop.App.ConnectAppsOnlyVpn());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Without_Local_Exit_This_Device_Direct_Groups_Alone_Never_Make_A_Per_App_Vpn_But_A_Tunnel_Group_Does()
     {
         // Plan traffic-rules-app-groups: only groups that use the tunnel count — "this device" apps go direct anyway,
@@ -485,7 +485,7 @@ public sealed class FullTunnelEngineTests
         Assert.False(desktop.App.ConnectAppsOnlyVpn());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Switched_Off_App_Sections_Count_As_Absent_For_The_Connect_Time_Decisions()
     {
         // Plan traffic-rules-switches + static-exit-node-groups: an app section on the off-list, or every section while the App rules
@@ -516,7 +516,7 @@ public sealed class FullTunnelEngineTests
 
     // ---- DesktopApp: the platforms' app routes ------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Session_App_Routes_Land_Live_Inside_The_Session_And_Stay_Stored_While_Idle()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -539,7 +539,7 @@ public sealed class FullTunnelEngineTests
         Assert.Equal(routes.TunnelApps.Keys, app.App.SessionAppRoutes().TunnelApps.Keys); // idle: the same stored groups answer
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Session_App_Routes_Pure_Decision_Builds_The_Groups_Routes_Except_For_Exit_Nodes()
     {
         IReadOnlyList<RoutingSettings.RuleRecord> rows =
@@ -564,7 +564,7 @@ public sealed class FullTunnelEngineTests
         Assert.True(DesktopApp.SessionAppRoutes(false, []).IsEmpty);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Host_Wiring_Hands_The_Session_App_Routes_And_Logs_The_Connect_Note()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -597,7 +597,7 @@ public sealed class FullTunnelEngineTests
     private const string AppModeLine = "app mode: direct traffic is reflected through pf (target ";
     private const string AppModeFailedLine = "app mode: could not install the direct-traffic reflection";
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(null, "auto")]                // auto target: the frozen default never flips mid-session (#347)
     [InlineData(Gateway.Local, "this device")] // target "this device": still the TUN base — the node reflects unmatched traffic
     public async Task App_Mode_Runs_The_Tun_Base_Without_Carve_Outs_And_Wires_The_Reflection(string? target, string targetWord)
@@ -659,7 +659,7 @@ public sealed class FullTunnelEngineTests
 
     public enum NoAppModeCase { NoAppRoutes, AppLocalUnsupported, NoReflection }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(NoAppModeCase.NoAppRoutes)]         // DesktopApp passes AppMode false: the app groups route no app
     [InlineData(NoAppModeCase.AppLocalUnsupported)] // the platform refuses "this device" for app groups: the engine ignores the request
     [InlineData(NoAppModeCase.NoReflection)]        // Linux / Windows: no IAppLocalEgress — the engine ignores the request
@@ -695,7 +695,7 @@ public sealed class FullTunnelEngineTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task App_Mode_Survives_A_Failed_Reflection_Install_Without_Wiring_The_Sink()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -727,7 +727,7 @@ public sealed class FullTunnelEngineTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Desktop_App_Asks_For_App_Mode_Only_With_App_Routes_On_A_Reflecting_Platform()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -756,7 +756,7 @@ public sealed class FullTunnelEngineTests
         Assert.False(linux.App.ConnectAppMode());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void App_Mode_Ignores_Switched_Off_App_Sections()
     {
         // Plan traffic-rules-switches + static-exit-node-groups: ConnectAppMode reads the ACTIVE sections — an off gateway or an off section routes no app.
@@ -772,7 +772,7 @@ public sealed class FullTunnelEngineTests
         Assert.True(mac.App.ConnectAppMode());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Lone_Block_Row_Needs_No_App_Mode()
     {
         // Plan one-routing-table #283: app mode is a MEMBERSHIP question — routed and "this device" rows. A block row

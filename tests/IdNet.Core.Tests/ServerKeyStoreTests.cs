@@ -15,7 +15,7 @@ public class ServerKeyStoreTests
         public void Dispose() { try { Directory.Delete(Path, recursive: true); } catch { } }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void First_Call_Mints_And_Persists_A_Consistent_Keypair()
     {
         using var td = new TempDataDir();
@@ -32,7 +32,7 @@ public class ServerKeyStoreTests
         Assert.Contains(key.Public.ToHex(), text);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Second_Call_Loads_The_Same_Key_Without_Rewriting_The_File()
     {
         using var td = new TempDataDir();
@@ -47,7 +47,7 @@ public class ServerKeyStoreTests
         Assert.Equal(bytesBefore, File.ReadAllBytes(td.KeyPath));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Key_File_Is_Owner_Only_On_Unix()
     {
         if (OperatingSystem.IsWindows())
@@ -61,7 +61,7 @@ public class ServerKeyStoreTests
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(td.KeyPath));
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("")]                                                         // empty file
     [InlineData("not json at all")]                                          // garbage
     [InlineData("""{"privateHex":"zz","publicHex":"00"}""")]                 // not hex
@@ -78,7 +78,7 @@ public class ServerKeyStoreTests
         Assert.Equal(content, File.ReadAllText(td.KeyPath)); // never silently re-minted over the operator's file
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Public_Half_That_Does_Not_Match_The_Private_Half_Throws()
     {
         using var td = new TempDataDir();
@@ -93,7 +93,7 @@ public class ServerKeyStoreTests
 
     // ---- #277: tighten on read — a server key restored at 0644 never stays that way --------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Loading_A_Loosely_Permissioned_Server_Key_Tightens_It_To_0600()
     {
         using var td = new TempDataDir();
@@ -111,7 +111,7 @@ public class ServerKeyStoreTests
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(td.KeyPath));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void KeyPair_Load_Tightens_A_Loosely_Permissioned_Key_File()
     {
         using var td = new TempDataDir();

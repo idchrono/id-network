@@ -13,15 +13,15 @@ namespace IdNet.Tests;
 [Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public class ConfigPathsTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void File_Is_Inside_The_Directory() =>
         Assert.Equal(Path.Combine(ConfigPaths.Directory, "profiles.json"), ConfigPaths.File("profiles.json"));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Directory_Ends_In_Idnet_On_Every_Platform() =>
         Assert.EndsWith(OperatingSystem.IsWindows() ? @"idnet" : "/idnet", ConfigPaths.Directory);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Unix_Default_Is_Home_Config_Idnet_When_Xdg_Unset()
     {
         if (OperatingSystem.IsWindows())
@@ -33,7 +33,7 @@ public class ConfigPathsTests
             Assert.Equal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "idnet"), ConfigPaths.Directory));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Unix_Blank_Xdg_Falls_Back_To_Home_Config()
     {
         if (OperatingSystem.IsWindows())
@@ -45,7 +45,7 @@ public class ConfigPathsTests
             Assert.Equal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "idnet"), ConfigPaths.Directory));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void XdgConfigHome_Override_Wins()
     {
         if (OperatingSystem.IsWindows())
@@ -57,7 +57,7 @@ public class ConfigPathsTests
         WithXdg(xdgHome, () => Assert.Equal(Path.Combine(xdgHome, "idnet"), ConfigPaths.Directory));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void OverrideDirectory_Is_Honored_And_Stores_Resolve_Inside_It()
     {
         // plan android-web-ui-parity task 01: the Android app shell assigns its private files dir once at startup;
@@ -76,7 +76,7 @@ public class ConfigPathsTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void UnsetOverrideDirectory_Keeps_Todays_Platform_Default()
     {
         if (OperatingSystem.IsWindows())
@@ -91,7 +91,7 @@ public class ConfigPathsTests
         });
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Root_Pin_Moves_Every_Config_Consumer_To_Var_Root()
     {
         if (OperatingSystem.IsWindows())
@@ -121,7 +121,7 @@ public class ConfigPathsTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Root_Pin_Leaves_An_Explicit_Xdg_And_Non_Root_Runs_Alone()
     {
         if (OperatingSystem.IsWindows())

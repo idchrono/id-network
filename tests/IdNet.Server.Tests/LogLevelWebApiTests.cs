@@ -31,7 +31,7 @@ public class LogLevelWebApiTests : IAsyncLifetime
 
     public LogLevelWebApiTests() => ServerLog.ResetForTests(); // clean switch/source even if a previous test died mid-PUT.
 
-    public Task InitializeAsync()
+    public ValueTask InitializeAsync()
     {
         _dataDir = Path.Combine(Path.GetTempPath(), $"idnet-levelweb-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_dataDir);
@@ -39,10 +39,10 @@ public class LogLevelWebApiTests : IAsyncLifetime
         _web = new WebServer(new WebOptions(0, Token, _registry, _clients, Settings: _settings));
         _web.Start();
         _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(30) };
-        return Task.CompletedTask;
+        return ValueTask.CompletedTask;
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         _http.Dispose();
         await _web.DisposeAsync();
@@ -74,7 +74,7 @@ public class LogLevelWebApiTests : IAsyncLifetime
 
     // ---- auth ------------------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Get_And_Put_Level_Without_Token_Are_401()
     {
         using var get = await _http.GetAsync("/api/logs/level");
@@ -87,7 +87,7 @@ public class LogLevelWebApiTests : IAsyncLifetime
 
     // ---- default state -----------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fresh_State_Answers_Default_Warn()
     {
         using var doc = await SendAsync(HttpMethod.Get, "/api/logs/level");
@@ -97,7 +97,7 @@ public class LogLevelWebApiTests : IAsyncLifetime
 
     // ---- live switching ----------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Put_Debug_Reveals_Sub_Info_Lines_Live_Without_Restart()
     {
         Assert.Equal(("info", "settings"), await PutLevelAsync("""{"level":"info"}""")); // answer carries the GET shape with source settings.
@@ -115,7 +115,7 @@ public class LogLevelWebApiTests : IAsyncLifetime
         Assert.Equal([revealed], after.RootElement.GetProperty("entries").EnumerateArray().Select(e => e.GetProperty("message").GetString()!).ToArray());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Level_Tokens_Are_Case_Insensitive_And_Trimmable_Like_The_Flag_Parser()
     {
         Assert.Equal(("warn", "settings"), await PutLevelAsync("""{"level":" WARN "}""")); // TryParseLevel semantics shared with --log-level.
@@ -133,7 +133,7 @@ public class LogLevelWebApiTests : IAsyncLifetime
         ServerLog.LevelSource = source;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Flag_Beats_Settings_At_Startup_And_Put_Then_Wins_For_This_Process()
     {
         _settings.LogLevel = LogLevel.Warn; // settings.json says warn…
@@ -155,7 +155,7 @@ public class LogLevelWebApiTests : IAsyncLifetime
         Assert.Equal(LogLevel.Info, ServerLog.MinimumLevel); // the live switch moved with it.
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Env_Beats_Settings_And_Settings_Beat_Default_In_Resolution()
     {
         _settings.LogLevel = LogLevel.Warn;
@@ -176,7 +176,7 @@ public class LogLevelWebApiTests : IAsyncLifetime
 
     // ---- bad input ---------------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Bad_Level_Token_Is_400_With_Established_Wording_And_Changes_Nothing()
     {
         var before = ServerLog.MinimumLevel;
@@ -193,7 +193,7 @@ public class LogLevelWebApiTests : IAsyncLifetime
 
     // ---- persistence across reopen -------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Put_Persists_Across_Settings_Reopen_And_Seeds_The_Next_Boot()
     {
         Assert.Equal(("warn", "settings"), await PutLevelAsync("""{"level":"warn"}"""));

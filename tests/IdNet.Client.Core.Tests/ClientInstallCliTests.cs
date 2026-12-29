@@ -62,7 +62,7 @@ public class ClientInstallCliTests
         return (code, stdout.ToString(), stderr.ToString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Install_parses_every_flag_into_the_platform_request()
     {
         var platform = new RecordingPlatform();
@@ -89,7 +89,7 @@ public class ClientInstallCliTests
         Assert.True(request.DryRun);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Bare_web_keeps_the_default_port_and_web_off_disables_it()
     {
         var bare = new RecordingPlatform();
@@ -101,7 +101,7 @@ public class ClientInstallCliTests
         Assert.Null(off.InstallRequest!.WebPort);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Usage_errors_exit_2_and_print_the_usage_line()
     {
         var platform = new RecordingPlatform();
@@ -128,7 +128,7 @@ public class ClientInstallCliTests
         Assert.Contains("usage: idnet-client-linux uninstall-service", badUninstall.Err, StringComparison.Ordinal); // the right verb's usage
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_platform_refusal_exits_1_and_prints_the_error()
     {
         var platform = new RecordingPlatform { Result = ServiceInstallResult.Fail("must run as root (use sudo), or --dry-run to preview.") };
@@ -140,7 +140,7 @@ public class ClientInstallCliTests
         Assert.Contains("must run as root", stderr, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Uninstall_parses_purge_and_dry_run()
     {
         var platform = new RecordingPlatform();
@@ -156,7 +156,7 @@ public class ClientInstallCliTests
         Assert.True(request.DryRun);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Help_prints_the_command_usage_and_exits_0()
     {
         var platform = new RecordingPlatform();

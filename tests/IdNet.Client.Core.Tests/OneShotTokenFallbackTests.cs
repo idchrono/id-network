@@ -40,7 +40,7 @@ public class OneShotTokenFallbackTests : IAsyncLifetime, IDisposable
             connectionStatePath: Path.Combine(_dir, "connection-state.json"));
     }
 
-    public Task InitializeAsync()
+    public ValueTask InitializeAsync()
     {
         _web = new ClientWebServer(new WebOptions("127.0.0.1", 0, ServerToken, _app));
         _web.Start();
@@ -50,10 +50,10 @@ public class OneShotTokenFallbackTests : IAsyncLifetime, IDisposable
         _web2 = new ClientWebServer(new WebOptions("127.0.0.2", 0, ServerToken, _app));
         _web2.Start();
         _port2 = new Uri(_web2.BaseUrl).Port;
-        return Task.CompletedTask;
+        return ValueTask.CompletedTask;
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         await _web.DisposeAsync();
         await _web2.DisposeAsync();
@@ -69,7 +69,7 @@ public class OneShotTokenFallbackTests : IAsyncLifetime, IDisposable
 
     // ---- AC 1: token file only, no flag, no env ----------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Peers_Authenticates_From_The_Token_File_With_No_Flag_Or_Env()
     {
         var (output, error, code) = await RunWithTokenChainAsync(
@@ -81,7 +81,7 @@ public class OneShotTokenFallbackTests : IAsyncLifetime, IDisposable
         Assert.DoesNotContain("unauthorized", error);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Doctor_Authenticates_From_The_Token_File_With_No_Flag_Or_Env()
     {
         // The file rides in the exact shape task 04's persistence writes — {url}\n{token} — so the one-shot reader
@@ -97,7 +97,7 @@ public class OneShotTokenFallbackTests : IAsyncLifetime, IDisposable
 
     // ---- AC 1: precedence — flag beats env, env beats file ------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Flag_Beats_Env_And_Token_File()
     {
         var (output, error, code) = await RunWithTokenChainAsync(
@@ -109,7 +109,7 @@ public class OneShotTokenFallbackTests : IAsyncLifetime, IDisposable
         Assert.DoesNotContain("unauthorized", error);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Env_Beats_Token_File()
     {
         var (output, error, code) = await RunWithTokenChainAsync(
@@ -123,7 +123,7 @@ public class OneShotTokenFallbackTests : IAsyncLifetime, IDisposable
 
     // ---- AC 2: the unauthorized hint names the three real sources (peers' own entry point) ------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Peers_With_No_Token_Names_The_Three_Real_Token_Sources()
     {
         var (_, error, code) = await RunWithTokenChainAsync(
@@ -140,7 +140,7 @@ public class OneShotTokenFallbackTests : IAsyncLifetime, IDisposable
 
     // ---- #447: the target follows the bind address, not a hard-coded 127.0.0.1 ------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Status_Follows_The_Bind_Address_Recorded_In_The_Token_File()
     {
         // No flags at all: host, port and token all come from the {url}\n{token} file the running client writes —
@@ -155,7 +155,7 @@ public class OneShotTokenFallbackTests : IAsyncLifetime, IDisposable
         Assert.DoesNotContain("unauthorized", error);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Web_Host_Flag_Reaches_A_Non_Loopback_Bind()
     {
         var (output, error, code) = await RunWithTokenChainAsync(

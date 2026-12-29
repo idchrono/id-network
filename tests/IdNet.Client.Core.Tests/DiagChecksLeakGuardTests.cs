@@ -49,7 +49,7 @@ public sealed class DiagChecksLeakGuardTests
 
     // ---- the verdict table (the #123 decision record — texts are the wire contract) -------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Armed_And_Matching_Passes()
     {
         var r = await Run(armed: true, new(true, true, "chain + jump + deny in force"));
@@ -57,7 +57,7 @@ public sealed class DiagChecksLeakGuardTests
         Assert.Contains("leak guard armed: internet blocked, LAN allowed", r.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Armed_But_Open_Fails_With_The_Leak_Wording()
     {
         var r = await Run(armed: true, new(false, true, "chain 'IDNETGUARD' not loaded"));
@@ -66,7 +66,7 @@ public sealed class DiagChecksLeakGuardTests
         Assert.NotNull(r.Hint);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Armed_But_Stale_Warns()
     {
         var r = await Run(armed: true, new(true, false, "missing: -d 192.168.0.0/24"));
@@ -74,7 +74,7 @@ public sealed class DiagChecksLeakGuardTests
         Assert.Contains("stale allow-list", r.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Debris_While_Disconnected_Fails_Naming_Both_Remedies()
     {
         var r = await Run(armed: false, new(true, true, "31 rules, deny in force"));
@@ -84,14 +84,14 @@ public sealed class DiagChecksLeakGuardTests
         Assert.Contains("Network settings", r.Hint); // spec #349: BOTH restore remedies named — the CLI and the #337 web action
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Quiet_Idle_Passes()
     {
         var r = await Run(armed: false, new(false, true, "chain 'IDNETGUARD' not loaded"));
         Assert.Equal(DiagStatus.Pass, r.Status);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Failed_Arm_For_A_Standing_Desire_Is_A_Leak_Not_Quiet_Idle()
     {
         // #177 (the incident): Install threw, the intent cleared itself — "not armed, nothing installed" used to read as
@@ -109,7 +109,7 @@ public sealed class DiagChecksLeakGuardTests
         Assert.Contains("pfctl", r.Hint); // the arm error itself reaches the operator
     }
 
-    [Fact] // #449: the partial install KEEPS the arm — the verdict table gains its armed-with-error row: the intent is
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // #449: the partial install KEEPS the arm — the verdict table gains its armed-with-error row: the intent is
     // armed WITH the remembered error while only part of the block stands, so the check FAILS naming the error instead
     // of reading the standing block as a clean pass (the debris and failed-arm rows belong to not-armed intents).
     public async Task Armed_With_A_Partial_Install_Fails_Naming_The_Arm_Error()
@@ -140,7 +140,7 @@ public sealed class DiagChecksLeakGuardTests
         Assert.Equal(DiagStatus.Warn, stale.Status);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Guard_Less_Hosts_Skip()
     {
         var noIntent = await new LeakGuardCheck().RunAsync(new DiagContext(), CancellationToken.None);
@@ -152,7 +152,7 @@ public sealed class DiagChecksLeakGuardTests
         Assert.Equal(DiagStatus.Skip, noProbe.Status);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Expected_Policy_Is_Forwarded_To_The_Probe()
     {
         var expected = Policy();
@@ -177,7 +177,7 @@ public sealed class DiagChecksLeakGuardTests
             Task.FromResult(new DiagCheckResult(Id, Layer, Title, DiagStatus.Fail, "down", null, 0));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Leak_Guard_Runs_First_And_Is_Not_Skipped_By_The_Server_Gate()
     {
         var runner = new DiagRunner([new LeakGuardCheck(), new FailingGate()]);
@@ -197,7 +197,7 @@ public sealed class DiagChecksLeakGuardTests
 
     // ---- probe-exemptness wiring: the doctor runs INSIDE the guarded, exempted process --------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Armed_Wiring_Forwards_Intent_And_Keeps_Proses_Process_Native()
     {
         var dir = Directory.CreateTempSubdirectory("idnet-leakdiag-").FullName;
@@ -306,7 +306,7 @@ public sealed class DiagChecksLeakGuardTests
 
     private const string LinuxOutputJumped = "-P OUTPUT ACCEPT\n-A OUTPUT -j IDNETGUARD\n";
 
-    [Fact] // #175, the evidence shape: a healthy guard reads as healthy in the REAL saved dialect — the host-IP allows
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // #175, the evidence shape: a healthy guard reads as healthy in the REAL saved dialect — the host-IP allows
     // (/32 + -m tcp) that the field reports listed as "missing: -d <server> tcp/…, doh <ip>/443" on every run must all match
     public void LinuxParser_Save_Dialect_Host_Entries_Are_Not_Stale()
     {
@@ -316,7 +316,7 @@ public sealed class DiagChecksLeakGuardTests
         Assert.DoesNotContain("missing", ok.Detail);
     }
 
-    [Fact] // #175 the counterpart: drift in the saved dialect is still caught — removing the server TCP accept names it
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // #175 the counterpart: drift in the saved dialect is still caught — removing the server TCP accept names it
     public void LinuxParser_Save_Dialect_Still_Reports_A_Removed_Host_Accept()
     {
         var noServerTcp = LinuxChainOk.Replace("-A IDNETGUARD -d 203.0.113.9/32 -p tcp -m tcp --dport 7098 -j ACCEPT\n", "");
@@ -326,7 +326,7 @@ public sealed class DiagChecksLeakGuardTests
         Assert.Contains("-d 203.0.113.9 tcp/7098", stale.Detail);
     }
 
-    [Fact] // #175: drift is caught on the exact line the field reports listed forever — dropping the DoH ACCEPT from the
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // #175: drift is caught on the exact line the field reports listed forever — dropping the DoH ACCEPT from the
     // save-dialect dump must name it ("doh <ip>/443"); the fix must never become "always matches"
     public void LinuxParser_Save_Dialect_Still_Reports_A_Removed_Doh_Accept()
     {
@@ -340,7 +340,7 @@ public sealed class DiagChecksLeakGuardTests
         Assert.Contains("doh 185.12.64.1/443", stale.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void LinuxParser_Reads_Installed_Absent_Jumpless_And_Stale()
     {
         var output = LinuxOutputJumped;
@@ -361,7 +361,7 @@ public sealed class DiagChecksLeakGuardTests
         Assert.Contains("192.168.0.0/24", verdict.Detail);
     }
 
-    [Fact] // #246: the atomic rotation lives on two chain names — the doctor judges the chain the OUTPUT jump
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // #246: the atomic rotation lives on two chain names — the doctor judges the chain the OUTPUT jump
     // actually targets (LiveChain resolves it; this parser takes it as `chain`), and every detail text names the LIVE
     // name, so a guard sitting on the rotation slot never reads as "primary not loaded"
     public void LinuxParser_Reads_The_Live_Rotation_Chain()
@@ -387,7 +387,7 @@ public sealed class DiagChecksLeakGuardTests
         Assert.Contains("'IDNETGUARD' not loaded", LinuxProbe.AssessGuard(null, "", Policy()).Detail);
     }
 
-    [Fact] // spec #373: the carve-out surface is DYNAMIC router state, never allow-list drift — the guard chain's
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // spec #373: the carve-out surface is DYNAMIC router state, never allow-list drift — the guard chain's
     // jump line is not an allow (the fixture above carries it and still reads as a full match), and the carve chain's
     // own entries are counted for the detail and compared against NOTHING: a live carve-out must never read as a
     // stale allow-list (the AC's first clause), while debris without a guard stays the cleanup-routing verdict's
@@ -431,7 +431,7 @@ public sealed class DiagChecksLeakGuardTests
         block drop out quick all
         """;
 
-    [Fact] // issue #254: the verdict reads the ANCHOR's kernel rules, so pfctl's dialect (port = N) must not read as drift
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // issue #254: the verdict reads the ANCHOR's kernel rules, so pfctl's dialect (port = N) must not read as drift
     public void MacParser_Judges_The_Anchor_Rules_And_Reports_Drift()
     {
         var ok = MacProbe.ParseGuard(MacAnchorRules, pfEnabled: true, Policy("utun4"));
@@ -465,7 +465,7 @@ public sealed class DiagChecksLeakGuardTests
         Assert.Contains("plain 192.168.1.1/5300", plainVerdict.Detail);
     }
 
-    [Fact] // spec #373: the guard's carve-out passes (the runtime table <idnetguard_carve>) are DYNAMIC router state,
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // spec #373: the guard's carve-out passes (the runtime table <idnetguard_carve>) are DYNAMIC router state,
     // never allow-list drift — the kernel dump carries the table-referencing passes and the verdict still reads as a
     // full match. The allow-list checks name `to <idnetguard>` WITH the closing bracket, so they cannot substring-match
     // `to <idnetguard_carve>`; the passes match no expected signature, and a live carve-out never reads as stale.
@@ -491,7 +491,7 @@ public sealed class DiagChecksLeakGuardTests
         Assert.DoesNotContain("missing", verdict.Detail);
     }
 
-    [Fact] // issue #254: an anchor the live main ruleset does not attach is inert — never "installed", and it names the fix
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // issue #254: an anchor the live main ruleset does not attach is inert — never "installed", and it names the fix
     public void MacParser_Unattached_Anchor_Is_Not_Installed()
     {
         var inert = MacProbe.ParseGuard(MacAnchorRules, true, Policy("utun4"), anchorAttached: false);
@@ -500,7 +500,7 @@ public sealed class DiagChecksLeakGuardTests
         Assert.Contains("sudo pfctl -n -f /etc/pf.conf", inert.Detail); // the host-file remediation, not a guard action
     }
 
-    [Fact] // issue #254: the main ruleset must carry the stock wildcard attachment — indentation and a trailing `all` are not facts
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // issue #254: the main ruleset must carry the stock wildcard attachment — indentation and a trailing `all` are not facts
     public void MacParser_Reads_The_Apple_Wildcard_Attachment()
     {
         Assert.True(MacProbe.AttachesAppleWildcard("scrub-anchor \"com.apple/*\" all fragment reassemble\nanchor \"com.apple/*\" all\n"));
@@ -511,7 +511,7 @@ public sealed class DiagChecksLeakGuardTests
         Assert.False(MacProbe.AttachesAppleWildcard(""));
     }
 
-    [Fact] // issue #254: only the host file's syntax error is a host-parse fact; the -f warning, an EBUSY and anything else are not
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // issue #254: only the host file's syntax error is a host-parse fact; the -f warning, an EBUSY and anything else are not
     public void MacParser_Reads_A_Host_Conf_Parse_Error_Only()
     {
         // The Super User report's stderr, verbatim: the -f warning first, then the host file's error, then the summary.
@@ -530,7 +530,7 @@ public sealed class DiagChecksLeakGuardTests
         Assert.Equal("Syntax error in config file: pf rules not loaded", MacProbe.HostConfParseError("pfctl: Syntax error in config file: pf rules not loaded")); // pfctl's summary form
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void WinParser_Reads_Policy_Rules_And_Snapshot()
     {
         Dictionary<string, string?> Rules(string? tun = "Ethernet 3") => new()
@@ -566,7 +566,7 @@ public sealed class DiagChecksLeakGuardTests
         Assert.Contains("snapshot", noState.Detail);
     }
 
-    [Fact] // plan dns-forwarding #135: drift is transport-aware — both rule kinds must stand for a mixed policy; an old install with only tcp/443 drifts
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // plan dns-forwarding #135: drift is transport-aware — both rule kinds must stand for a mixed policy; an old install with only tcp/443 drifts
     public void Parsers_Require_Plain_Forwarders_On_Both_Transports()
     {
         var plainPolicy = Policy("idnet0") with { DoHAddresses = ["185.12.64.1"], PlainDnsAddresses = [("192.168.1.1", 5300)] };

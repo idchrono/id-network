@@ -39,7 +39,7 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
     private static readonly AppScope FirefoxScope = new(Firefox, "firefox");
     private static readonly AppScope TerminalScope = new(Terminal, "org.gnome.Terminal");
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Diff_Adds_Only_Routed_Scopes()
     {
         Tunnel("firefox.desktop");
@@ -53,7 +53,7 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
         Assert.Empty(diff.Remarked);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Diff_Live_Edit_Adds_And_Removes_Rules_For_Existing_Scopes()
     {
         Tunnel("org.gnome.Terminal");
@@ -65,7 +65,7 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
         Assert.Equal([Firefox], diff.Removed);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Diff_Removes_A_Vanished_Scope()
     {
         Tunnel("firefox");
@@ -78,7 +78,7 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
         Assert.Equal([Firefox], diff.Removed);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Diff_Is_Unchanged_When_Installed_Matches_And_Empty_Routes_Remove_Everything()
     {
         Tunnel("firefox");
@@ -90,7 +90,7 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
         Assert.Equal([Firefox], cleared.Removed);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Diff_Desired_Is_Sorted_And_Covers_Several_Scopes_Of_One_App()
     {
         var second = new AppScope(Mgr + "/app.slice/app-gnome-firefox-000.scope", "firefox");
@@ -101,7 +101,7 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
         Assert.Equal([second.Path, Firefox], diff.Desired.Keys);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Diff_Gives_Each_App_Kind_Its_Mark()
     {
         Tunnel("firefox", "gw-eu");
@@ -112,7 +112,7 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
         Assert.Equal(Marks((Firefox, Rt.AppTunnelMark(1)), (Terminal, Rt.AppLocalMark)), diff.Desired); // its node's slot / "this device"
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Diff_A_Gateway_Change_Of_An_Apps_Group_Changes_Its_Desired_Mark_And_Reports_Changed()
     {
         Tunnel("firefox", "gw-eu");
@@ -135,7 +135,7 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
 
     // ---- scan over a fake cgroup tree -------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Scan_Finds_App_Units_Under_Every_User_Manager_Including_Nested_Slices()
     {
         Mk(Firefox);
@@ -160,7 +160,7 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
         Assert.DoesNotContain(Abs(Firefox), scan.WatchDirs); // scope dirs are matched, not watched
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Scan_Of_A_Missing_Root_Is_Empty()
     {
         var scan = LinuxAppScopeWatcher.Scan(Path.Combine(_root, "nope"));
@@ -171,7 +171,7 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
 
     // ---- tick / apply ----------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tick_Rewrites_Both_Chains_With_The_Desired_Set_And_Skips_When_Nothing_Changed()
     {
         Mk(Firefox);
@@ -188,7 +188,7 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
         Assert.Equal([Firefox], w.Installed);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tick_Marks_Each_Scope_By_Its_Group_And_Rejects_Ipv6_Only_For_Tunnel_App_Scopes()
     {
         Mk(Firefox);
@@ -209,7 +209,7 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
         Assert.Equal("gw-eu", _slots.GatewayForPort(Rt.AppPortRange(1).First)); // the slot the engine reads back exists before any connection is marked with it
     }
 
-    [Fact] // issue #451: a watcher on a host without a usable ip6tables rewrites the IPv4 chain only — every refresh
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // issue #451: a watcher on a host without a usable ip6tables rewrites the IPv4 chain only — every refresh
     // and the stop flush (f4a65376: the second command was the ip6tables-restore, which failed every tick and kept the watcher dirty)
     public void Without_Ipv6_The_Watcher_Restores_Only_Ipv4()
     {
@@ -237,7 +237,7 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
         w.Dispose();
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Live_Gateway_Change_Re_Marks_The_Scope_While_The_Old_Slot_Keeps_Answering_Its_Node()
     {
         Mk(Firefox);
@@ -256,7 +256,7 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
         Assert.Equal(2, Runs().Count); // settled
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Live_Allowlist_Edit_Adds_And_Removes_Rules_Without_Restart()
     {
         Mk(Firefox);
@@ -276,7 +276,7 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
         Assert.Equal([Terminal], w.Installed);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Vanished_Scope_Loses_Its_Rules()
     {
         Mk(Firefox);
@@ -293,7 +293,7 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
         Assert.Equal([Terminal], w.Installed);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Failed_Restore_Never_Throws_And_Is_Rewritten_On_The_Next_Tick_Even_If_The_Diff_Is_Gone()
     {
         Mk(Firefox);
@@ -317,7 +317,7 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
         Assert.Equal(3, Runs().Count); // clean again → quiet
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Throwing_Routes_Provider_Is_Contained()
     {
         Mk(Firefox);
@@ -329,7 +329,7 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
         Assert.Empty(w.Installed);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Stop_Removes_Every_Rule_It_Installed_And_Later_Refreshes_Do_Nothing()
     {
         Mk(Firefox);
@@ -349,7 +349,7 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
         Assert.Equal(2, Runs().Count);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Stop_Without_Installed_Rules_Runs_Nothing()
     {
         Mk(Firefox);
@@ -361,7 +361,7 @@ public sealed class LinuxAppScopeWatcherTests : IDisposable
         Assert.Empty(Runs());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Started_Watcher_Polls_New_And_Vanished_Scopes_And_Stop_Flushes()
     {
         Mk(Firefox);

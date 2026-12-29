@@ -30,7 +30,7 @@ public sealed class RouteTraceReportTests
     private static string Render(RouteTrace trace, RouteTraceSnapshot snapshot) =>
         RouteTraceReportBuilder.Build(new RouteTraceReportInput("1.2.3", "TestOS 1.0", "home", "vpn.example.net", "connected", trace, snapshot));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Mismatch_Report_Has_Every_Section_In_Order_And_Names_Both_Nodes()
     {
         var host = TraceFakeHost.DomainRowToX();
@@ -53,7 +53,7 @@ public sealed class RouteTraceReportTests
         Assert.Equal("idnet-trace-20261123T100000Z.md", RouteTraceReportBuilder.FileName(trace.StartedUtc));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Query_Values_Never_Reach_The_Report_Or_The_Api_Json()
     {
         var host = TraceFakeHost.DomainRowToX();
@@ -72,7 +72,7 @@ public sealed class RouteTraceReportTests
             JsonDocument.Parse(json).RootElement.GetProperty("target").GetProperty("display").GetString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Logs_Section_Holds_The_Trace_Window_And_Recent_Warnings_Only()
     {
         var host = TraceFakeHost.DomainRowToX();
@@ -99,7 +99,7 @@ public sealed class RouteTraceReportTests
         Assert.DoesNotContain("an hour-old debug line", logs);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Logs_Section_Stays_Within_Its_Budget_Keeping_The_Newest_Lines()
     {
         var host = TraceFakeHost.DomainRowToX();
@@ -120,7 +120,7 @@ public sealed class RouteTraceReportTests
         Assert.Contains("[… truncated ", logs);    // …and announced
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Blocked_Trace_Still_Renders_A_Report()
     {
         var host = TraceFakeHost.DomainRowToX();
@@ -135,7 +135,7 @@ public sealed class RouteTraceReportTests
         Assert.Contains("tls: (plain http)", md);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Report_Says_Whether_The_Mapping_Predates_The_Trace_And_States_An_Observation_Problem()
     {
         var host = TraceFakeHost.DomainRowToX();
@@ -155,7 +155,7 @@ public sealed class RouteTraceReportTests
         Assert.Equal(at.OrderBy(i => i), at);                          // every existing section, still in order
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Mapped_Before_Trace_Reports_MappedBefore_As_Yes()
     {
         var (trace, snapshot) = await RunAsync(TraceFakeHost.DomainRowToX(), new TraceFakeProbe(), "https://example.com/");
@@ -166,7 +166,7 @@ public sealed class RouteTraceReportTests
         Assert.Contains("mappedBefore: yes", md);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Report_Renders_Without_A_Snapshot()
     {
         var trace = new RouteTrace("t", TraceFakeClock.Start.UtcDateTime, 5, new RouteTraceTarget("https", "example.com", 443, "/"),
@@ -182,7 +182,7 @@ public sealed class RouteTraceReportTests
         Assert.Contains("(no log lines in the trace window", md);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Location_Keeps_Its_Path_And_Loses_Its_Query_Values()
     {
         Assert.Equal("/next?a=…", RouteTraceReportBuilder.ElideUrl("/next?a=1#frag"));
@@ -190,7 +190,7 @@ public sealed class RouteTraceReportTests
         Assert.Equal(IPAddress.Loopback.ToString(), RouteTraceReportBuilder.ElideUrl("127.0.0.1"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Location_Never_Carries_Its_Fragment_Userinfo_Or_A_Bare_Query_Token()
     {
         // A sign-in redirect commonly carries a token in the fragment or the userinfo, with or without a query.

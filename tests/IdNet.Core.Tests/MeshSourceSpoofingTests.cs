@@ -69,7 +69,7 @@ public class MeshSourceSpoofingTests
         throw new TimeoutException($"'{marker}' never arrived");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Relay_Drops_A_Datagram_Whose_SrcId_Is_Not_Its_Sessions_Node_And_Reseals_The_Genuine_One()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -104,7 +104,7 @@ public class MeshSourceSpoofingTests
         Assert.False(a.TryOpenDatagram(got, out _)); // and A's keys cannot read what the server sends B
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Packet_Claiming_A_Third_Nodes_Overlay_Ip_Is_Dropped_And_Counted()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -141,7 +141,7 @@ public class MeshSourceSpoofingTests
         Assert.Contains(diagB, l => l.Contains("dropped packet from") && l.Contains(nameof(InboundSourceVerdict.DropSpoofedOverlay)) && l.Contains(c.OverlayIp!.ToString()));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Regular_Peer_Cannot_Inject_Foreign_Sources_And_Drops_Log_Once_Per_Window()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -171,7 +171,7 @@ public class MeshSourceSpoofingTests
         Assert.Single(diagB, l => l.Contains("dropped packet from")); // throttled: every drop counted, one log line per peer per window
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Gateway_Delivers_Internet_Replies_But_Cannot_Claim_An_Overlay_Address()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));

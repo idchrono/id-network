@@ -34,7 +34,7 @@ public class GithubInstallTests
     private static int CountExactLines(string text, string line) =>
         text.Split('\n').Count(l => l.TrimEnd('\r') == line);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Readme_Links_Install_Md_And_Install_Md_Carries_The_Five_Platform_Commands()
     {
         var root = RepositoryRoot();
@@ -86,7 +86,7 @@ public class GithubInstallTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Install_docs_say_the_scripts_check_sha256_not_the_manifest_signature()
     {
         // Spec #463: the docs state what the scripts actually check — the artifact's SHA-256 against the manifest —
@@ -104,7 +104,7 @@ public class GithubInstallTests
         Assert.DoesNotContain("verifies the current release", deployRun, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Docs_do_not_call_the_repository_private()
     {
         // Spec #463: the repository is public (the official feed's hard requirement) — no doc may still call it private
@@ -122,7 +122,7 @@ public class GithubInstallTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Every_Install_Script_Reads_The_Official_Manifest_Url_And_Has_No_Placeholders()
     {
         var scripts = new[] { "install.sh", "install.ps1", "install-server.sh", "install-openwrt.sh" };
@@ -138,7 +138,7 @@ public class GithubInstallTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Bootstraps_Carry_Their_Platform_Sha256_And_Install_Service_Logic()
     {
         var client = Read("install", "install.sh");
@@ -181,7 +181,7 @@ public class GithubInstallTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Install_ps1_is_ascii_only()
     {
         // spec #462: Windows PowerShell 5.1 reads BOM-less scripts in the ANSI code page, where a non-ASCII

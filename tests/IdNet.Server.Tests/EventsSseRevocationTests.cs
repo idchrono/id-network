@@ -23,14 +23,14 @@ public sealed class EventsSseRevocationTests : IAsyncLifetime
     private readonly List<Func<Task>> _cleanup = [];
     private string _root = null!;
 
-    public Task InitializeAsync()
+    public ValueTask InitializeAsync()
     {
         _root = Path.Combine(Path.GetTempPath(), $"idnet-sserev-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_root);
-        return Task.CompletedTask;
+        return ValueTask.CompletedTask;
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         foreach (var f in _cleanup)
         {
@@ -91,7 +91,7 @@ public sealed class EventsSseRevocationTests : IAsyncLifetime
 
     // ---- revocation closes the stream ------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Disable_During_An_Open_Stream_Terminates_It_Within_One_Keepalive()
     {
         var now = new DateTimeOffset(2026, 11, 20, 12, 0, 0, TimeSpan.Zero);
@@ -118,7 +118,7 @@ public sealed class EventsSseRevocationTests : IAsyncLifetime
         Assert.Null(await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(1))); // closed stays closed — no new data line
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Session_Expiry_Closes_The_Stream_Even_Though_It_Keeps_Reading_It()
     {
         var now = new DateTimeOffset(2026, 11, 20, 12, 0, 0, TimeSpan.Zero);
@@ -132,7 +132,7 @@ public sealed class EventsSseRevocationTests : IAsyncLifetime
         Assert.Null(await ReadToCloseAsync(reader)); // closed within a tick or two (a ping already in flight is drained first)
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Valid_Session_Streams_Uninterrupted_Across_Several_Ticks()
     {
         var now = new DateTimeOffset(2026, 11, 20, 12, 0, 0, TimeSpan.Zero);

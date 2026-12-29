@@ -21,7 +21,7 @@ public class HangWatchdogTests
     private static Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 5_000)
         => Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Sustained_Stall_Logs_The_Reason_And_Exits()
     {
         // The counter never moves AND the pool fails its probes: past the stall duration the reason lands in the
@@ -37,7 +37,7 @@ public class HangWatchdogTests
         Assert.Contains("DNS query counter has been frozen", AppLog.Snapshot());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Frozen_Counter_With_A_Healthy_Pool_Never_Exits()
     {
         // Idle traffic is normal: the counter is frozen, but a healthy pool answers every probe instantly — no
@@ -51,7 +51,7 @@ public class HangWatchdogTests
         Assert.Null(exitCode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Moving_Counter_With_Failing_Probes_Never_Exits()
     {
         // DNS traffic is moving (the resolver is answering) even while a probe hiccups — the process is doing
@@ -66,7 +66,7 @@ public class HangWatchdogTests
         Assert.Null(exitCode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Single_Probe_Hiccup_Never_Exits()
     {
         // One failing probe between healthy ones is a hiccup, not a starved pool: the two-consecutive-failure
@@ -81,7 +81,7 @@ public class HangWatchdogTests
         Assert.Null(exitCode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Stop_Ends_The_Monitor()
     {
         // Stopping the watchdog (ClientHost does it at the top of Shutdown) ends the monitor thread: no exit

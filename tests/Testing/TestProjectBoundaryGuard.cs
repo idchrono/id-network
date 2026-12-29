@@ -28,7 +28,7 @@ public sealed class TestProjectBoundaryGuard
         ["IdNet.ReleaseManifest.Tests"] = "tools/IdNet.ReleaseManifest/IdNet.ReleaseManifest.csproj",
     };
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Every_Test_Project_References_Exactly_Its_Own_Product_Project()
     {
         var testsRoot = Path.Combine(RepositoryRoot(), "tests");
@@ -67,7 +67,7 @@ public sealed class TestProjectBoundaryGuard
     /// <c>IdNet.Client.Mac.Tests</c> — PfAnchor's internal DefaultTempDirectory (the root-pin test's pf-temp-dir consumer
     /// assertion, whose only production caller is the equally internal Apply). The invariant's target is exactly
     /// {IdNet.Core.Tests}: shrinking this list is the goal, growing it is a regression.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void IdNet_Core_Internals_Visible_To_Only_The_Pinned_Test_Assemblies()
     {
         var csproj = Path.Combine(RepositoryRoot(), "src", "IdNet.Core", "IdNet.Core.csproj");

@@ -23,26 +23,26 @@ public sealed class WindowsSecretAclTests : IDisposable
         try { Directory.Delete(_dir, true); } catch { /* best effort */ }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Grant_Is_System_Plus_Administrators_With_Inheritance_Stripped() =>
         // Pinned against the retired PowerShell installer: icacls /inheritance:r /grant:r *S-1-5-18:F *S-1-5-32-544:F
         Assert.Equal("D:P(A;;FA;;;SY)(A;;FA;;;BA)", WindowsSecretAcl.Sddl);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Install_Directory_Grant_Adds_Inheritable_Users_ReadExecute() =>
         // #319: the --prefix dir of a LocalSystem service must not inherit Authenticated-Users Modify — the pinned
         // grant is SYSTEM + Administrators FullAccess, BUILTIN\Users ReadAndExecute, all OICI (child files AND dirs
         // inherit), inherited ACEs stripped (the leading P). The icacls check on a real host stays manual.
         Assert.Equal("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;RX;;;BU)", WindowsSecretAcl.InstallDirSddl);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Off_Windows_ApplyInstallDirectory_Succeeds_Because_There_Are_No_Acls_To_Set()
     {
         Assert.True(WindowsSecretAcl.ApplyInstallDirectory(_dir)); // production body on the Linux runner — install paths stay green here
         Assert.True(Directory.Exists(_dir)); // it never touches the directory itself off Windows
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Off_Windows_Apply_Succeeds_And_Keeps_The_File()
     {
         var path = Path.Combine(_dir, "web-token.txt");
@@ -51,7 +51,7 @@ public sealed class WindowsSecretAclTests : IDisposable
         Assert.Equal("token", File.ReadAllText(path));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void ServiceArgs_Save_Restricts_The_File_It_Wrote()
     {
         var seen = new List<string>();
@@ -64,7 +64,7 @@ public sealed class WindowsSecretAclTests : IDisposable
         Assert.True(File.Exists(path));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void WriteTokenFile_Applies_The_Acl_After_The_Write()
     {
         var seen = new List<string>();
@@ -77,7 +77,7 @@ public sealed class WindowsSecretAclTests : IDisposable
         Assert.NotNull(ClientHost.TokenFileToken(File.ReadAllText(path))); // the token file itself stands
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Failed_Acl_Application_Warns_But_Never_Loses_The_Token()
     {
         var path = Path.Combine(_dir, "web-token.txt");

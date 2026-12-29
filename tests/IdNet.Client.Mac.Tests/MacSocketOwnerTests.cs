@@ -28,7 +28,7 @@ public sealed class MacSocketOwnerTests
 
     // ---- the recorded fixtures -----------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Recorded_Tcp_Dump_Parses_As_The_Kernel_Wrote_It()
     {
         var entries = MacSocketOwner.ParsePcbList(Fixture("mac-pcblist-tcp.bin"));
@@ -39,7 +39,7 @@ public sealed class MacSocketOwnerTests
         Assert.Contains(entries, e => e.ForeignIp != 0); // connected sockets present
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Recorded_Udp_Dump_Parses_As_The_Kernel_Wrote_It()
     {
         var entries = MacSocketOwner.ParsePcbList(Fixture("mac-pcblist-udp.bin"));
@@ -48,7 +48,7 @@ public sealed class MacSocketOwnerTests
         Assert.Contains(entries, e => e.LocalIp == 0); // wildcard binds, the UDP norm on a real host
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Recorded_Tcp_Dump_Answers_OwnerPid_For_A_Flow_Built_From_Its_Own_Entry()
     {
         var entries = MacSocketOwner.ParsePcbList(Fixture("mac-pcblist-tcp.bin"));
@@ -68,7 +68,7 @@ public sealed class MacSocketOwnerTests
         Assert.Null(owner.OwnerPid(new FlowKey(Tcp, entry.LocalIp ^ 0x0000FF00u, entry.LocalPort, entry.ForeignIp, entry.ForeignPort))); // another source
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Recorded_Udp_Dump_Attributes_A_Source_Port_On_A_Wildcard_Bind()
     {
         var entries = MacSocketOwner.ParsePcbList(Fixture("mac-pcblist-udp.bin"));
@@ -83,7 +83,7 @@ public sealed class MacSocketOwnerTests
 
     // ---- the parser ----------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Leaves_Out_Ipv6_Only_Sockets_And_Skips_Unknown_Kinds()
     {
         var blob = new PcbBlob()
@@ -98,11 +98,11 @@ public sealed class MacSocketOwnerTests
         Assert.Equal(20, entry.LastPid);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void An_Empty_List_Is_The_Header_Alone() =>
         Assert.Empty(MacSocketOwner.ParsePcbList(new PcbBlob().Build(trailer: false)));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Truncated_Or_Malformed_Blob_Throws_The_Specific_Exception()
     {
         var blob = new PcbBlob().Socket(Overlay, 50_123, Remote, 443, lastPid: 812, ePid: 0, tcp: true).Build();
@@ -121,7 +121,7 @@ public sealed class MacSocketOwnerTests
 
     // ---- the owner match -----------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Tcp_Socket_Connected_Elsewhere_On_A_Reused_Port_Does_Not_Answer()
     {
         var owner = Owner(tcp: new PcbBlob()
@@ -132,7 +132,7 @@ public sealed class MacSocketOwnerTests
         Assert.Equal(812, owner.OwnerPid(new FlowKey(Tcp, Overlay, 50_123, Remote, 443)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Udp_Prefers_An_Exact_Bind_Over_Inaddr_Any_But_Tcp_Ignores_It()
     {
         // (wildcard matching itself is proven on real bytes by The_Recorded_Udp_Dump_Attributes_A_Source_Port_On_A_Wildcard_Bind;
@@ -147,7 +147,7 @@ public sealed class MacSocketOwnerTests
         Assert.Null(tcpAny.OwnerPid(new FlowKey(Tcp, Overlay, 7000, Remote, 443))); // INADDR_ANY is a UDP-only match
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Delegated_Socket_Is_Attributed_To_Its_Effective_Pid()
     {
         var owner = Owner(tcp: new PcbBlob()
@@ -161,7 +161,7 @@ public sealed class MacSocketOwnerTests
         Assert.Null(owner.OwnerPid(new FlowKey(Tcp, Overlay, 40_002, Remote, 443)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Other_Protocols_Read_Nothing()
     {
         var reads = 0;
@@ -171,7 +171,7 @@ public sealed class MacSocketOwnerTests
         Assert.Equal(0, reads);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Snapshot_Is_Reused_For_50_Ms_And_A_Miss_In_A_Reused_One_Reads_Again()
     {
         long now = 1_000;
@@ -203,7 +203,7 @@ public sealed class MacSocketOwnerTests
         Assert.Equal(4, reads.Count);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Malformed_List_Surfaces_To_The_Caller()
     {
         var owner = new MacSocketOwner(readSysctl: _ => new byte[7]);
@@ -217,7 +217,7 @@ public sealed class MacSocketOwnerTests
         "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/130.0.6723.70/Helpers/" +
         "Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper";
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Helper_Nested_In_An_App_Counts_As_The_Outer_Bundle()
     {
         var asked = new List<string>();
@@ -228,14 +228,14 @@ public sealed class MacSocketOwnerTests
         Assert.Equal(["/Applications/Google Chrome.app"], asked);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void An_Executable_Outside_A_Bundle_Is_Its_Path()
     {
         Assert.Equal("/usr/bin/curl", MacSocketOwner.AppIdForExecutable("/usr/bin/curl", _ => "never.asked"));
         Assert.Equal("/opt/tools/run.app", MacSocketOwner.AppIdForExecutable("/opt/tools/run.app", _ => "never.asked")); // a FILE named .app
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Bundle_Without_An_Id_Falls_Back_To_The_Path()
     {
         const string exe = "/Applications/Odd.app/Contents/MacOS/odd";
@@ -243,7 +243,7 @@ public sealed class MacSocketOwnerTests
         Assert.Equal(exe, MacSocketOwner.AppIdForExecutable(exe, _ => null));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void AppsOf_Maps_A_Pid_And_Caches_Bundle_Ids_Per_Bundle()
     {
         var plistReads = 0;
@@ -266,7 +266,7 @@ public sealed class MacSocketOwnerTests
         Assert.Equal(1, plistReads); // both Chrome pids share one bundle-id read
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Off_MacOS_The_Default_Readers_Refuse_Rather_Than_Guess()
     {
         if (OperatingSystem.IsMacOS())

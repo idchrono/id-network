@@ -12,7 +12,7 @@ namespace IdNet.Tests;
 /// mis-sizing the ratio budgets.</summary>
 public sealed class TimingBudgetTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Reaper_Ceiling_Is_Derived_From_The_Interval_And_The_LoadFloor_Not_A_Literal()
     {
         var budget = TimingBudget.Reaper(windows: 2, presenceTimeout: TimeSpan.FromSeconds(10));
@@ -29,7 +29,7 @@ public sealed class TimingBudgetTests
         Assert.True(TimingBudget.LoadFloor > TimeSpan.Zero);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Every_Factory_Is_A_Ratio_Of_Its_Product_Interval_Plus_The_LoadFloor()
     {
         // Handshake: k × retryWindow + floor (k = 4 — the dial timeout plus the redial ladder's first steps).
@@ -48,8 +48,8 @@ public sealed class TimingBudgetTests
         Assert.NotEqual(TimingBudget.Beat(250).Ceiling, TimingBudget.Beat(500).Ceiling);
     }
 
-    [Fact]
-    public void Every_Mirrored_Interval_Still_Matches_The_Product_Default_It_Mirrors()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void Every_Mirrored_Interval_Still_Matches_The_Product_Default_It_Mirrors() // meaningfulness: asserts via AssertMirroredSeconds (each product default pinned against its TimingBudget mirror)
     {
         // The product keeps its own copy of each interval TimingBudget mirrors; the mirrors stay correct only
         // while the product's default is unchanged. The pins read the product sources the way

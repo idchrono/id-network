@@ -17,7 +17,7 @@ public class SelfUpdateInstallTests : IDisposable
 
     // ---- shared: executable resolution + startup leftover cleanup ----------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Current_Executable_Path_Is_The_Running_Binary()
     {
         var exe = SelfInstall.CurrentExecutablePath();
@@ -26,7 +26,7 @@ public class SelfUpdateInstallTests : IDisposable
         Assert.True(File.Exists(exe!)); // Environment.ProcessPath — the apphost itself, not a single-file extraction dir (see its docs)
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Cleanup_Leftovers_Removes_A_Crashed_Attempt_And_Ignores_The_Binary()
     {
         var exe = Path.Combine(_dir, "idnet-client-linux");
@@ -41,20 +41,26 @@ public class SelfUpdateInstallTests : IDisposable
         Assert.False(File.Exists(exe + ".old"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Cleanup_Leftovers_Is_Quiet_When_Nothing_Was_Left()
     {
+        var installed = Path.Combine(_dir, "idnet-client-linux");
+        File.WriteAllBytes(installed, new byte[] { 1 }); // the only thing in the dir — an install the quiet pass must leave alone
+
         SelfInstall.CleanupLeftovers(Path.Combine(_dir, "never-installed")); // absence is the normal case — no throw
         SelfInstall.CleanupLeftovers(null);                                 // exotic hosts without a resolvable exe — still quiet (startup must not fail on it)
+
+        Assert.Equal(new byte[] { 1 }, File.ReadAllBytes(installed));             // the quiet pass left the install byte-for-byte
+        Assert.Equal(installed, Assert.Single(Directory.GetFiles(_dir))); // …and it created no leftover of its own — exactly the one untouched file stands
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Own_Arguments_Are_This_Process_Args_Minus_The_Binary() =>
         Assert.Equal(Environment.GetCommandLineArgs().Skip(1).ToArray(), SelfInstall.OwnArguments()); // what a re-exec passes to the new binary so it comes back doing exactly this one's job
 
     // ---- the relaunch hand-over (issue #417): the child learns the old PID and waits for it -------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Reexec_Start_Info_Hands_The_Child_The_Parent_Pid()
     {
         var args = new[] { "--config", "/etc/idnet/office.json" };
@@ -67,7 +73,7 @@ public class SelfUpdateInstallTests : IDisposable
         Assert.Equal(Environment.ProcessId.ToString(CultureInfo.InvariantCulture), psi.EnvironmentVariables[SelfInstall.ReexecParentPidVariable]); // the child waits for THIS process to exit before it binds the single-instance channel
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Relaunch_Waits_Only_For_An_Announced_Parent()
     {
         var selfPid = Environment.ProcessId;
@@ -92,7 +98,7 @@ public class SelfUpdateInstallTests : IDisposable
         Assert.Single(waited); // none of them waits
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Relaunch_Starts_Anyway_When_The_Parent_Outlives_The_Bound() // the bound expiry: the old instance is STILL up after the bound — the child says so and binds anyway, it never throws and never keeps waiting
     {
         var selfPid = Environment.ProcessId;
@@ -113,7 +119,7 @@ public class SelfUpdateInstallTests : IDisposable
         finally { Environment.SetEnvironmentVariable(SelfInstall.ReexecParentPidVariable, null); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Public_Wait_Reads_The_Announcement_From_The_Environment_And_No_Ops_Without_One() // the env-read wiring of the public overload: everything it decides comes out of IDNET_REEXEC_PARENT_PID, and a start without one is the pre-#417 no-op
     {
         var variable = SelfInstall.ReexecParentPidVariable;
@@ -138,7 +144,7 @@ public class SelfUpdateInstallTests : IDisposable
 
     // ---- Android refusal seam (plan android-web-ui-parity task 01) — pinned without a device ----------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Android_Reports_Self_Update_Unsupported_Otherwise_Null()
     {
         var reason = SelfInstall.UnsupportedReasonFor(true);
@@ -148,7 +154,7 @@ public class SelfUpdateInstallTests : IDisposable
         Assert.Null(SelfInstall.UnsupportedReasonFor(false)); // Linux/macOS/Windows keep their in-place installers
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void UnsupportedReason_Mirrors_The_Current_Os_And_Desktop_Replacement_Still_Runs()
     {
         Assert.Equal(SelfInstall.UnsupportedReasonFor(OperatingSystem.IsAndroid()), SelfInstall.UnsupportedReason);
@@ -165,7 +171,7 @@ public class SelfUpdateInstallTests : IDisposable
         Assert.True(File.Exists(target));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void No_Platform_Refuses_The_Self_Update_By_Name()
     {
         var ex = Record.Exception(() => { NoClientPlatform.Instance.InstallSelfUpdateAsync("/tmp/staged", CancellationToken.None); }); // the refusal is synchronous (the body throws before a task exists) — like its other kernel-touching members; Assert.Throws would misread that as async

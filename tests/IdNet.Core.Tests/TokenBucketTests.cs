@@ -15,7 +15,7 @@ public class TokenBucketTests
         public void Advance(TimeSpan by) => Now += by;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Burst_Passes_Then_Starves_And_Refill_Readmits_One_At_A_Time()
     {
         var clock = new FakeClock();
@@ -34,7 +34,7 @@ public class TokenBucketTests
         Assert.False(bucket.TryConsume()); // only 0.2 left — no burst of a partial second
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Refill_Is_Capped_At_Capacity_An_Idle_Source_Starts_And_Stays_Full()
     {
         var clock = new FakeClock();
@@ -51,7 +51,7 @@ public class TokenBucketTests
         Assert.Equal(5, taken);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Same_Source_Keeps_Bucket_State_Different_Sources_Are_Isolated()
     {
         var clock = new FakeClock(); // frozen: no refill accrues anywhere
@@ -65,7 +65,7 @@ public class TokenBucketTests
         Assert.False(table.TryConsume(a));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Idle_Sources_Are_Pruned_And_Return_Full()
     {
         var clock = new FakeClock();
@@ -82,7 +82,7 @@ public class TokenBucketTests
         Assert.True(table.TryConsume(a)); // a returns with a fresh full bucket (an honest client back after five minutes)
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Spray_Of_Sources_Is_Bounded_By_Max_Sources()
     {
         var clock = new FakeClock();
@@ -99,7 +99,7 @@ public class TokenBucketTests
         Assert.Equal(16, table.SourceCount); // the entry count never exceeded the cap
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Concurrent_Consumers_Split_The_Budget_Without_Overdrawing()
     {
         var bucket = new TokenBucket(perSecond: 0.001, burst: 50); // effectively frozen at the 50-token start
@@ -110,7 +110,7 @@ public class TokenBucketTests
         Assert.Equal(50, results.Count(r => r));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Ipv4_Mapped_Ipv6_And_V4_Share_One_Bucket()
     {
         var clock = new FakeClock();

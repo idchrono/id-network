@@ -30,7 +30,7 @@ public class ServiceRuntimeTests : IDisposable
 
     // ---- the dispatcher-failure verdict (pure, works off-Windows) -----------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Not_An_Scm_Process_Maps_To_The_Clear_Refusal_And_Exit_1()
     {
         var (message, exit) = ServiceRuntime.DispatcherFailure(1063); // ERROR_FAILED_SERVICE_CONTROLLER_CONNECT
@@ -39,7 +39,7 @@ public class ServiceRuntimeTests : IDisposable
         Assert.Equal(1, exit);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Any_Other_Dispatcher_Failure_Also_Exits_1_With_A_Line()
     {
         var (message, exit) = ServiceRuntime.DispatcherFailure(5); // ERROR_ACCESS_DENIED
@@ -51,7 +51,7 @@ public class ServiceRuntimeTests : IDisposable
 
     // ---- the payload's args-file resolution (the seam the off-Windows tests drive) ------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Args_Default_To_The_Exe_Directory_Via_AppContext()
     {
         ServiceRuntime.ArgsPathProvider = null; // production resolution: beside the exe (PublishSingleFile-safe — Assembly.Location is empty there)
@@ -60,7 +60,7 @@ public class ServiceRuntimeTests : IDisposable
         await Task.CompletedTask; // keep the async shape of the class' payload test below
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Payload_With_Missing_Args_File_Fails_Clearly_Before_Anything_Else()
     {
         ServiceRuntime.ArgsPathProvider = () => Path.Combine(_dir, "absent.json");
@@ -72,7 +72,7 @@ public class ServiceRuntimeTests : IDisposable
         Assert.Contains("absent.json", ex.Message);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Payload_With_Broken_Args_Json_Fails_Clearly_Too()
     {
         var path = Path.Combine(_dir, "service-args.json");
@@ -87,7 +87,7 @@ public class ServiceRuntimeTests : IDisposable
 
     // ---- the self-stop machinery (plan windows-service-self-update-restart — all decisions through the seams) ----
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Requested_Update_Restart_Code_Resolves_To_The_Distinctive_1066_Shape()
     {
         var (win32, specific) = ServiceRuntime.ResolveStoppedExit(payloadExit: 0, requestedExit: ServiceRuntime.UpdateRestartExitCode);
@@ -96,7 +96,7 @@ public class ServiceRuntimeTests : IDisposable
         Assert.Equal(1u, specific);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(0)]    // a graceful SCM stop stays a clean stop
     [InlineData(1)]    // a payload's own failure keeps its plain shape (counts for recovery exactly as it always did)
     [InlineData(7034)] // …and so does any other nonzero verdict
@@ -108,7 +108,7 @@ public class ServiceRuntimeTests : IDisposable
         Assert.Equal(0u, specific);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Non_Special_Requested_Code_Reports_Plainly()
     {
         var (win32, specific) = ServiceRuntime.ResolveStoppedExit(payloadExit: 0, requestedExit: 42);
@@ -117,7 +117,7 @@ public class ServiceRuntimeTests : IDisposable
         Assert.Equal(0u, specific);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void RequestRestart_Records_The_Code_Arms_The_Watchdog_And_Cancels_The_Stop_Token()
     {
         var armed = new List<TimeSpan>();
@@ -138,7 +138,7 @@ public class ServiceRuntimeTests : IDisposable
         Assert.True(ServiceRuntime.StopToken.WaitHandle.WaitOne(TimeSpan.FromSeconds(10)), "the worker's cancel never landed");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Handler_Stop_Case_Arms_The_Watchdog_Without_Disarming_It()
     {
         var armed = new List<TimeSpan>();
@@ -152,7 +152,7 @@ public class ServiceRuntimeTests : IDisposable
         Assert.Equal(0, disarms);                              // …and must not disarm it — only the payload's completion does
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void DisarmWatchdog_Goes_Through_The_Seam()
     {
         var disarms = 0;
@@ -166,8 +166,8 @@ public class ServiceRuntimeTests : IDisposable
     /// <summary>The production arming branch (seams null) creates and disposes the real one-shot timer without ever
     /// letting it fire — a disarmed watchdog must never FailFast the test runner, which is why the budget here is
     /// minutes and the disarm is in the finally.</summary>
-    [Fact]
-    public void Production_Watchdog_Arm_Then_Disarm_Never_Fires_The_Fallback()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void Production_Watchdog_Arm_Then_Disarm_Never_Fires_The_Fallback() // meaningfulness: the assertion is the absence of a throw — production watchdog arm/disarm completes without firing the fallback (the 10-minute timer cannot elapse inside the test)
     {
         try
         {
@@ -181,12 +181,12 @@ public class ServiceRuntimeTests : IDisposable
 
     // ---- layout discipline (SERVICE_STATUS per winsvc.h — WinNetConfigTests pins its rows the same way) ----
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(typeof(ServiceRuntime.ServiceStatus), 28)]     // seven DWORDs
     [InlineData(typeof(ServiceRuntime.ServiceTableEntry), 16)] // name (LPWSTR) + ServiceMain (pointer)
     public void Scm_Structs_Marshal_To_The_Native_Size(Type type, int size) => Assert.Equal(size, Marshal.SizeOf(type));
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("ServiceType", 0)]              // dwServiceType
     [InlineData("CurrentState", 4)]             // dwCurrentState
     [InlineData("ControlsAccepted", 8)]         // dwControlsAccepted
@@ -197,7 +197,7 @@ public class ServiceRuntimeTests : IDisposable
     public void ServiceStatus_Fields_Sit_At_The_Native_Offsets(string field, int offset) =>
         Assert.Equal(offset, (int)Marshal.OffsetOf<ServiceRuntime.ServiceStatus>(field));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void ServiceTableEntry_Carries_The_Service_Name_Pointer_First()
     {
         Assert.Equal(0, (int)Marshal.OffsetOf<ServiceRuntime.ServiceTableEntry>("ServiceName"));
@@ -209,7 +209,7 @@ public class ServiceRuntimeTests : IDisposable
     /// <summary>This process is a test runner, not an SCM child, so the dispatcher fails immediately with
     /// ERROR_FAILED_SERVICE_CONTROLLER_CONNECT — exactly the deployment-independent half of the design (a real
     /// SCM start is deployment-time). Fails fast; never blocks.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Service_Outside_The_Scm_Exits_1()
     {
         if (!OperatingSystem.IsWindows())

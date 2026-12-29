@@ -69,7 +69,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
 
     // ---- no routed app: exactly today's steps --------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Empty_Allowlist_Full_Tunnel_Is_Exactly_Todays_Single_Step()
     {
         _platform.SetupFullTunnel(_routing);
@@ -79,7 +79,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         Assert.Equal(0, _watchersCreated);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Unwired_Provider_Behaves_Like_An_Empty_Allowlist()
     {
         var platform = new LinuxPlatform { Routing = new RecordingOps(Record) }; // ClientHost never set AppRoutesProvider
@@ -94,7 +94,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
 
     private const string Rtnetlink = "RTNETLINK answers: File exists";
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Stale_Prio100_Leftover_Drains_The_Own_Forms_And_Retries_The_Base_Install_Once()
     {
         _platform.Routing = new RecordingOps(Record) { FailOn = "SetupFullTunnel", FailTimes = 1, FailText = Rtnetlink };
@@ -106,7 +106,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         Assert.Equal(1, CountBaseInstallWarns() - warned); // one loud retry line
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Second_File_Exists_Propagates_To_The_Engine_After_Exactly_One_Drain()
     {
         _platform.Routing = new RecordingOps(Record) { FailOn = "SetupFullTunnel", FailTimes = 2, FailText = Rtnetlink };
@@ -123,7 +123,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
     private static int CountBaseInstallWarns() =>
         AppLog.Snapshot().Split('\n').Count(l => l.Contains("full-tunnel base install hit a leftover routing rule"));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Empty_Allowlist_Local_Exit_Live_Members_And_Teardown_Are_Todays()
     {
         _platform.SetupLocalExitBase(_routing);
@@ -143,7 +143,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         Assert.Equal(0, _watchersCreated);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Blank_Entries_Do_Not_Turn_App_Mode_On()
     {
         _allowed.AddRange(["", "  "]);
@@ -154,7 +154,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         Assert.Equal([$"SetupFullTunnel {Iface} {Lan}"], _steps);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Unsupported_Host_Ignores_A_Non_Empty_Allowlist()
     {
         _allowed.Add("firefox");
@@ -169,7 +169,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
 
     // ---- routed apps: app mode ----------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Non_Empty_Allowlist_Tun_Base_Keeps_The_Catch_All_And_Adds_App_Mode()
     {
         _allowed.Add("firefox.desktop");
@@ -189,7 +189,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         Assert.Equal(1, _watchersCreated);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Non_Empty_Allowlist_Local_Base_Adds_App_Mode_Too()
     {
         _allowed.Add("firefox"); // "this device" target: tunnel apps still enter the tunnel, everything else exits directly
@@ -208,7 +208,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         Assert.Equal(1, _watchersCreated);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Base_Flips_In_An_App_Session_Never_Touch_The_App_Rule()
     {
         _allowed.Add("firefox");
@@ -229,7 +229,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         Assert.True(_platform.AppModeActive);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Base_Flips_From_A_Tun_Base_App_Session_Never_Touch_The_App_Rule()
     {
         _allowed.Add("firefox");
@@ -243,7 +243,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         Assert.True(_platform.AppModeActive);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Mode_Is_Fixed_For_The_Session_And_Re_Decided_At_The_Next_Connect()
     {
         _allowed.Add("firefox");
@@ -259,7 +259,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         Assert.False(_platform.AppModeActive);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Provider_Answers_The_Live_Group_Edits_And_An_Exit_Node_Session_Has_No_App_Routes()
     {
         // The host's provider (DesktopApp.SessionAppRoutes): the active app groups, re-read on every call —
@@ -295,7 +295,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
 
     // ---- app groups: marks, "this device", the flow hook (plan traffic-rules-app-groups) ---
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tunnel_And_This_Device_Apps_Are_Marked_With_Their_Own_Values()
     {
         Directory.CreateDirectory(Path.Combine(_root, Terminal)); // a running GNOME Terminal next to Firefox
@@ -315,7 +315,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         Assert.True(_platform.AppModeActive);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Routes_With_Only_This_Device_Apps_Turn_App_Mode_On()
     {
         _local.Add("firefox"); // before this plan's Linux half such a session ran today's single step and left Firefox in the tunnel
@@ -339,7 +339,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
     private static int CountIp6UnavailableWarns() =>
         AppLog.Snapshot().Split('\n').Count(l => l.Contains("app groups: ip6tables is unavailable"));
 
-    [Fact] // issue #451: a host without a usable ip6tables starts app mode WITHOUT its IPv6 half — the flag reaches
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // issue #451: a host without a usable ip6tables starts app mode WITHOUT its IPv6 half — the flag reaches
     // SetupAppMode and the watcher factory, one warning names the missing reject, and nothing throws (f4a65376:
     // the failing ip6tables hook tore the full tunnel down and the session ran mesh-only)
     public void App_Mode_On_A_Host_Without_Ip6tables_Starts_Without_The_Ipv6_Half()
@@ -367,7 +367,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         Assert.True(_platform.AppModeActive);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(true)]
     [InlineData(false)]
     public void This_Device_Apps_Install_Nothing_Advertised_In_Either_Base(bool tunBase)
@@ -409,7 +409,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         Assert.DoesNotContain(_steps, s => s.Contains("App", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Flow_Gateway_Reads_An_Apps_Node_Back_From_Its_Slot_Port()
     {
         Directory.CreateDirectory(Path.Combine(_root, Terminal));
@@ -436,7 +436,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         Assert.Null(_platform.GatewayFor(Tcp(Rt.AppPortRange(1).First))); // the session ended: no opinion
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void AppExitNodeSlots_Answers_The_Hosts_Slot_Capability_Even_While_Idle() // spec #370
     {
         Assert.Equal(Rt.AppSlots - 1, _platform.AppExitNodeSlots); // cgroup v2 host: 15 node slots — the draft-time advisory needs it before any session
@@ -448,7 +448,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         Assert.Null(((IClientPlatform)NoClientPlatform.Instance).AppExitNodeSlots); // every other platform answers null by default
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void AppFlowSlotOverflow_Lists_The_Slotless_Nodes_Of_A_Live_Overflown_Session() // spec #370 AC4 at the platform surface
     {
         for (var i = 1; i <= 25; i++) // a hand-edited routing.json naming 25 nodes: 15 hold slots, 10 ride slot 0
@@ -466,7 +466,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
 
     // ---- teardown ----------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Teardown_Stops_The_Watcher_Then_Removes_App_Chains_Then_Todays_Teardown()
     {
         _allowed.Add("firefox");
@@ -484,7 +484,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         Assert.Equal([$"AddTunnelRoute {Dest}", $"TeardownFullTunnel {Lan}"], _steps);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Local_Base_App_Session_Teardown_Removes_App_Mode_Then_Todays_Teardown()
     {
         _allowed.Add("firefox");
@@ -501,7 +501,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         Assert.DoesNotContain(_steps, s => s.Contains("Subnet", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Stopped_Watcher_Never_Re_Adds_Rules_After_Teardown()
     {
         _allowed.Add("firefox");
@@ -519,7 +519,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         Assert.Equal("stopped", watcher.Mode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Failed_App_Mode_Setup_Is_Still_Torn_Down_Completely()
     {
         _allowed.Add("firefox");
@@ -533,7 +533,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         Assert.Equal(0, _watchersCreated);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void App_Mode_Without_An_Overlay_Ip_Refuses_Before_Installing_Anything()
     {
         _allowed.Add("firefox");
@@ -575,7 +575,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
     private static AppRoutes Routes(IReadOnlyList<string> tunnel, IReadOnlyList<string>? local = null) =>
         RoutesView(tunnel, new Dictionary<string, string>(), local ?? []);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void App_Mode_Decision_Needs_A_Routed_App_On_A_Supported_Host()
     {
         Assert.Null(LinuxPlatform.AppModeApps(AppRoutes.Empty, null));
@@ -587,7 +587,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         Assert.Same(localOnly, LinuxPlatform.AppModeApps(localOnly, null)); // "this device" alone is app mode too
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void App_Mode_Log_Line_Names_The_Apps_Per_Kind()
     {
         Assert.Equal("app groups ON: 2 apps through the tunnel (firefox, org.gnome.Terminal) · 1 app on this device (code) — only their new connections follow their group",
@@ -596,7 +596,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         Assert.StartsWith("app groups ON: 1 app on this device (code) —", LinuxPlatform.AppModeOnMessage(Routes([], ["code"])));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Exit_Node_Sessions_Say_Once_That_The_App_Groups_Are_Ignored()
     {
         var normal = new ConnectParams("p", "h", 1, 2, [], "k", "n", null);
@@ -607,7 +607,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         Assert.Null(LinuxPlatform.AllowlistIgnoredMessage(normal with { ExitNode = true }, AppRoutes.Empty)); // nothing routed, nothing to say
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Announce_Connect_Installs_Nothing()
     {
         _allowed.Add("firefox");

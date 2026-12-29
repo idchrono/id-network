@@ -9,7 +9,7 @@ namespace IdNet.Tests;
 /// explanation). The OS-bound halves (<c>Create()</c>'s per-OS picks) stay covered by UnixInstanceChannelTests.</summary>
 public class InstanceChannelsOptInTests
 {
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(null, false, true)]   // desktop default: automatic → channel on
     [InlineData(null, true, false)]   // Android default: inert — the app process is already single-instance
     [InlineData(true, true, true)]    // an Android host that really wants the channel opts in
@@ -17,7 +17,7 @@ public class InstanceChannelsOptInTests
     public void UseChannelFor_Decision(bool? enabled, bool isAndroid, bool expected) =>
         Assert.Equal(expected, InstanceChannels.UseChannelFor(enabled, isAndroid));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Inert_Channel_Declares_Ownership_And_Binds_Nothing()
     {
         using var channel = new InertInstanceChannel();
@@ -26,7 +26,7 @@ public class InstanceChannelsOptInTests
         Assert.True(channel.OwnsInstance); // hosts run their normal startup path as if they had won the bind
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Inert_Channel_HandOff_Explains_Why_It_Cannot_Deliver()
     {
         using var channel = new InertInstanceChannel();

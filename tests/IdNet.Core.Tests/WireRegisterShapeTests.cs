@@ -12,7 +12,7 @@ public class WireRegisterShapeTests
     private const string NodeId = "2397429a87d7d9ba0bbcf46f399ec017";
     private const string PubKey = "7a1a4e709bf085ac494aba0469b9b1eda0ab1f78b16aabb79ffeda90623e8522";
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Register_Serializes_Without_A_LanSubnets_Key()
     {
         var json = Encoding.UTF8.GetString(ControlFraming.Serialize(new Register
@@ -27,7 +27,7 @@ public class WireRegisterShapeTests
         Assert.DoesNotContain("anSubnets", json);  // catches both the PascalCase and camelCase spellings
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Registered_PeerEntry_Serializes_Without_A_LanSubnets_Key()
     {
         var json = Encoding.UTF8.GetString(ControlFraming.Serialize(new Registered
@@ -40,7 +40,7 @@ public class WireRegisterShapeTests
         Assert.DoesNotContain("anSubnets", json); // catches both the PascalCase and camelCase spellings
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void An_Older_Register_Carrying_LanSubnets_Deserializes_And_The_Key_Is_Ignored()
     {
         const string legacy = """
@@ -54,7 +54,7 @@ public class WireRegisterShapeTests
 
     // Plan tcp-badge #186: a register declares its data transport only when that is tcp — an udp (default) register
     // keeps the pre-#186 byte shape, and a directory entry without the key reads as udp (old members unaffected).
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Register_Transport_Key_Appears_Only_On_Tcp_Registers()
     {
         var udpJson = Encoding.UTF8.GetString(ControlFraming.Serialize(new Register

@@ -9,7 +9,7 @@ namespace IdNet.Tests;
 /// URL spelling and the literal name localhost — no resolution, no guessing.</summary>
 public class IpPrivacyTests
 {
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("127.0.0.1")]
     [InlineData("127.255.255.254")]   // whole 127.0.0.0/8 is loopback
     [InlineData("10.0.0.53")]         // 10/8
@@ -24,7 +24,7 @@ public class IpPrivacyTests
     public void IsPrivateAddress_accepts_every_allowed_range(string ip) =>
         Assert.True(IpPrivacy.IsPrivateAddress(IPAddress.Parse(ip)));
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("8.8.8.8")]           // public DNS
     [InlineData("203.0.113.53")]      // the spec's documentation-space public address
     [InlineData("0.0.0.0")]           // unspecified is not a destination
@@ -38,12 +38,12 @@ public class IpPrivacyTests
     public void IsPrivateAddress_rejects_everything_else_v4(string ip) =>
         Assert.False(IpPrivacy.IsPrivateAddress(IPAddress.Parse(ip)));
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("::1")]               // the one IPv6 address admitted
     public void IsPrivateAddress_accepts_ipv6_loopback(string ip) =>
         Assert.True(IpPrivacy.IsPrivateAddress(IPAddress.Parse(ip)));
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("2001:4860:4860::8888")] // public IPv6 DNS
     [InlineData("fe80::1")]               // IPv6 link-local is NOT on the allowed table
     [InlineData("fc00::5")]               // ULA stays out too
@@ -51,7 +51,7 @@ public class IpPrivacyTests
     public void IsPrivateAddress_rejects_other_ipv6(string ip) =>
         Assert.False(IpPrivacy.IsPrivateAddress(IPAddress.Parse(ip)));
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("localhost")]
     [InlineData("LOCALHOST")]              // URL hosts arrive lowercased; the name matches any case anyway
     [InlineData("127.0.0.1")]
@@ -62,7 +62,7 @@ public class IpPrivacyTests
     public void IsPrivateHost_accepts_localhost_and_private_literals(string host) =>
         Assert.True(IpPrivacy.IsPrivateHost(host));
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("dns.example.com")]        // hostnames are never resolved — not trusted over cleartext
     [InlineData("203.0.113.53")]
     [InlineData("8.8.8.8")]

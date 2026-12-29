@@ -88,7 +88,7 @@ public class EmbeddedServerNodeTests : IDisposable
         return (conn, Next);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     [UnsupportedOSPlatform("windows")] // the key-file 0600 assertion below is Unix-only (CA1416 context) — xunit runs this on Linux/macOS runners, where it executes normally
     public async Task Up_Path_Registers_The_Node_With_The_Gateway_Claim()
     {
@@ -136,7 +136,7 @@ public class EmbeddedServerNodeTests : IDisposable
         watcher.Dispose();
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Nat_Setup_Runs_Once_On_The_Up_Path_And_Dispose_Tears_It_Down_Once()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -165,7 +165,7 @@ public class EmbeddedServerNodeTests : IDisposable
         Assert.Equal(1, teardowns);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Probe_Reporting_Failure_Records_Degraded_Nat_And_Leaves_The_Node_Up()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -204,7 +204,7 @@ public class EmbeddedServerNodeTests : IDisposable
         Assert.Equal(1, teardowns); // the attempted setup still gets its one best-effort teardown
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Throwing_Nat_Teardown_Does_Not_Escape_Dispose()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -224,7 +224,7 @@ public class EmbeddedServerNodeTests : IDisposable
         await runner.DisposeAsync(); // …and stays idempotent
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Node_That_Never_Reached_The_Nat_Step_Is_Not_Torn_Down()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -249,7 +249,7 @@ public class EmbeddedServerNodeTests : IDisposable
         Assert.Equal(0, teardowns); // #334 F2: no setup, no drain
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Throwing_Nat_Setup_Logs_Error_And_Leaves_The_Node_Up()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -282,7 +282,7 @@ public class EmbeddedServerNodeTests : IDisposable
         Assert.Equal(1, teardowns); // a failed setup still gets its one best-effort teardown (partial chains drain)
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Key_File_Is_Born_0600_And_A_Planted_Loose_Tmp_Survives_Unadopted()
     {
         if (OperatingSystem.IsWindows())
@@ -303,7 +303,7 @@ public class EmbeddedServerNodeTests : IDisposable
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(keyPath)); // born 0600, no chmod window — the planted 0644 temp was never adopted (#442: it survives as debris the *.tmp reclaimer owns)
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Restart_Reuses_The_Persisted_Keypair_Same_Node_Id_Same_Ip()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(40));
@@ -331,7 +331,7 @@ public class EmbeddedServerNodeTests : IDisposable
         Assert.Single(clients.GetClients(), r => r.Name == "server"); // one row total — re-registration never double-registers
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Leftover_Exit_Node_Key_File_Is_Ignored_And_Left_Untouched()
     {
         // The #189 rename: a deployment upgraded over the old <data>/exit-node-key.json neither reads nor cleans it —
@@ -358,7 +358,7 @@ public class EmbeddedServerNodeTests : IDisposable
         Assert.Contains(server.GetDevices(), d => d.Name == "server" && d.Online);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Collision_On_The_Server_Name_Wins_A_Suffixed_Self_Name_And_Persists_It()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(40));
@@ -391,7 +391,7 @@ public class EmbeddedServerNodeTests : IDisposable
         Assert.Equal(won.NodeIdHex, server2.GetDevices().Single(d => d.Name == won.Name && d.Online).NodeIdHex);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Missing_Tun_Disables_The_Node_While_The_Server_Keeps_Serving()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -447,7 +447,7 @@ public class EmbeddedServerNodeTests : IDisposable
         Assert.Equal(1, Volatile.Read(ref admitted)); // the probe is the ONLY connection taken through the seam — the node never tried to join
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Refused_Join_Disables_With_The_Server_Reason()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -480,7 +480,7 @@ public class EmbeddedServerNodeTests : IDisposable
     /// (1 s, 2 s …) and the refilled bucket admits the third attempt, so the node comes Up and the late success
     /// reaches the mesh-listener hook through <see cref="EmbeddedServerNode.OverlayIpChanged"/> (Startup already
     /// settled — Program.cs binds from the event, exactly as a reassignment would).</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Join_Refused_By_The_Accept_Budget_Is_Retried_And_The_Node_Comes_Up()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -520,7 +520,7 @@ public class EmbeddedServerNodeTests : IDisposable
         Assert.Contains(lines, l => l == $"[server-node] server node up at {raised}");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task No_Overlay_IP_In_Time_Disables_With_The_Timeout_Reason()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -568,7 +568,7 @@ public class EmbeddedServerNodeTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Udp_Client_Reaches_The_Server_Node_On_Its_Data_Link_Through_The_Session_Relay()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -606,7 +606,7 @@ public class EmbeddedServerNodeTests : IDisposable
         Assert.Equal("udp-to-server-node", arrived); // the peer handshake completed across both sessions; the reply was understood
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Corrupt_Key_File_Disables_And_Is_Never_Overwritten()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -628,7 +628,7 @@ public class EmbeddedServerNodeTests : IDisposable
         Assert.DoesNotContain(server.GetDevices(), d => d.Name == "server" && d.Online);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Dispose_Is_Idempotent_And_Completes_After_Disable()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -645,7 +645,7 @@ public class EmbeddedServerNodeTests : IDisposable
         await runner.DisposeAsync();    // … and again: idempotent, no throw, no hang — Serve()'s finally plus test teardown both call it
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Dispose_Stops_An_Up_Node_And_Cleans_Up_The_Membership()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -665,7 +665,7 @@ public class EmbeddedServerNodeTests : IDisposable
         Assert.DoesNotContain(server.GetDevices(), d => d.Name == "server" && d.Online); // clean PeerLeft, not a timeout eviction
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Overlay_Ip_Reassignment_Raises_The_Event_And_Survives_A_Throwing_Subscriber()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));

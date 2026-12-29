@@ -35,7 +35,7 @@ public sealed class LocalTcpFlowTests
 
     // ---- the handshake and the byte shapes -------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Syn_Injects_SynAck_To_The_App_And_Transmits_Syn_To_The_Server()
     {
         var app = new Sink(Server, Overlay);
@@ -62,7 +62,7 @@ public sealed class LocalTcpFlowTests
         Assert.NotEqual(isn, Seq(net.Packets[^1]));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void SynAck_Completes_Upstream_Handshake_Then_Data_Splices_Both_Ways()
     {
         var app = new Sink(Server, Overlay);
@@ -103,7 +103,7 @@ public sealed class LocalTcpFlowTests
         Assert.Equal(ServerIsn + 1 + (uint)body.Length, AckOf(netAck));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Downstream_Read_Twice_The_Announced_MSS_Is_Split_At_The_Mss()
     {
         var app = new Sink(Server, Overlay);
@@ -133,7 +133,7 @@ public sealed class LocalTcpFlowTests
 
     // ---- half-close both ways ---------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void App_Payload_And_Fin_Go_Upstream_In_Order_Then_The_Server_Fin_Closes()
     {
         var app = new Sink(Server, Overlay);
@@ -169,7 +169,7 @@ public sealed class LocalTcpFlowTests
         Assert.Equal(TcpFlowState.Closed, flow.State);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Server_Fin_Half_Closes_Toward_The_App_While_The_App_Leg_Keeps_Working()
     {
         var app = new Sink(Server, Overlay);
@@ -199,7 +199,7 @@ public sealed class LocalTcpFlowTests
         Assert.True(flow.Finished);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Data_And_Fin_Before_The_Connect_Completes_Are_Buffered_And_Flushed_In_Order()
     {
         var app = new Sink(Server, Overlay);
@@ -227,7 +227,7 @@ public sealed class LocalTcpFlowTests
 
     // ---- the RST paths -----------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Refused_Upstream_Resets_The_App_After_Connect()
     {
         var app = new Sink(Server, Overlay);
@@ -247,7 +247,7 @@ public sealed class LocalTcpFlowTests
         Assert.Equal(TcpFlowState.Reset, flow.State);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Server_Rst_Mid_Connection_Resets_The_App()
     {
         var app = new Sink(Server, Overlay);
@@ -265,7 +265,7 @@ public sealed class LocalTcpFlowTests
         Assert.True(flow.Finished);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void App_Rst_Resets_Upstream_And_Needs_No_Rst_Back()
     {
         var app = new Sink(Server, Overlay);
@@ -284,7 +284,7 @@ public sealed class LocalTcpFlowTests
         Assert.True(flow.Finished);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Forged_Rst_For_A_Dead_Tuple_Is_Ignored_While_The_Flow_Is_Alive()
     {
         var app = new Sink(Server, Overlay);
@@ -310,7 +310,7 @@ public sealed class LocalTcpFlowTests
         Assert.Equal(toApp + 1, app.Count);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Duplicate_Segments_Are_Delivered_Once()
     {
         var app = new Sink(Server, Overlay);
@@ -341,7 +341,7 @@ public sealed class LocalTcpFlowTests
 
     // ---- timers (the relay's sweep hook) ------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryExpire_Resets_A_Connect_That_Never_Completed()
     {
         var app = new Sink(Server, Overlay);
@@ -362,7 +362,7 @@ public sealed class LocalTcpFlowTests
         Assert.Equal(packets, app.Count);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryExpire_Resets_An_Idle_Connected_Flow_Both_Ways()
     {
         var app = new Sink(Server, Overlay);
@@ -384,7 +384,7 @@ public sealed class LocalTcpFlowTests
         Assert.True(flow.Finished);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Closed_Flow_Is_Expire_Ready_And_Silent()
     {
         var app = new Sink(Server, Overlay);
@@ -404,7 +404,7 @@ public sealed class LocalTcpFlowTests
 
     // ---- the never-throw contract --------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Handle_Never_Throws_On_Junk_And_Ignores_Foreign_Tuples()
     {
         var app = new Sink(Server, Overlay);
@@ -445,7 +445,7 @@ public sealed class LocalTcpFlowTests
         Assert.Equal(before + 2, app.Count + net.Count);           // the forwarded data + the app's ACK, nothing else
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Constructor_Rejects_A_Packet_That_Is_Not_A_Bare_Syn()
     {
         var app = new Sink(Server, Overlay);

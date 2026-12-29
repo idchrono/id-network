@@ -20,17 +20,17 @@ public class ClientWebCorsTests : IAsyncLifetime
     private ClientWebServer _web = null!;
     private HttpClient _http = null!;
 
-    public Task InitializeAsync()
+    public ValueTask InitializeAsync()
     {
         _app = TestClientApp.Create(Path.Combine(_dir, "profiles.json"), statsPath: Path.Combine(_dir, "stats.json"),
             routingPath: Path.Combine(_dir, "routing.json"), updateSettingsPath: Path.Combine(_dir, "update-settings.json"));
         _web = new ClientWebServer(new WebOptions("127.0.0.1", 0, Token, _app, CorsOrigins: [Allowed, "https://192.168.1.1"]));
         _web.Start();
         _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(5) };
-        return Task.CompletedTask;
+        return ValueTask.CompletedTask;
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         _http.Dispose();
         await _web.DisposeAsync();
@@ -54,7 +54,7 @@ public class ClientWebCorsTests : IAsyncLifetime
         return req;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Preflight_From_An_Allowed_Origin_Answers_204_With_The_Cors_Headers()
     {
         var res = await _http.SendAsync(Request(HttpMethod.Options, "/api/state", Allowed, auth: false));
@@ -65,7 +65,7 @@ public class ClientWebCorsTests : IAsyncLifetime
         Assert.Contains("Authorization", res.Headers.GetValues("Access-Control-Allow-Headers").Single());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Allowed_Origin_Get_Carries_The_Matching_Allow_Origin()
     {
         var res = await _http.SendAsync(Request(HttpMethod.Get, "/api/state", Allowed));
@@ -74,7 +74,7 @@ public class ClientWebCorsTests : IAsyncLifetime
         Assert.Equal(Allowed, res.Headers.GetValues("Access-Control-Allow-Origin").Single());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Non_Allowed_Origin_Gets_No_Cors_Header()
     {
         var res = await _http.SendAsync(Request(HttpMethod.Get, "/api/state", "http://evil.example.com"));
@@ -83,14 +83,14 @@ public class ClientWebCorsTests : IAsyncLifetime
         Assert.False(res.Headers.Contains("Access-Control-Allow-Origin"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Bearer_Check_Is_Unchanged_Missing_Token_Is_401_Even_For_An_Allowed_Origin()
     {
         var res = await _http.SendAsync(Request(HttpMethod.Get, "/api/state", Allowed, auth: false));
         Assert.Equal(HttpStatusCode.Unauthorized, res.StatusCode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Preflight_From_A_Non_Allowed_Origin_Is_Not_Short_Circuited()
     {
         var res = await _http.SendAsync(Request(HttpMethod.Options, "/api/state", "http://evil.example.com", auth: false));

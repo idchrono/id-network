@@ -41,7 +41,7 @@ public class MacDesignTextTests
     /// <summary>Acceptance criterion: none of the six macOS-design source files may carry a retired phrase — the
     /// help, the csproj comment and the code comments describe runtime anchors under <c>com.apple/*</c> and the DNS
     /// override, not /etc/pf.conf marker blocks or /etc/resolver files.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Mac_Sources_Describe_Anchors_And_The_Dns_Override_Not_Pf_Conf()
     {
         var root = RepositoryRoot();

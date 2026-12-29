@@ -9,11 +9,11 @@ public sealed class NetworkResetWordingTests
 {
     private const string RootReason = "network settings reset needs root — run the client as its service or with sudo";
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Mac_Platform_Refuses_The_Reset_Without_Elevation() =>
         Assert.Equal(RootReason, new MacPlatform { IsRootProbe = () => false }.NetworkResetUnavailableReason);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Mac_Platform_Allows_The_Reset_With_Elevation() =>
         Assert.Null(new MacPlatform { IsRootProbe = () => true }.NetworkResetUnavailableReason);
 }

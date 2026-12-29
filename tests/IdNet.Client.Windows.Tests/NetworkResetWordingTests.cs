@@ -9,11 +9,11 @@ public sealed class NetworkResetWordingTests
 {
     private const string AdminReason = "network settings reset needs administrator rights — run the client as its service or elevated";
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Win_Platform_Refuses_The_Reset_Without_Elevation() =>
         Assert.Equal(AdminReason, new WinPlatform { IsAdminProbe = () => false }.NetworkResetUnavailableReason);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Win_Platform_Allows_The_Reset_With_Elevation() =>
         Assert.Null(new WinPlatform { IsAdminProbe = () => true }.NetworkResetUnavailableReason);
 }

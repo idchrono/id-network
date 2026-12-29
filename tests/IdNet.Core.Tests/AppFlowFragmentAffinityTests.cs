@@ -22,7 +22,7 @@ public sealed class AppFlowFragmentAffinityTests
 
     private static readonly IPAddress Unmapped = IPAddress.Parse("203.0.113.9"); // no rule: the selection, unless the app says otherwise
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(true)]
     [InlineData(false)]
     public async Task Every_Fragment_Of_A_Hooked_Datagram_Leaves_Through_The_Apps_Node(bool withHook)
@@ -79,7 +79,7 @@ public sealed class AppFlowFragmentAffinityTests
         Assert.Equal(withHook ? 1 : (int?)null, client.FragmentAffinityCount); // only the hooked first fragment was remembered
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Later_Fragments_Of_A_Refused_Datagram_Drop_With_Its_First()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -125,7 +125,7 @@ public sealed class AppFlowFragmentAffinityTests
         Assert.Equal(1, client.FragmentAffinityCount); // the refusal rides the affinity table like a chosen peer
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Destination_Only_Block_Row_Answers_Every_Fragment_Alike()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -165,7 +165,7 @@ public sealed class AppFlowFragmentAffinityTests
         Assert.False(selection.Has("ipblock-first"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Nodes_Affinity_Table_Stays_Bounded()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -205,7 +205,7 @@ public sealed class AppFlowFragmentAffinityTests
 
     private static FragmentKey Key(int i) => new(0x64400007, 0xCB007109, 17, (ushort)i);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Table_Is_Bounded_And_Evicts_The_Oldest_Datagram_First()
     {
         var table = new FragmentAffinity();
@@ -222,7 +222,7 @@ public sealed class AppFlowFragmentAffinityTests
         Assert.Equal($"gw-{FragmentAffinity.Capacity + 99}", table.Lookup(Key(FragmentAffinity.Capacity + 99), 1));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Datagram_Is_Answered_For_A_Few_Seconds_And_A_Reused_Identification_Is_Remembered_Anew()
     {
         var table = new FragmentAffinity();
@@ -237,7 +237,7 @@ public sealed class AppFlowFragmentAffinityTests
         Assert.Equal(1, table.Count);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Remembering_A_Datagram_Again_Makes_It_The_Newest()
     {
         var table = new FragmentAffinity();
@@ -254,7 +254,7 @@ public sealed class AppFlowFragmentAffinityTests
         Assert.Equal(FragmentAffinity.Capacity, table.Count);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Fragment_Keys_Name_A_Datagram_And_Tell_Its_First_Fragment()
     {
         var src = IPAddress.Parse("100.64.0.7");

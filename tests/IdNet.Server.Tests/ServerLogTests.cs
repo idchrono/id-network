@@ -20,7 +20,7 @@ public class ServerLogTests : IDisposable
 
     public void Dispose() => ServerLog.ResetForTests();   // never leave an attached sink or buffered lines behind for other suites.
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Info_Warn_Error_Mirror_Identical_Text_To_Stdout_And_Round_Trip_Through_The_Store()
     {
         ServerLog.MinimumLevel = LogLevel.Debug; // spec #236 moved the default floor to warn — this fixture mirrors/round-trips Info too.
@@ -74,7 +74,7 @@ public class ServerLogTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Recent_Keeps_A_Bounded_Ring_Oldest_First_For_Task04_Merging()
     {
         ServerLog.MinimumLevel = LogLevel.Debug; // spec #236 moved the default floor to warn — this fixture fills the ring at Info.
@@ -103,7 +103,7 @@ public class ServerLogTests : IDisposable
         Assert.All(recent, e => { Assert.Equal(LogLevel.Info, e.Level); Assert.Equal(DateTimeKind.Utc, e.TimestampUtc.Kind); }); // every entry a structured UTC line.
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Before_Initialize_And_After_Shutdown_No_File_Is_Written_But_Mirror_And_Ring_Work()
     {
         ServerLog.MinimumLevel = LogLevel.Debug; // spec #236 moved the default floor to warn — this fixture buffers/persists Info lines.
@@ -142,7 +142,7 @@ public class ServerLogTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Initialize_over_an_unopenable_store_degrades_to_ring_only_and_warns()
     {
         // Spec #411: a store that cannot open must never take the process down (systemd would restart into the same failure
@@ -188,7 +188,7 @@ public class ServerLogTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Debug_And_Info_Stay_Out_Of_Stdout_Ring_And_Store_At_The_Warn_Default_Level()
     {
         // Spec #236 ships the server quiet: the default is warn, so the console minimum is max(info, warn) = warn AND debug/info
@@ -233,7 +233,7 @@ public class ServerLogTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Level_Switch_At_Warn_Filters_Ring_File_And_The_Console_Mirror()
     {
         var root = TempRoot("level");
@@ -275,7 +275,7 @@ public class ServerLogTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Info_Writes_Store_Rows_And_Creates_No_Day_File()
     {
         // Task 05 cutover AC: logging through ServerLog lands rows in <data>/idnet.db and NEVER produces a server-YYYYMMDD.log day file.
@@ -307,7 +307,7 @@ public class ServerLogTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Store_Backend_Keeps_Every_Line_Regardless_Of_Daily_Volume()
     {
         // Replaces the day-file size-cap test (task 05): SQLite has no per-day byte cap — retention prunes by age instead — so a debug

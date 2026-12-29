@@ -100,7 +100,7 @@ public class OfficialFeedUpdateTests
 
     // ---- AC2: the fresh-install offer lands through the built-in key and installs unattended --------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Official_Feed_Offer_Lands_Verifies_Against_The_Feed_Key_And_Installs_Unattended()
     {
         UpdateTestSupport.UseTestReleaseKey(TestManifests.PinnedHex); // the release seed never ships — the shared test pair stands in for it
@@ -152,7 +152,7 @@ public class OfficialFeedUpdateTests
 
     // ---- AC4: a broken, foreign or absent signature rejects the official feed, naming the cause -----------------------
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("unsigned", "carries no update signature")]
     [InlineData("broken", "does not verify")]
     [InlineData("foreign", "does not verify")]
@@ -207,7 +207,7 @@ public class OfficialFeedUpdateTests
 
     // ---- AC5 (the app half): the pre-change settings file migrates into the official feed ------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Pre_Change_Settings_File_Migrates_To_The_Official_Feed()
     {
         var dir = Directory.CreateTempSubdirectory("idnet-official-feed-").FullName;
@@ -240,7 +240,7 @@ public class OfficialFeedUpdateTests
 
     // ---- AC9: linux-arm64 is out of the release — the feed simply publishes nothing for it ------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Linux_Arm64_Machine_Finds_No_Artifact_On_The_Official_Feed_And_Records_The_No_Artifact_Outcome()
     {
         UpdateTestSupport.UseTestReleaseKey(TestManifests.PinnedHex);

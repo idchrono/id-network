@@ -141,7 +141,7 @@ public sealed class EngineReconnectCancellationTests
         await WaitUntilAsync(() => platform.Count("teardown-full-tunnel") == 1, 10_000); // …its teardown of the dead session parked on the platform call
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Disconnect_During_Reconnect_Teardown_Starts_No_Session()
     {
         // AC1: the user's stop lands while the loop's teardown of the dead session is parked — after the release the
@@ -160,7 +160,7 @@ public sealed class EngineReconnectCancellationTests
         Assert.False(engine.AutoReconnectActive);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Shutdown_During_Reconnect_Teardown_Starts_No_Session()
     {
         // AC2: the same parked window, but the stop is the service's — ShutdownCompleted must resolve (riding the
@@ -181,7 +181,7 @@ public sealed class EngineReconnectCancellationTests
         Assert.Equal(TunnelState.Idle, engine.State);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Disconnect_During_Backoff_Settles_Idle()
     {
         // AC3: a failed reconnect attempt leaves the UI on "reconnecting… (attempt 1/10)" for good when the user
@@ -203,7 +203,7 @@ public sealed class EngineReconnectCancellationTests
         Assert.True(Volatile.Read(ref frames) > atPress); // a StateChanged frame fired for the settle
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Disconnect_During_Connect_Build_Supersedes_It()
     {
         // AC4: a user Connect parked inside the platform's CreateTun, with the user's Disconnect landing meanwhile —
@@ -239,7 +239,7 @@ public sealed class EngineReconnectCancellationTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task User_Connect_During_Backoff_Supersedes_The_Loop()
     {
         // AC5 (the behaviour-preservation half): a user Connect during the loop's backoff still supersedes it — its
@@ -261,7 +261,7 @@ public sealed class EngineReconnectCancellationTests
         engine.Shutdown(); // leave nothing running for the next test
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Pump_Death_In_The_Stop_Window_Arms_No_Session()
     {
         // FU1 (the residual revival path): a pump death landing BETWEEN DisconnectAsync's DisarmReconnectLoop and its

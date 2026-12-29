@@ -33,7 +33,7 @@ public class DashboardWebApiTests : IAsyncLifetime
     private WebServer _web = null!;
     private HttpClient _http = null!;
 
-    public Task InitializeAsync()
+    public ValueTask InitializeAsync()
     {
         _dataDir = Path.Combine(Path.GetTempPath(), $"idnet-dashweb-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_dataDir);
@@ -42,10 +42,10 @@ public class DashboardWebApiTests : IAsyncLifetime
         _web = new WebServer(new WebOptions(0, Token, _registry, _clients, Dashboard: new DashboardSources(_metrics, _samples, _dataDir, () => FakeNowUtc)));
         _web.Start();
         _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(30) };
-        return Task.CompletedTask;
+        return ValueTask.CompletedTask;
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         _http.Dispose();
         await _web.DisposeAsync();
@@ -82,7 +82,7 @@ public class DashboardWebApiTests : IAsyncLifetime
 
     // ---- traffic rows ---------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Traffic_Rows_Split_By_Month_Union_Nodes_Zeroed_Missing_Side_And_Read_Time_Names()
     {
         var (cur, prev) = DashboardEndpoint.MonthPair(DateTime.Now); // the exact strings the endpoint will select
@@ -133,7 +133,7 @@ public class DashboardWebApiTests : IAsyncLifetime
 
     // ---- month-pair helper (December boundary) ----------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void MonthPair_Rolls_December_To_Previous_Year_January_And_Keeps_Plain_Months()
     {
         // Bucketing is done at WRITE by the stored "yyyy-MM" key; the endpoint only SELECTS these two strings — so the
@@ -167,7 +167,7 @@ public class DashboardWebApiTests : IAsyncLifetime
 
     private static string[] HistoryTs(JsonElement host) => host.GetProperty("history").EnumerateArray().Select(p => p.GetProperty("tsUtc").GetString()!).ToArray();
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Bad_Range_Or_Malformed_Since_Is_400()
     {
         Assert.Equal((HttpStatusCode.BadRequest, "bad range"), await GetStatusAsync("/api/dashboard?range=2h"));
@@ -177,7 +177,7 @@ public class DashboardWebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, (await GetStatusAsync("/api/dashboard?range=2h", token: null)).Status); // auth is checked first
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Full_Request_Defaults_To_One_Hour_Of_Minute_Buckets_Oldest_To_Newest()
     {
         SeedHostSamples();
@@ -214,7 +214,7 @@ public class DashboardWebApiTests : IAsyncLifetime
         Assert.Equal(12, twelve.RootElement.GetProperty("host").GetProperty("rangeHours").GetInt32());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Since_Resends_Its_Own_Bucket_Plus_Newer_And_Is_Clamped_To_The_Window()
     {
         SeedHostSamples();
@@ -244,7 +244,7 @@ public class DashboardWebApiTests : IAsyncLifetime
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Gauges_Come_From_Newest_Raw_Sample_And_Host_Stays_On_An_Empty_Delta()
     {
         SeedHostSamples();
@@ -266,7 +266,7 @@ public class DashboardWebApiTests : IAsyncLifetime
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Swap_Gauges_Come_From_Newest_Sample_And_History_Carries_Rounded_Swap_Average_In_Full_And_Delta()
     {
         // 11:00 bucket — swap 100/101/101 → avg 100.67 → 101; 11:59 bucket — swap 300/500 → avg 400; the 11:59:55 row
@@ -300,7 +300,7 @@ public class DashboardWebApiTests : IAsyncLifetime
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Swap_Properties_Are_Omitted_Not_Null_When_Stored_Swap_Is_Null()
     {
         SeedHostSamples(); // every seeded row leaves swap null (a host without swap, or an unread figure)
@@ -317,7 +317,7 @@ public class DashboardWebApiTests : IAsyncLifetime
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Host_Omitted_When_Newest_Sample_Predates_The_Window()
     {
         _samples.Insert(new HostSampleStore.Sample(FakeNowUtc.AddMinutes(-90), 12.5, 1000, 8000, null, null)); // only row: 1 h 30 min old
@@ -333,7 +333,7 @@ public class DashboardWebApiTests : IAsyncLifetime
         Assert.Equal(["2026-10-30T10:30:00.000Z"], HistoryTs(host));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Store_Wired_But_No_Samples_Yet_Omits_Host()
     {
         using var doc = await GetAsync(); // fresh store from InitializeAsync — table exists, no rows
@@ -343,7 +343,7 @@ public class DashboardWebApiTests : IAsyncLifetime
 
     // ---- no stores at all ---------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task No_Stores_Answers_Without_Host_Creates_No_Files_And_Keeps_Month_Keys()
     {
         var bareDir = Path.Combine(Path.GetTempPath(), $"idnet-dashweb-bare-{Guid.NewGuid():N}");
@@ -376,7 +376,7 @@ public class DashboardWebApiTests : IAsyncLifetime
 
     // ---- auth ----------------------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Without_Token_Or_With_Wrong_Token_Is_401()
     {
         using (var anonymous = await _http.GetAsync("/api/dashboard")) // no Authorization header at all

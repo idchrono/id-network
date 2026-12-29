@@ -31,7 +31,7 @@ public class ServerUpdateWebApiTests : IAsyncLifetime
 
     private string Exe => Path.Combine(_dir, "bin", "idnet-server");
 
-    public Task InitializeAsync()
+    public ValueTask InitializeAsync()
     {
         _dir = Directory.CreateTempSubdirectory("idnet-server-update-web-").FullName;
         Directory.CreateDirectory(Path.Combine(_dir, "bin"));
@@ -51,10 +51,10 @@ public class ServerUpdateWebApiTests : IAsyncLifetime
         _web = new WebServer(new WebOptions(0, Token, _registry, _clients, ServerUpdate: _svc));
         _web.Start();
         _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(30) };
-        return Task.CompletedTask;
+        return ValueTask.CompletedTask;
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         _http.Dispose();
         await _web.DisposeAsync();
@@ -96,7 +96,7 @@ public class ServerUpdateWebApiTests : IAsyncLifetime
         ],
     }, TestManifests.Seed).ToJson();
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Get_Answers_The_Snapshot_Shape_Before_Any_Check()
     {
         var (status, body) = await SendAsync(HttpMethod.Get, "/api/server/update");
@@ -111,7 +111,7 @@ public class ServerUpdateWebApiTests : IAsyncLifetime
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Check_Runs_At_Once_And_Answers_The_Fresh_Snapshot()
     {
         _manifest = SignedManifest(Newer, "https://example.invalid/idnet-server-linux-x64", [1, 2, 3]);
@@ -132,7 +132,7 @@ public class ServerUpdateWebApiTests : IAsyncLifetime
         Assert.Equal("unreachable", again.GetProperty("lastCheck").GetProperty("outcome").GetString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Run_Without_An_Offer_Is_409_With_The_Reason()
     {
         var (status, body) = await SendAsync(HttpMethod.Post, "/api/server/update/run");
@@ -142,7 +142,7 @@ public class ServerUpdateWebApiTests : IAsyncLifetime
         Assert.Equal("old-server", File.ReadAllText(Exe));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Run_Without_Install_Capability_Is_409_With_The_Idnet_Reason_And_Get_Carries_It()
     {
         _svc.IsRootProbe = () => false;
@@ -161,7 +161,7 @@ public class ServerUpdateWebApiTests : IAsyncLifetime
         Assert.Equal("old-server", File.ReadAllText(Exe));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Run_Installs_The_Offer_With_202_Updating_Then_A_Second_Run_Is_409()
     {
         var payload = Encoding.UTF8.GetBytes("new-server-binary");
@@ -181,7 +181,7 @@ public class ServerUpdateWebApiTests : IAsyncLifetime
         Assert.Equal("an update is already being applied", error.GetProperty("error").GetString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Failed_Download_Is_502_And_The_Binary_Is_Untouched()
     {
         using var cdn = new ServerUpdateServiceTests.ReleaseCdn([]);
@@ -198,7 +198,7 @@ public class ServerUpdateWebApiTests : IAsyncLifetime
         Assert.Equal(0, Volatile.Read(ref _shutdowns));
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("GET", "/api/server/update")]
     [InlineData("POST", "/api/server/update/check")]
     [InlineData("POST", "/api/server/update/run")]
@@ -208,7 +208,7 @@ public class ServerUpdateWebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, res.StatusCode);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("GET", "/api/server/update")]
     [InlineData("POST", "/api/server/update/check")]
     [InlineData("POST", "/api/server/update/run")]
@@ -223,7 +223,7 @@ public class ServerUpdateWebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.ServiceUnavailable, res.StatusCode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Check_Pushes_A_Server_Update_Event()
     {
         using var res = await _http.SendAsync(Req(HttpMethod.Get, "/api/events"), HttpCompletionOption.ResponseHeadersRead);
@@ -259,7 +259,7 @@ public class ServerUpdateWebApiTests : IAsyncLifetime
     }
 
     /// <summary>Spec #461 AC: the release-hosting routes are gone — public and admin alike answer 404, a valid token included.</summary>
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("GET", "/downloads/")]
     [InlineData("GET", "/downloads")]
     [InlineData("GET", "/downloads/manifest.json")]

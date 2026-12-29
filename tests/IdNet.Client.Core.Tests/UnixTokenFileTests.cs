@@ -41,15 +41,15 @@ public class UnixTokenFileTests : IAsyncLifetime
         _app.Engine.ProviderHostResolver = _ => []; // no network, no local resolver in this test
     }
 
-    public Task InitializeAsync()
+    public ValueTask InitializeAsync()
     {
         _web = new ClientWebServer(new WebOptions("127.0.0.1", 0, Token, _app));
         _web.Start();
         _port = new Uri(_web.BaseUrl).Port;
-        return Task.CompletedTask;
+        return ValueTask.CompletedTask;
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         await _web.DisposeAsync();
         _app.Engine.Shutdown();
@@ -59,7 +59,7 @@ public class UnixTokenFileTests : IAsyncLifetime
 
     // ---- AC 1: the write lands {url}\n{token} at mode 0600 on this OS ------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Write_Persists_Url_Then_Token_At_Mode_0600()
     {
         var path = Path.Combine(_dir, "web-token");
@@ -75,7 +75,7 @@ public class UnixTokenFileTests : IAsyncLifetime
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path)); // exactly 0600, not the umask's 0644
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Restart_Write_Tightens_A_Preexisting_Loose_Token_File()
     {
         if (OperatingSystem.IsWindows())
@@ -94,7 +94,7 @@ public class UnixTokenFileTests : IAsyncLifetime
 
     // ---- AC 2: precedence — flag/env beat the token file, which beats generating ---------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Operator_Token_Beats_The_Token_File_Which_Beats_Generating()
     {
         // CliOptions already folds flag > env IDNET_WEB_TOKEN into one operator token (pinned by
@@ -107,7 +107,7 @@ public class UnixTokenFileTests : IAsyncLifetime
 
     // ---- the one content contract both consumers share (reconciliation note) -------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Token_Is_The_Last_NonEmpty_Line_In_Either_Format()
     {
         Assert.Equal("abcd1234", ClientHost.TokenFileToken("http://127.0.0.1:8788\nabcd1234")); // the {url}\n{token} format WriteTokenFile writes
@@ -120,7 +120,7 @@ public class UnixTokenFileTests : IAsyncLifetime
 
     // ---- AC 3: the start banner keeps the run's own secret off stdout --------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Auto_Token_Banner_Prints_Url_And_File_Path_Never_The_Token()
     {
         var file = "/root/.config/idnet/web-token";
@@ -133,7 +133,7 @@ public class UnixTokenFileTests : IAsyncLifetime
         Assert.Contains("http://127.0.0.1:8788/?token=<", lines[1]); // the ready-to-open URL stays, the token is a placeholder
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Operator_Token_Banner_Still_Prints_The_Ready_To_Open_Url()
     {
         // TokenFile stays null for an operator token (flag/env) — today's output stands, it is their own secret.
@@ -145,7 +145,7 @@ public class UnixTokenFileTests : IAsyncLifetime
 
     // ---- the consumer use case: status authenticates from the host's file, either format --------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Status_Authenticates_From_The_Hosts_Token_File_In_Either_Format()
     {
         var previous = ConfigPaths.OverrideDirectory;
@@ -210,7 +210,7 @@ public class UnixTokenFileTests : IAsyncLifetime
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void WriteTokenFile_Is_Atomic_0600_And_A_Planted_Loose_Tmp_Survives_Unadopted()
     {
         if (OperatingSystem.IsWindows())
@@ -231,7 +231,7 @@ public class UnixTokenFileTests : IAsyncLifetime
         Assert.Equal(secret, File.GetUnixFileMode(path)); // born 0600, no chmod window — the planted 0644 temp was never adopted (#442: it survives as debris the *.tmp reclaimer owns)
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Preexisting_Loose_Token_File_Is_Tightened_On_Load_Read()
     {
         if (OperatingSystem.IsWindows())

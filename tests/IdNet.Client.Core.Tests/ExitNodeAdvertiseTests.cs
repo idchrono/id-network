@@ -13,7 +13,7 @@ namespace IdNet.Tests;
 [Collection("engine-session")] // runs a real Engine/DesktopApp but shares no process-wide static (spec #617 inventory) — the engine-only lane
 public sealed class ExitNodeAdvertiseTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task An_Exit_Role_Engine_Session_Is_Broadcast_As_An_Advertised_Gateway()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));

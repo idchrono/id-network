@@ -48,7 +48,7 @@ public class DnsResolveProvenanceTests
             IPAddress.Loopback, observe);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Forwarded_name_names_the_answering_entry_and_a_repeat_is_a_cache_hit()
     {
         var first = Dead();
@@ -69,7 +69,7 @@ public class DnsResolveProvenanceTests
         Assert.Equal((1, 1), (first.Dials, second.Dials)); // the repeat touched no upstream
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Resolving_records_the_observation_a_browser_lookup_would()
     {
         using var map = new IpDomainMap();
@@ -81,7 +81,7 @@ public class DnsResolveProvenanceTests
         Assert.Equal(new[] { "example.com" }, map.DomainsFor(Ip2));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Mesh_name_answers_from_the_directory_without_touching_the_forwarder()
     {
         var reg = new InMemoryNetworkRegistry();
@@ -99,7 +99,7 @@ public class DnsResolveProvenanceTests
         Assert.Equal((0, 0), (first.Dials, second.Dials)); // mesh names never leave the machine
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Zone_only_resolver_sends_a_foreign_name_back_to_the_OS_resolver()
     {
         await using var dns = new DnsServer(new InMemoryNetworkRegistry(), 0, bind: IPAddress.Loopback);
@@ -111,7 +111,7 @@ public class DnsResolveProvenanceTests
         Assert.False(string.IsNullOrEmpty(r.Error));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Exhausted_chain_is_an_error_with_no_addresses()
     {
         await using var dns = Resolver(Dead(), Dead());

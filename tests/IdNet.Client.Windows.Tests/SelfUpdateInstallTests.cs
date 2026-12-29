@@ -22,18 +22,18 @@ public class SelfUpdateInstallTests : IDisposable
 
     // ---- Windows: rename-aside replace + service/relaunch plan ----------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Old_Path_Parks_The_Running_Exe_Aside() =>
         Assert.Equal(@"C:\Program Files\idnet\idnet-client-win.exe.old", WinPlatform.OldPathFor(@"C:\Program Files\idnet\idnet-client-win.exe")); // cleaned at the next start by SelfInstall.CleanupLeftovers
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Sc_Query_Parse_Recognizes_A_Running_Service()
     {
         Assert.True(WinPlatform.ServiceRunningFromQuery("SERVICE_NAME:   idnet-client-win : RUNNING\n        TYPE :   10 WIN32_OWN_PROCESS\n        PID :    4242\n        STATE :   4 : RUNNING (STOPPABLE|NOT_PAUSABLE|ACCEPTS_SHUTDOWN)\n"));
         Assert.False(WinPlatform.ServiceRunningFromQuery("SERVICE_NAME:   idnet-client-win : STOPPED\n        TYPE :   10 WIN32_OWN_PROCESS\n        PID :    0\n        STATE :   1 : STOPPED\n")); // stopped / not installed → relaunch branch
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(true)]
     [InlineData(false)]
     public void Win_Restart_Plan_Follows_The_Service_State(bool serviceRunning)
@@ -53,7 +53,7 @@ public class SelfUpdateInstallTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Win_Install_Renames_Aside_Copies_Under_The_Original_Name_And_Plans_The_Service_Restart() // real file ops on a throwaway dir; the rename-aside mechanics are OS-neutral, so they run off-Windows too — restart recorded through the seam
     {
         var exe = Path.Combine(_dir, "idnet-client-win.exe");
@@ -80,7 +80,7 @@ public class SelfUpdateInstallTests : IDisposable
         Assert.Equal("idnet-client-win", plan.ServiceName);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Win_Service_Mode_Self_Update_Regrants_The_Install_Dir_Before_The_Copy() // #319: the SERVICE's install dir keeps its protected DACL ahead of the rename-aside + copy — pinned through the InstallDirApplierOverride seam (the real icacls grant stays a Windows-host manual check)
     {
         var exe = Path.Combine(_dir, "idnet-client-win.exe");
@@ -117,7 +117,7 @@ public class SelfUpdateInstallTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Win_Interactive_Self_Update_Touches_No_Acl_And_Still_Updates() // #319: the interactive client's dir is the user's own folder (e.g. Downloads) — the protected InstallDirSddl would strip the owner's inherited write ACE and break the copy, so a non-service self-update must never reach the grant. The REFUSING seam proves the call site is gone: reaching it would fail this update with the ACL error instead.
     {
         var exe = Path.Combine(_dir, "idnet-client-win.exe");
@@ -142,7 +142,7 @@ public class SelfUpdateInstallTests : IDisposable
         WindowsSecretAcl.InstallDirApplierOverride = null;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Win_Install_Rolls_Back_To_The_Old_Binary_When_Staged_Artifact_Is_Missing() // the rename-aside rollback: a failure between renaming and copying must never leave the install path empty — the old exe comes back home
     {
         var exe = Path.Combine(_dir, "idnet-client-win.exe");
@@ -166,7 +166,7 @@ public class SelfUpdateInstallTests : IDisposable
         Assert.Null(plan);                                                 // no restart was planned for a failed install
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Win_Install_Replaces_A_Stale_Old_From_A_Previous_Failed_Attempt() // an attempt that installed but failed to restart leaves <exe>.old behind WHILE this process keeps running (startup cleanup already ran) — the next rename-aside must replace it, not die on "file exists"
     {
         var exe = Path.Combine(_dir, "idnet-client-win.exe");
@@ -194,7 +194,7 @@ public class SelfUpdateInstallTests : IDisposable
         Assert.False(plan!.ViaService);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Win_Service_Mode_Restart_Records_The_Self_Stop_And_The_Recovery_Service_Without_Spawning_Anything() // plan windows-service-self-update-restart: the service branch self-stops through ServiceRuntime and self-ensures the recovery line — no cmd child, no sc stop/start chain, no ExitSelfGracefully
     {
         var exe = Path.Combine(_dir, "idnet-client-win.exe");
@@ -223,15 +223,15 @@ public class SelfUpdateInstallTests : IDisposable
         Assert.Equal(new byte[] { 1 }, File.ReadAllBytes(WinPlatform.OldPathFor(exe)));                 // with the old one parked aside for next-start cleanup, as always
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Recovery_Failure_Line_Is_The_Installer_Exact_Shape() =>
         Assert.Equal("failure idnet-client-win reset= 86400 actions= restart/5000/restart/5000/restart/5000", WinPlatform.RecoveryFailureArguments(WinPlatform.ServiceName)); // the installer's line, verbatim: reset= clears the failure counter after a clean day, restart/5000 ×3 = restart after 5 s
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Recovery_Failure_Flag_Line_Is_The_Installer_Exact_Shape() =>
         Assert.Equal("failureflag idnet-client-win 1", WinPlatform.RecoveryFailureFlagArguments(WinPlatform.ServiceName)); // the installer's line, verbatim: the recovery actions also fire on a STOPPED-with-error report, not only on a crash
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Win_Write_Retries_A_Transient_Failure_And_Succeeds_On_A_Later_Attempt() // plan windows-service-self-update-restart: the incident's transient "cannot write" must not kill the update — fail twice, succeed on the third
     {
         if (!OperatingSystem.IsWindows()) { return; } // the failure is injected with a Windows share-mode lock on the staged artifact (the rename-aside + copy mechanics are OS-neutral; the injection is not)
@@ -266,7 +266,7 @@ public class SelfUpdateInstallTests : IDisposable
         finally { lockHolder?.Dispose(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Win_Write_Failure_After_The_Final_Attempt_Returns_The_Unchanged_Error_Text() // the CannotWriteError contract is untouched — the retry only delays it, never rewrites it
     {
         if (!OperatingSystem.IsWindows()) { return; } // same injection as the retry test — a Windows share-mode lock
@@ -305,7 +305,7 @@ public class SelfUpdateInstallTests : IDisposable
 
     // ---- plan windows-service-self-update-restart follow-up: the three defects the live 2026-10-18 press exposed ----
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Win_Service_Mode_Takes_The_Self_Stop_Branch_Even_When_The_Probe_Says_Not_Running() // the probe's child spawn can fail under AV pressure and read as "not running" — a service process knows it is one (ServiceRuntime.IsServiceMode), so its answer wins outright
     {
         var exe = Path.Combine(_dir, "idnet-client-win.exe");
@@ -336,7 +336,7 @@ public class SelfUpdateInstallTests : IDisposable
         finally { ServiceRuntime.IsServiceMode = false; } // the static outlives the test — never leak the service-mode mark into other tests
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Win_Interactive_Run_Still_Follows_The_Probe_When_Not_In_Service_Mode() // the mode short-circuit only wins in service mode — an interactive run keeps probing sc.exe (the reexec branch is a desktop run's normal restart)
     {
         var exe = Path.Combine(_dir, "idnet-client-win.exe");
@@ -361,7 +361,7 @@ public class SelfUpdateInstallTests : IDisposable
         Assert.Equal(new byte[] { 2, 3 }, File.ReadAllBytes(exe));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Win_Occupied_Old_With_Already_Installed_Staged_Skips_The_Copy_And_Restarts() // the 2026-10-18 second press: .old IS the running image and the previous press's bytes are already on disk — the retry must stop copying and restart instead of dying on "cannot write"
     {
         if (!OperatingSystem.IsWindows()) { return; } // the lock injection is a Windows share-mode lock (the mechanics are OS-neutral; the injection is not)
@@ -400,7 +400,7 @@ public class SelfUpdateInstallTests : IDisposable
         Assert.NotNull(plan);                                      // ...and the flow went on to plan the restart
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Win_Occupied_Old_With_Unrelated_Bytes_Keeps_The_Ordinary_Retry_And_Error() // a locked .old that does NOT match the staged artifact (e.g. an AV's lock, not the running image) must NOT trigger the restart-instead-of-copy shortcut — the ordinary retry and its final error stay
     {
         if (!OperatingSystem.IsWindows()) { return; } // same lock injection as above
@@ -439,7 +439,7 @@ public class SelfUpdateInstallTests : IDisposable
         Assert.Null(plan);                                      // no restart was planned for a failed install
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Win_Console_Less_Self_Exit_Skips_The_Ctrlc_Lie_And_Kills() // GenerateConsoleCtrlEvent answers TRUE for a console-less process (measured 2026-10-18: ret=True with the signal going nowhere) — the console PRESENCE must gate the call, never its return value
     {
         var killed = 0;
@@ -457,7 +457,7 @@ public class SelfUpdateInstallTests : IDisposable
         Assert.Equal(1, killed);    // the process dies by TerminateProcess instead
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Win_Console_Self_Exit_Signals_Ctrlc_And_Does_Not_Kill() // with a console the signal path is the graceful one — ClientHost's CancelKeyPress handler owns the teardown + exit
     {
         var killed = 0;
@@ -475,7 +475,7 @@ public class SelfUpdateInstallTests : IDisposable
         Assert.Equal(0, killed); // the console handler owns the exit — no kill
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Win_Failed_Ctrlc_Signal_Falls_Back_To_The_Self_Kill() // a console that exists but refuses the signal (GenerateConsoleCtrlEvent false) → kill, never a silent no-op
     {
         var killed = 0;

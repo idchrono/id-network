@@ -10,7 +10,7 @@ namespace IdNet.Tests;
 /// step 4). No timing waits live here; the class is pure file-state.</summary>
 public class BackupServiceDirectoryTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_corrupt_manifest_is_quarantined_and_the_archives_re_indexed()
     {
         using var td = new BackupServiceTestSupport.TempDataDir();
@@ -53,7 +53,7 @@ public class BackupServiceDirectoryTests
         Assert.Contains("2 archive(s) re-indexed", warn);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("""{"enabled":true,"intervalHours":24,"keep":14,"directory":"","entries":null}""")]
     [InlineData("""{"enabled":true,"intervalHours":24,"keep":14,"directory":"","entries":[null]}""")]
     [InlineData("""{"enabled":true,"intervalHours":24,"keep":14,"directory":"","entries":[{"fileName":null,"createdAtUtc":"2026-12-01T03:00:00Z","sizeBytes":100,"sha256":"aaaa"}]}""")]
@@ -75,7 +75,7 @@ public class BackupServiceDirectoryTests
         Assert.Equal(info.FileName, Assert.Single(reloaded.List()).FileName);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Out_of_range_values_fall_back_to_defaults()
     {
         // #412: an out-of-range keep/intervalHours resets to its default with one Warn — the old
@@ -105,7 +105,7 @@ public class BackupServiceDirectoryTests
         Assert.Contains("default 24 in effect", warn2);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_missing_configured_directory_is_not_created_and_keeps_its_index()
     {
         using var td = new BackupServiceTestSupport.TempDataDir();
@@ -138,7 +138,7 @@ public class BackupServiceDirectoryTests
         Assert.Empty(Directory.EnumerateFiles(td.Path, "*.tar.gz*", SearchOption.AllDirectories)); // no archive, no .part, anywhere
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task An_unmarked_directory_without_the_indexed_archives_keeps_its_index()
     {
         using var td = new BackupServiceTestSupport.TempDataDir();
@@ -179,7 +179,7 @@ public class BackupServiceDirectoryTests
             listed.Select(b => b.FileName)); // newest first, as List() orders them
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void An_unmarked_directory_holding_an_indexed_archive_is_adopted_at_load()
     {
         // #412 upgrade rule, the write direction the skip test above leaves open: a pre-marker configured dir that
@@ -200,7 +200,7 @@ public class BackupServiceDirectoryTests
         Assert.Equal(name, row.FileName);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Unlisted_archives_are_adopted_on_load()
     {
         using var td = new BackupServiceTestSupport.TempDataDir();
@@ -228,7 +228,7 @@ public class BackupServiceDirectoryTests
         Assert.Equal(newest.FileName, reloaded.List()[0].FileName);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task CreateNow_Records_The_Archive_Once_Even_When_The_Index_Already_Lists_The_Name()
     {
         // #412 follow-up (R3-F3): the add site drops an existing same-FileName row first — the state a reconcile
@@ -254,7 +254,7 @@ public class BackupServiceDirectoryTests
         Assert.Equal(first.FileName, Assert.Single(reloaded.List()).FileName);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_configured_dir_that_cannot_be_enumerated_keeps_its_index_and_never_takes_the_load_down()
     {
         if (OperatingSystem.IsWindows())
@@ -292,7 +292,7 @@ public class BackupServiceDirectoryTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Switching_Directory_Logs_The_Archives_That_Stay_Behind_As_Info()
     {
         // #412 approach step 5 (the KB's PATCH contract promises it): the archives left behind in the directory

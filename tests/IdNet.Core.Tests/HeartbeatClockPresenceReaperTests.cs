@@ -15,7 +15,7 @@ public class HeartbeatClockPresenceReaperTests
     /// Online through both steps: each phase is now a settle over one presence-timeout window (several sweeps of the
     /// ~timeout/3 reaper period), so a wall-clock reaper's eviction fails the settle at once instead of after a fixed
     /// delay, and the window is a ratio of the reaper interval the fixture was built with, not a literal.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Presence_Reaper_Ignores_Wall_Clock_Steps()
     {
         var clock = new HeartbeatClockTestSupport.SteppedWallClock();
@@ -47,7 +47,7 @@ public class HeartbeatClockPresenceReaperTests
     /// <summary>Spec #433's other half: the monotonic reaper still evicts. A member that registers and then goes silent
     /// on an OPEN socket (the half-open NAT shape — only the reaper can catch it) is reaped on real elapsed time while
     /// the wall clock never moves: the seam measures elapsed time, it did not switch eviction off.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Presence_Reaper_Still_Evicts_A_Silent_Member()
     {
         var clock = new HeartbeatClockTestSupport.SteppedWallClock(); // never stepped: the wall stays put, the monotonic provider keeps running for real

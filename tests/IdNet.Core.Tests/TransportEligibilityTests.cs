@@ -19,7 +19,7 @@ public class TransportEligibilityTests
     private static Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 15_000)
         => Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Declared_Tcp_Peer_Is_Not_Direct_Eligible_And_Old_Peers_Are()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -56,7 +56,7 @@ public class TransportEligibilityTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Own_Tcp_Transport_Clears_Direct_Eligibility()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -81,7 +81,7 @@ public class TransportEligibilityTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Nodes_Declare_Their_Active_Transport_At_Registration()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));

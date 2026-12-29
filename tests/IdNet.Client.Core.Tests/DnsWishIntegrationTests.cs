@@ -73,7 +73,7 @@ public sealed class DnsWishIntegrationTests : IAsyncDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Zero_Rules_No_Observe_Installs_No_Redirection()
     {
         // The zero-kernel-changes guard (acceptance #1): with no domain rows and no app rows, nothing new touches this machine —
@@ -121,7 +121,7 @@ public sealed class DnsWishIntegrationTests : IAsyncDisposable
         return [.. AppLog.Snapshot().Split('\n').Where(l => !seen.Contains(l))];
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Zero_Rules_Policy_Selects_Gateways_Exactly_Like_Today()
     {
         // The default-selection guard (#353 retired the observe-only flag, but the zero-rule state it used to mimic is now

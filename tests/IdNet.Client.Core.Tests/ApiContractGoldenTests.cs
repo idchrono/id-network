@@ -40,19 +40,19 @@ public sealed class ApiContractGoldenTests
 
     // ---- state ---------------------------------------------------------------------------------
 
-    [Fact]
-    public async Task State_Idle_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task State_Idle_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("state-idle", HttpMethod.Get, "/api/state", fx => fx.SendAsync(HttpMethod.Get, "/api/state"));
 
-    [Fact]
-    public async Task State_Unauthorized_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task State_Unauthorized_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("state-unauthorized", HttpMethod.Get, "/api/state", fx => fx.Http.GetAsync("/api/state"));
 
     // Plan #71 task 02: `profile` (DesktopApp.GetState: the live session's Engine.ProfileLabel) is the ADDITIVE /api/state field the
     // Connection hero names the SESSION with — state-idle pins it absent (null is serialized away), this pins it present on a live-
     // session frame. The session stays Connecting for the capture: the listener accepts the dial into its backlog but never Accept()s,
     // so the Noise handshake only gives up at the node's 10 s m2 timeout — GET /api/state lands milliseconds after the 202, far inside.
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task State_Connecting_Golden()
         => await CaptureAsync("state-connecting", HttpMethod.Get, "/api/state", async fx =>
         {
@@ -66,70 +66,70 @@ public sealed class ApiContractGoldenTests
 
     // ---- connect (success 202 + the error shapes: validation refusal 409, no profile 400, auth 401) --
 
-    [Fact]
-    public async Task Connect_Accepted_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Connect_Accepted_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("connect-accepted", HttpMethod.Post, "/api/connect", async fx =>
         {
             var id = fx.AddProfile("golden-tunnel"); // passes every validation check; the loopback-TUN session's dial to port 1 fails in the background — the RESPONSE shape is what's pinned here
             return await fx.SendAsync(HttpMethod.Post, "/api/connect", new { profileId = id });
         });
 
-    [Fact]
-    public async Task Connect_Stale_Profile_Id_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Connect_Stale_Profile_Id_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("connect-stale-profile-id", HttpMethod.Post, "/api/connect", async fx =>
         {
             fx.AddProfile("golden-tunnel"); // #351: the store holds the ONE profile…
             return await fx.SendAsync(HttpMethod.Post, "/api/connect", new { profileId = "does-not-exist" }); // …and a stale id resolves to it — the answer is the plain 202, not the old 409
         });
 
-    [Fact]
-    public async Task Connect_Missing_Server_Key_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Connect_Missing_Server_Key_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("connect-missing-server-key", HttpMethod.Post, "/api/connect", async fx =>
         {
             var id = fx.AddProfile("golden-nokey", serverPubHex: ""); // refused inside RequestConnect before anything starts — message names only the fixed profile name
             return await fx.SendAsync(HttpMethod.Post, "/api/connect", new { profileId = id });
         });
 
-    [Fact]
-    public async Task Connect_No_Profile_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Connect_No_Profile_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("connect-no-profile", HttpMethod.Post, "/api/connect", fx => fx.SendAsync(HttpMethod.Post, "/api/connect", new { })); // fresh store: nothing imported, no selection → 400 asking for an import
 
-    [Fact]
-    public async Task Connect_Unauthorized_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Connect_Unauthorized_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("connect-unauthorized", HttpMethod.Post, "/api/connect", fx => fx.Http.PostAsync("/api/connect", Content(new { profileId = "x" })));
 
     // ---- disconnect -------------------------------------------------------------------------------
 
-    [Fact]
-    public async Task Disconnect_Accepted_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Disconnect_Accepted_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("disconnect-accepted", HttpMethod.Post, "/api/disconnect", fx => fx.SendAsync(HttpMethod.Post, "/api/disconnect"));
 
     // The reconnect banner's drop half: the SAME 202 bytes with the optional {"keepLeakGuard":true} payload (the guard
     // stands through the gap) — pinning that the body is accepted and answered identically on both hosts.
-    [Fact]
-    public async Task Disconnect_Keep_Guard_Accepted_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Disconnect_Keep_Guard_Accepted_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("disconnect-keep-guard-accepted", HttpMethod.Post, "/api/disconnect", fx => fx.SendAsync(HttpMethod.Post, "/api/disconnect", new { keepLeakGuard = true }));
 
-    [Fact]
-    public async Task Disconnect_Unauthorized_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Disconnect_Unauthorized_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("disconnect-unauthorized", HttpMethod.Post, "/api/disconnect", fx => fx.Http.PostAsync("/api/disconnect", null));
 
     // ---- gateway listing (task 03) ---------------------------------------------------------------
     // #347 removed the /api/gateway/select goldens with the client's live-switch path: the exit target saves through
     // /api/routing (its own goldens + the save-time gates in DesktopWebApiTests) and applies at the next connect.
 
-    [Fact]
-    public async Task Gateways_Idle_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Gateways_Idle_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("gateways-idle", HttpMethod.Get, "/api/gateways", fx => fx.SendAsync(HttpMethod.Get, "/api/gateways"));
 
     // ---- profiles (#351: the list route only — selection/rename/delete are gone) --------------------------------
 
-    [Fact]
-    public async Task Profiles_Empty_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Profiles_Empty_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("profiles-empty", HttpMethod.Get, "/api/profiles", fx => fx.SendAsync(HttpMethod.Get, "/api/profiles")); // fresh store: no seeded profile, null activeId
 
-    [Fact]
-    public async Task Profiles_Idle_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Profiles_Idle_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("profiles-idle", HttpMethod.Get, "/api/profiles", async fx =>
         {
             fx.AddProfile("golden-profile"); // one stored profile pins the per-profile wire shape (profiles-empty pins the empty store)
@@ -138,57 +138,57 @@ public sealed class ApiContractGoldenTests
 
     // #351: the selection route, the profile rename (PUT) and the profile delete (DELETE) are retired with the
     // multi-profile surface — they answer the host's unknown-route text (404 family), pinned like the create-route gap.
-    [Fact]
-    public async Task Selection_Gone_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Selection_Gone_Golden() // meaningfulness: asserts via CaptureTextAsync — the byte-for-byte golden fixture comparison
         => await CaptureTextAsync("selection-gone", HttpMethod.Post, "/api/selection", fx => fx.SendAsync(HttpMethod.Post, "/api/selection", new { profileId = "nope" }));
 
-    [Fact]
-    public async Task ProfileUpdate_Gone_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task ProfileUpdate_Gone_Golden() // meaningfulness: asserts via CaptureTextAsync — the byte-for-byte golden fixture comparison
         => await CaptureTextAsync("profile-update-gone", HttpMethod.Put, "/api/profiles/{id}", fx => fx.SendAsync(HttpMethod.Put, "/api/profiles/golden-profile", new { name = "x" }));
 
-    [Fact]
-    public async Task ProfileDelete_Gone_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task ProfileDelete_Gone_Golden() // meaningfulness: asserts via CaptureTextAsync — the byte-for-byte golden fixture comparison
         => await CaptureTextAsync("profile-delete-gone", HttpMethod.Delete, "/api/profiles/no-such-id", fx => fx.SendAsync(HttpMethod.Delete, "/api/profiles/no-such-id"));
 
     // Plan #20 (import-only profiles): no create route — POST /api/profiles falls through to the host's unknown-route answer, pinned
     // as text because that answer need not be JSON (desktop: ASP.NET's 405 for a known path under an unregistered method).
-    [Fact]
-    public async Task ProfileCreate_Gone_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task ProfileCreate_Gone_Golden() // meaningfulness: asserts via CaptureTextAsync — the byte-for-byte golden fixture comparison
         => await CaptureTextAsync("profile-create-gone", HttpMethod.Post, "/api/profiles", fx => fx.SendAsync(HttpMethod.Post, "/api/profiles",
             new { name = "golden", host = "h.example", tcpPort = 7000, udpPort = 7001, pskHex = new string('a', 64) }));
 
     // ---- routing -------------------------------------------------------------------------------------
 
-    [Fact]
-    public async Task Routing_Default_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Routing_Default_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("routing-default", HttpMethod.Get, "/api/routing", fx => fx.SendAsync(HttpMethod.Get, "/api/routing"));
 
-    [Fact]
-    public async Task Routing_Bad_Transport_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Routing_Bad_Transport_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("routing-bad-transport", HttpMethod.Put, "/api/routing", fx => fx.SendAsync(HttpMethod.Put, "/api/routing", new { transport = "bogus" }));
 
-    [Fact]
-    public async Task Routing_Bad_LeakGuard_Golden() // issue #490: a present non-boolean leakGuard is a 400 that saves nothing
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Routing_Bad_LeakGuard_Golden() // issue #490: a present non-boolean leakGuard is a 400 that saves nothing // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("routing-bad-leakguard", HttpMethod.Put, "/api/routing", fx => fx.SendRawAsync(HttpMethod.Put, "/api/routing", """{"leakGuard":"yes"}"""));
 
-    [Fact]
-    public async Task Routing_Put_LeakGuard_Golden() // issue #490: {leakGuard:true} persists and the answer (the GET-shaped routing state) echoes true
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Routing_Put_LeakGuard_Golden() // issue #490: {leakGuard:true} persists and the answer (the GET-shaped routing state) echoes true // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("routing-put-leakguard", HttpMethod.Put, "/api/routing", fx => fx.SendRawAsync(HttpMethod.Put, "/api/routing", """{"leakGuard":true}"""));
 
-    [Fact]
-    public async Task Routing_Garbage_Json_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Routing_Garbage_Json_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("routing-garbage-json", HttpMethod.Put, "/api/routing", fx => fx.SendRawAsync(HttpMethod.Put, "/api/routing", "{not json"));
 
-    [Fact]
-    public async Task Routing_Empty_Body_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Routing_Empty_Body_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("routing-empty-body", HttpMethod.Put, "/api/routing", fx => fx.SendRawAsync(HttpMethod.Put, "/api/routing", ""));
 
-    [Fact]
-    public async Task Routing_Put_Full_Golden() // plan one-routing-table #283: the ONE table, kinds/actions/rows in order + the default
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Routing_Put_Full_Golden() // plan one-routing-table #283: the ONE table, kinds/actions/rows in order + the default // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("routing-put-full", HttpMethod.Put, "/api/routing", fx => fx.SendRawAsync(HttpMethod.Put, "/api/routing",
             """{"rules":[{"kind":"ip","match":"192.168.0.0/24","action":"local"},{"id":"d1","kind":"domain","match":"(?:^|[.])ok[.]example$","action":"gateway","nodeId":"gw-a"},{"id":"a1","kind":"app","match":"firefox","action":"gateway","nodeId":"node-a"},{"id":"b1","kind":"domain","match":"^bad\\.","action":"block","enabled":false}],"default":"gw-def","transport":"tcp","dnsMode":"dns-forwarding","dnsProviders":["cloudflare"]}"""));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_Disabled_Row_Golden() // plan one-routing-table #283: a disabled row rides the table (enabled:false), never applied
         => await CaptureAsync("routing-disabled-row", HttpMethod.Get, "/api/routing", async fx =>
         {
@@ -198,89 +198,89 @@ public sealed class ApiContractGoldenTests
             return await fx.SendAsync(HttpMethod.Get, "/api/routing");
         });
 
-    [Fact]
-    public async Task Routing_Retired_Switch_Golden() // plan one-routing-table #283: the section switches answer 400 BY NAME — rows carry their own flag now
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Routing_Retired_Switch_Golden() // plan one-routing-table #283: the section switches answer 400 BY NAME — rows carry their own flag now // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("routing-retired-switch", HttpMethod.Put, "/api/routing", fx => fx.SendRawAsync(HttpMethod.Put, "/api/routing", """{"domainRulesEnabled":"off"}"""));
 
-    [Fact]
-    public async Task Routing_App_Block_Golden() // plan refuse-app-block-on-linux #285: on a host without per-flow app identity the dedicated block gate 400s an app→block row, naming its reason
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Routing_App_Block_Golden() // plan refuse-app-block-on-linux #285: on a host without per-flow app identity the dedicated block gate 400s an app→block row, naming its reason // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("routing-app-block", HttpMethod.Put, "/api/routing", fx => fx.SendRawAsync(HttpMethod.Put, "/api/routing",
             """{"rules":[{"id":"a1","kind":"app","match":"firefox","action":"block"}]}"""));
 
-    [Fact]
-    public async Task RoutingCheck_Disabled_Row_Golden() // plan one-routing-table #283: a disabled draft row never answers — the next match wins
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task RoutingCheck_Disabled_Row_Golden() // plan one-routing-table #283: a disabled draft row never answers — the next match wins // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("routing-check-disabled-row", HttpMethod.Post, "/api/routing/check", fx => fx.SendRawAsync(HttpMethod.Post, "/api/routing/check",
             """{"rules":[{"id":"b1","kind":"domain","match":"ok[.]example$","action":"gateway","nodeId":"gwOff","enabled":false},{"id":"g1","kind":"domain","match":"example$","action":"gateway","nodeId":"gwOn"}],"default":"gwDef","domain":"a.ok.example"}"""));
 
-    [Fact]
-    public async Task RoutingCheck_Errors_And_Match_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task RoutingCheck_Errors_And_Match_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("routing-check-errors-match", HttpMethod.Post, "/api/routing/check", fx => fx.SendRawAsync(HttpMethod.Post, "/api/routing/check",
             """{"rules":[{"kind":"domain","match":"["},{"kind":"domain","match":"(?:^|[.])ok[.]example$","action":"gateway","nodeId":"gwA"}],"default":"gwDef","domain":"a.ok.example"}"""));
 
-    [Fact]
-    public async Task RoutingCheck_No_Domain_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task RoutingCheck_No_Domain_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("routing-check-no-domain", HttpMethod.Post, "/api/routing/check", fx => fx.SendRawAsync(HttpMethod.Post, "/api/routing/check", """{"rules":[{"kind":"domain","match":"*","action":"block"}]}"""));
 
     // ---- import ------------------------------------------------------------------------------------------
 
     private const string ImportCfg = """{"server":"192.0.2.50","tcpPort":7443,"udpPort":7443,"serverPubHex":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","name":"office-pc","dns":["9.9.9.9"],"network":"work","clientId":"c-1","nodeKeyHex":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}""";
 
-    [Fact]
-    public async Task Import_Config_Ok_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Import_Config_Ok_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("import-config-ok", HttpMethod.Post, "/api/import", fx => fx.SendRawAsync(HttpMethod.Post, "/api/import", ImportCfg));
 
-    [Fact]
-    public async Task Import_Garbage_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Import_Garbage_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("import-garbage", HttpMethod.Post, "/api/import", fx => fx.SendRawAsync(HttpMethod.Post, "/api/import", "not json at all"));
 
-    [Fact]
-    public async Task ImportLink_Missing_Url_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task ImportLink_Missing_Url_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("import-link-missing-url", HttpMethod.Post, "/api/import-link", fx => fx.SendAsync(HttpMethod.Post, "/api/import-link", new { }));
 
     // ---- stats + logs ------------------------------------------------------------------------------------
 
-    [Fact]
-    public async Task Stats_Idle_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Stats_Idle_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("stats-idle", HttpMethod.Get, "/api/stats", fx => fx.SendAsync(HttpMethod.Get, "/api/stats"));
 
-    [Fact]
-    public async Task Stats_Clear_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Stats_Clear_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("stats-clear", HttpMethod.Post, "/api/stats/clear", fx => fx.SendAsync(HttpMethod.Post, "/api/stats/clear"));
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("logs-bad-level", "/api/logs?level=bogus")]
     [InlineData("logs-bad-sort", "/api/logs?sort=mid")]
     [InlineData("logs-bad-limit", "/api/logs?limit=0")]
     [InlineData("logs-cursor-wrong-sort", "/api/logs?cursor=eA&sort=oldest")]
     [InlineData("logs-bad-cursor-shape", "/api/logs?cursor=%2B%2F%2F&sort=newest")]
     [InlineData("logs-bad-regex", "/api/logs?q=%5B&re=1")]
-    public async Task Logs_Filter_Errors_Golden(string name, string path)
+    public async Task Logs_Filter_Errors_Golden(string name, string path) // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync(name, HttpMethod.Get, path, fx => fx.SendAsync(HttpMethod.Get, path));
 
     // A window far in the past: file parts are empty (no day files for 2000), ring lines never fall inside it — deterministic {entries:[...]}
     // regardless of what other tests logged into the process-global AppLog.
     private const string PastWindow = "?from=2000-01-01T00:00:00Z&to=2000-01-02T00:00:00Z";
 
-    [Fact]
-    public async Task Logs_Window_Empty_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Logs_Window_Empty_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("logs-window-empty", HttpMethod.Get, "/api/logs" + PastWindow, fx => fx.SendAsync(HttpMethod.Get, "/api/logs" + PastWindow));
 
-    [Fact]
-    public async Task Logs_Newest_Window_Empty_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Logs_Newest_Window_Empty_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("logs-newest-window-empty", HttpMethod.Get, "/api/logs?sort=newest" + PastWindow, fx => fx.SendAsync(HttpMethod.Get, "/api/logs?sort=newest" + PastWindow));
 
-    [Fact]
-    public async Task LogsDownload_Bad_Filter_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task LogsDownload_Bad_Filter_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("logs-download-bad-filter", HttpMethod.Get, "/api/logs/download?level=bogus", fx => fx.SendAsync(HttpMethod.Get, "/api/logs/download?level=bogus"));
 
-    [Fact]
-    public async Task LogsDownload_Empty_Window_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task LogsDownload_Empty_Window_Golden() // meaningfulness: asserts via CaptureTextAsync — the byte-for-byte golden fixture comparison
         => await CaptureTextAsync("logs-download-empty-window", HttpMethod.Get, "/api/logs/download" + PastWindow, fx => fx.SendAsync(HttpMethod.Get, "/api/logs/download" + PastWindow));
 
     // ---- peers ------------------------------------------------------------------------------------------
 
-    [Fact]
-    public async Task Peers_Idle_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Peers_Idle_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("peers-idle", HttpMethod.Get, "/api/peers", fx => fx.SendAsync(HttpMethod.Get, "/api/peers"));
 
     // #361: the access-rules and port-forwards goldens left with the routes — every port to every peer is open,
@@ -288,8 +288,8 @@ public sealed class ApiContractGoldenTests
 
     // ---- self update ------------------------------------------------------------------------------------------
 
-    [Fact]
-    public async Task Update_Idle_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Update_Idle_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("update-idle", HttpMethod.Get, "/api/update", async fx =>
         {
             // Spec #301: the snapshot carries the start-of-life check's recorded outcome, so the GET must not race that check —
@@ -299,30 +299,30 @@ public sealed class ApiContractGoldenTests
         });
 
     // The off-mesh check press on an idle app with no downloads source configured (plan #28): silent no-op fetch-wise, answers the GET snapshot body verbatim.
-    [Fact]
-    public async Task Update_Check_Idle_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Update_Check_Idle_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("update-check-idle", HttpMethod.Post, "/api/update/check", fx => fx.SendAsync(HttpMethod.Post, "/api/update/check"));
 
-    [Fact]
-    public async Task UpdateSettings_Garbage_Json_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task UpdateSettings_Garbage_Json_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("update-settings-garbage-json", HttpMethod.Post, "/api/update/settings", fx => fx.SendRawAsync(HttpMethod.Post, "/api/update/settings", "{oops"));
 
-    [Fact]
-    public async Task UpdateSettings_No_Key_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task UpdateSettings_No_Key_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("update-settings-no-key", HttpMethod.Post, "/api/update/settings", fx => fx.SendAsync(HttpMethod.Post, "/api/update/settings", new { }));
 
-    [Fact]
-    public async Task UpdateSettings_On_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task UpdateSettings_On_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("update-settings-on", HttpMethod.Post, "/api/update/settings", fx => fx.SendAsync(HttpMethod.Post, "/api/update/settings", new { autoUpdate = true }));
 
-    [Fact]
-    public async Task UpdateRun_No_Offer_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task UpdateRun_No_Offer_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("update-run-no-offer", HttpMethod.Post, "/api/update/run", fx => fx.SendAsync(HttpMethod.Post, "/api/update/run"));
 
     // ---- per-app allowlist candidates (task 09): an android capability — with none registered the route answers 404 here, and the
     // SPA never asks (platform-gated). Pinned so the desktop shape of that refusal is part of the cross-host contract too.
-    [Fact]
-    public async Task Apps_Not_Supported_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Apps_Not_Supported_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("apps-not-supported", HttpMethod.Get, "/api/apps", fx => fx.SendAsync(HttpMethod.Get, "/api/apps"));
 
 
@@ -331,35 +331,35 @@ public sealed class ApiContractGoldenTests
     // idle)") so every higher layer reports Skip naming the blocker — all detail strings are static. Only run identity and durations
     // vary per execution; Normalize pins startedUtc to @iso@ and every durationMs to a numeric placeholder (runId collapses via @id@).
 
-    [Fact]
-    public async Task DiagRun_Idle_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task DiagRun_Idle_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("diag-run-idle", HttpMethod.Post, "/api/diag/run", fx => fx.SendAsync(HttpMethod.Post, "/api/diag/run"));
 
-    [Fact]
-    public async Task DiagLast_Never_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task DiagLast_Never_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("diag-last-never", HttpMethod.Get, "/api/diag/last", fx => fx.SendAsync(HttpMethod.Get, "/api/diag/last"));
 
-    [Fact]
-    public async Task DiagLast_After_Run_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task DiagLast_After_Run_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("diag-last-after-run", HttpMethod.Get, "/api/diag/last", async fx =>
         {
             await fx.SendAsync(HttpMethod.Post, "/api/diag/run"); // one completed run fills the cache — GET last now answers that very report
             return await fx.SendAsync(HttpMethod.Get, "/api/diag/last");
         });
 
-    [Fact]
-    public async Task DiagRun_Unauthorized_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task DiagRun_Unauthorized_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("diag-run-unauthorized", HttpMethod.Post, "/api/diag/run", fx => fx.Http.PostAsync("/api/diag/run", null));
 
     // Spec #337: the manual network-settings reset (the CLI cleanup-routing remedy over the API). The recording host is
     // reset-capable and clean, so the 200 pins the verified-verdict envelope; the second pins the auth wall every registry
     // route inherits. A refusal (409) is body-shape-identical to the other 409s, covered by DiagnosticsApiTests.
-    [Fact]
-    public async Task ResetNetwork_Ok_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task ResetNetwork_Ok_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("reset-network-ok", HttpMethod.Post, "/api/diag/reset-network", fx => fx.SendAsync(HttpMethod.Post, "/api/diag/reset-network"));
 
-    [Fact]
-    public async Task ResetNetwork_Unauthorized_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task ResetNetwork_Unauthorized_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("reset-network-unauthorized", HttpMethod.Post, "/api/diag/reset-network", fx => fx.Http.PostAsync("/api/diag/reset-network", null));
 
     // ---- route trace (spec #300) ----------------------------------------------------------------------------------
@@ -367,8 +367,8 @@ public sealed class ApiContractGoldenTests
     // what these pin, the verdict semantics live in RouteTracerTests. Trace ids and node ids are 32-hex (@id@), startedUtc and
     // every durationMs are folded by Normalize.
 
-    [Fact]
-    public async Task DiagTrace_Ok_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task DiagTrace_Ok_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("diag-trace-ok", HttpMethod.Post, "/api/diag/trace", fx =>
         {
             var host = TraceFakeHost.DomainRowToX();
@@ -376,8 +376,8 @@ public sealed class ApiContractGoldenTests
             return fx.SendAsync(HttpMethod.Post, "/api/diag/trace", new { url = "https://example.com/" });
         });
 
-    [Fact]
-    public async Task DiagTrace_Problem_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task DiagTrace_Problem_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("diag-trace-problem", HttpMethod.Post, "/api/diag/trace", fx =>
         {
             var host = TraceFakeHost.DomainRowToX();
@@ -392,16 +392,16 @@ public sealed class ApiContractGoldenTests
     // class resolves to no executable — so exactly two rows with fixed sizes ride on roots that are per-run directories.
     // Normalize collapses "root" (a key only these fixtures carry) to @root@; bytes/counts/labels stay pinned byte-for-byte.
 
-    [Fact]
-    public async Task Temp_Report_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Temp_Report_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("temp-report", HttpMethod.Get, "/api/temp", fx =>
         {
             SeedTempDebris(fx);
             return fx.SendAsync(HttpMethod.Get, "/api/temp");
         });
 
-    [Fact]
-    public async Task Temp_Clean_Golden()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Temp_Clean_Golden() // meaningfulness: asserts via CaptureAsync — the byte-for-byte golden fixture comparison
         => await CaptureAsync("temp-clean", HttpMethod.Post, "/api/temp/clean", fx =>
         {
             SeedTempDebris(fx);

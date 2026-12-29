@@ -59,7 +59,7 @@ public class IntegrationTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Delivers_Packet_Via_Relay()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60)); // headroom for full-suite starvation; every wait below is condition-bounded
@@ -93,7 +93,7 @@ public class IntegrationTests
 
     /// <summary>Split mode with Options.DnsServers: packets to the configured resolver must reach the gateway, packets
     /// to any other external destination must be dropped — otherwise "private DNS" would silently carry all traffic.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Split_Mode_Routes_Configured_Dns_To_Gateway()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60)); // headroom for full-suite starvation; every wait below is condition-bounded
@@ -124,7 +124,7 @@ public class IntegrationTests
 
     /// <summary>A join/leave is announced once on the server and to every already-connected peer — and endpoint-only
     /// refreshes (server rebroadcasts PeerJoined as addresses are learned) must NOT be mistaken for extra joins.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Presence_Notifications_Fire_On_Join_And_Leave()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -171,7 +171,7 @@ public class IntegrationTests
     }
 
     /// <summary>A node that registers with AdvertiseGateway=true (e.g. an external `--exit-node` host) is advertised through the server so other members can see it as an exit (full-tunnel target).</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Gateway_Advertisement_Propagates_Through_Server()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -190,7 +190,7 @@ public class IntegrationTests
         Assert.True(client.HasGateway); // first advertised exit node remembered for full-tunnel default routing
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Control_Ping_Gets_Pong_And_Silent_Member_Is_Evicted()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -224,7 +224,7 @@ public class IntegrationTests
     /// PingInterval the node accumulates samples on the unchanged heartbeat path — the last sample is a believable round
     /// trip (positive, and smaller than the heartbeat interval: a pong always follows its ping within one cadence on a
     /// live link) and <c>avg</c>/<c>jitter</c> appear only once at least 2 samples exist.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Heartbeat_Rtt_Accumulates_Plausible_Samples()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -251,7 +251,7 @@ public class IntegrationTests
     /// <summary>Reconnect edge (plan client-web-ui-server-ping): the outstanding send-stamp is cleared on link loss, so
     /// after the control link is dropped and re-established no implausible sample (>= the heartbeat interval — a stale
     /// timestamp would span the whole dead gap) may bleed over into the fresh link's samples.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Heartbeat_Rtt_Clears_Outstanding_Stamp_On_Link_Loss()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
@@ -285,7 +285,7 @@ public class IntegrationTests
     /// eviction), so a client whose reverse path still works never notices — its liveness clock stays fresh on zombie
     /// Pongs and nothing ever triggers a reconnect; only restarting the server forced the EOF. With the socket closed,
     /// every reap is self-healing: the node observes clean EOF, reconnects and re-registers on its own.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Reaped_Member_Sees_Eof_And_Reconnects_Without_Server_Restart()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -334,7 +334,7 @@ public class IntegrationTests
     /// fully reaps genuinely silent A (removed, EOF on its socket). When a sweep catches only A (B went stale one
     /// tick later) the attempt retries on a fresh fixture; the "sweep skipped" diag line is what makes an accepted
     /// attempt proof the guard fired — a passing run can never be vacuous.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Presence_Reaper_Keeps_Member_That_Re_Registered_During_Sweep()
     {
         for (var attempt = 1; attempt <= 5; attempt++)
@@ -469,7 +469,7 @@ public class IntegrationTests
     /// <summary>Regression for a silently dead control loop: ControlSupervisorAsync runs fire-and-forget, so an unhandled
     /// exception while handling a directory frame used to kill it without trace — no more pings (the server then reaps us
     /// as "silent") and nothing ever reconnects. A malformed PeerJoined must cost one clean reconnect instead of the loop.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Malformed_Directory_Frame_Reconnects_Instead_Of_Killing_Control_Loop()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -529,7 +529,7 @@ public class IntegrationTests
         finally { cts.Cancel(); } // stop the fake's accept loop and its held connections early; the timeout above is the backstop
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task First_Control_Frame_Is_A_Session_M1_Carrying_The_Register()
     {
         // plan per-client-keys: tap the TCP path through a recording proxy and prove the first outbound frame is the IK
@@ -596,7 +596,7 @@ public class IntegrationTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Wrong_Server_Key_Is_Dropped_Silently_Instead_Of_Hanging()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -626,7 +626,7 @@ public class IntegrationTests
         Assert.Equal(MeshNode.HandshakeRefusedMessage, ex.Message);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Versions_Are_Exchanged_On_Register()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -647,7 +647,7 @@ public class IntegrationTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Node_Auto_Reconnects_After_Server_Restart()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -685,7 +685,7 @@ public class IntegrationTests
     }
 
     /// <summary>A restarted member resets its session state (new keys/counters), so a peer holding the old CipherState fails every frame silently — AEAD drops are invisible. Here B re-registers with the SAME identity while A still holds the dead session (the server rebinds the member, no PeerLeft reaches A): only stale-session detection can heal traffic.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Session_Recovers_After_Peer_Restart()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90)); // headroom for full-suite starvation; every wait below is condition-bounded and returns as soon as satisfied — assertions unchanged
@@ -743,7 +743,7 @@ public class IntegrationTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Full_Tunnel_Packets_Reach_Gateway_Via_Relay()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60)); // headroom for full-suite starvation; every wait below is condition-bounded
@@ -773,7 +773,7 @@ public class IntegrationTests
         Assert.Equal("egress-via-exit", System.Text.Encoding.UTF8.GetString((await gotEgress.Task)[20..]));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Without_The_Rule_Hook_The_Selected_Gateway_Still_Dominates()
     {
         // No policy hooks on the node at all (the shape of a session without a routing table) = plain selection order: the
@@ -811,7 +811,7 @@ public class IntegrationTests
         Assert.False(col2.Has("plain-ru"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Full_Tunnel_Client_Reaches_Gateway_Via_Session_Relay()
     {
         // Mirrors an exit-role client (`idnet-client-linux --exit-node`) + a full-tunnel member: the client's HsInit/data
@@ -865,7 +865,7 @@ public class IntegrationTests
         return (fx, networks, clients, dataDir);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Full_Tunnel_Client_Gets_No_Egress_From_The_Unapproved_Embedded_Node()
     {
         // #334/#213: the embedded node advertises the gateway CLAIM, but its effective role is claim && approval and this
@@ -902,7 +902,7 @@ public class IntegrationTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Full_Tunnel_Client_Egresses_Through_The_Embedded_Node_After_Live_Approval()
     {
         // #334: same node, same traffic as the test above, but the operator approves the `server` record on the LIVE session
@@ -944,7 +944,7 @@ public class IntegrationTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Deferred_Tun_Buffers_Until_Attach_Then_Forwards()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -971,7 +971,7 @@ public class IntegrationTests
         Assert.Equal("from-network", await inbound.Task.WaitAsync(TimeSpan.FromSeconds(5), cts.Token));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task ProtectSocket_Hook_Is_Called_For_Data_And_Control_Sockets()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -992,7 +992,7 @@ public class IntegrationTests
         Assert.Equal(2, protectedCount);  // ...and the control TCP socket right after it connects out
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Force_Reconnect_Triggers_Immediate_Reregistration()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));

@@ -177,7 +177,7 @@ public class AutoUpdatePathTests
 
     // ---- enabled: the pipeline runs unattended to the install seam --------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Enabled_Offer_Applies_Unattended_To_The_Install_Seam()
     {
         var payload = Payload();
@@ -206,7 +206,7 @@ public class AutoUpdatePathTests
         Assert.Equal(UpdateService.Status.UpdateAvailable, fx.App.Updates.State); // a successful run leaves the offer standing (the new binary takes over) — nothing consumed it away
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Disabled_Same_Offer_Changes_Nothing()
     {
         var payload = Payload();
@@ -225,7 +225,7 @@ public class AutoUpdatePathTests
         Assert.DoesNotContain(NewLogLines(baseline), l => l.Contains("update(auto)") && l.Contains(server.BaseUrl));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Hash_Mismatch_Under_Auto_Mode_Errors_Without_Touching_Session_Or_Exiting()
     {
         var payload = Payload(); // served bytes…
@@ -257,7 +257,7 @@ public class AutoUpdatePathTests
 
     // ---- the update path writes no reconnect flag (plan client-desired-state-reconnect) -----------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Auto_Update_On_Never_Lands_A_Manifest_The_Release_Key_Rejects()
     {
         // Spec #210 / #461: a manifest the verification gate rejects can never feed the zero-click path. The feed's manifest is
@@ -285,7 +285,7 @@ public class AutoUpdatePathTests
         Assert.DoesNotContain(NewLogLines(baseline), l => l.Contains("update(auto)") && l.Contains(server.BaseUrl)); // no unattended run started for this source at all
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Unattended_Apply_Writes_No_Reconnect_Flag()
     {
         var payload = Payload();
@@ -310,7 +310,7 @@ public class AutoUpdatePathTests
         Assert.True(new UpdateSettings(fx.SettingsPath).AutoUpdate); // a fresh start reads the persisted toggle — with no leftover reconnect state to consume
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Toggling_Auto_On_Over_A_Live_Offer_Starts_The_Run()
     {
         var payload = Payload();
@@ -344,7 +344,7 @@ public class AutoUpdatePathTests
 
     // ---- spec #237 S1: the unattended run installs what a Download press already staged — no second fetch --------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Auto_On_With_A_Staged_Artifact_Installs_It_Without_A_Second_Fetch()
     {
         var payload = Payload();
@@ -377,7 +377,7 @@ public class AutoUpdatePathTests
         Assert.Contains(lines, l => l.Contains("already-downloaded")); // the log names which half ran: install, not download
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Auto_On_With_A_Staged_Artifact_Gone_From_Disk_Refetches_And_Installs_The_Fresh_File()
     {
         var payload = Payload();
@@ -421,7 +421,7 @@ public class AutoUpdatePathTests
 
     // ---- spec #316: one apply gate — a press and the unattended run never overlap ------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Run_Press_During_An_Unattended_Install_Is_A_Conflict_And_Installs_Nothing()
     {
         var payload = Payload();
@@ -459,7 +459,7 @@ public class AutoUpdatePathTests
         Assert.Empty(fx.Restarts); // (the press's platform path was never entered)
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Unattended_Run_Waits_For_A_Download_Press_Then_Installs_What_It_Staged()
     {
         var payload = Payload();
@@ -517,7 +517,7 @@ public class AutoUpdatePathTests
         Assert.Contains(NewLogLines(baseline), l => l.Contains("already-downloaded") && l.Contains(staged));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Unattended_Run_Whose_Download_Is_Discarded_For_A_Newer_Offer_Follows_Up_And_Installs_It()
     {
         const string v1 = "2099.01.01.000000"; // the offer the unattended run starts downloading…

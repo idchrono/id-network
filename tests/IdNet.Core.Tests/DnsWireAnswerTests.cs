@@ -29,7 +29,7 @@ public class DnsWireAnswerTests
         "c031000100010000012c00044a7dcd65c031000100010000012c00044a7dcd64c031000100010000012c00044a7dcd8a" +
         "c031000100010000012c00044a7dcd66c031000100010000012c00044a7dcd8bc031000100010000012c00044a7dcd71";
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(PosthogFixtureHex)]
     [InlineData(MtalkFixtureHex)]
     [InlineData(Clients1FixtureHex)]
@@ -50,7 +50,7 @@ public class DnsWireAnswerTests
         Assert.Equal(answers, answers2); // same tuples — types, per-record TTLs, IPs, CNAME targets, in order
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Builder_rewrites_per_record_ttl_and_keeps_multiple_a_records()
     {
         var query = DnsWire.BuildQuery(0x4242, "multi.test", DnsWire.TypeA);
@@ -72,7 +72,7 @@ public class DnsWireAnswerTests
         Assert.Equal(IPAddress.Parse("192.0.2.2"), parsed[1].A);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Builder_renders_a_cname_chain_the_answers_follow()
     {
         var query = DnsWire.BuildQuery(1, "chained.test", DnsWire.TypeA);
@@ -95,7 +95,7 @@ public class DnsWireAnswerTests
         Assert.Equal(30, parsed[2].Ttl);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Builder_echoes_the_queriers_exact_question_bytes()
     {
         var query = DnsWire.BuildQuery(9, "ExAmPle.CoM", DnsWire.TypeA);
@@ -115,7 +115,7 @@ public class DnsWireAnswerTests
         Assert.Equal("ExAmPle.CoM", echoed);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(DnsWire.RcodeNoError)]
     [InlineData(DnsWire.RcodeNxDomain)]
     [InlineData(DnsWire.RcodeServFail)]
@@ -133,13 +133,13 @@ public class DnsWireAnswerTests
         Assert.Equal(0x8180 | 0x0100 | (rcode & 0x000F), (rendered[2] << 8) | rendered[3]);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Builder_rejects_queries_it_cannot_echo()
     {
         Assert.Throws<ArgumentException>(() => DnsWire.BuildAnswerResponse([1, 2, 3], DnsWire.RcodeNoError, []));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryParseResponse_truncated_mid_rr_returns_false_not_throws()
     {
         // spec #278: a single A RR is 16 bytes (the 0xC00C pointer + 10 fixed + 4 rdata) — cutting the packet so only

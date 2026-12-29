@@ -14,7 +14,7 @@ public class ProtocolVectorsTests
     private static readonly byte[] PrivA = Enumerable.Repeat((byte)0x41, 32).ToArray();
     private const string PubAHex = "7a1a4e709bf085ac494aba0469b9b1eda0ab1f78b16aabb79ffeda90623e8522";
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Identity_Fingerprint()
     {
         var pub = Crypto.PublicKeyFromPrivate(PrivA);
@@ -24,7 +24,7 @@ public class ProtocolVectorsTests
         Assert.Equal("2397429a87d7d9ba0bbcf46f399ec017", nodeIdHex);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Wire_Envelope_And_Endpoint_Encoding()
     {
         var src = new byte[16]; for (int i = 0; i < 16; i++)
@@ -47,7 +47,7 @@ public class ProtocolVectorsTests
         Assert.NotNull(back); Assert.Equal("203.0.113.9:7443", back!.ToString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Noise_Transcript_Hash()
     {
         var eA = new byte[32]; for (int i = 0; i < 32; i++)
@@ -64,7 +64,7 @@ public class ProtocolVectorsTests
             Convert.ToHexString(Handshake.Transcript(eA, eB, Crypto.PublicKeyFromPrivate(PrivA))).ToLowerInvariant());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void CipherState_First_Frame_Is_Deterministic()
     {
         var cs = new CipherState(Enumerable.Repeat((byte)0x42, 32).ToArray());
@@ -91,7 +91,7 @@ public class ProtocolVectorsTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Session_IK_Message_Shape()
     {
         var clientE = FixedHiddenEphemeral("idnet-vector-client-e");
@@ -136,7 +136,7 @@ public class ProtocolVectorsTests
         Assert.Equal(client.Keys.TcpC2S, server.Keys.TcpC2S);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Session_Transport_Frame_Layout()
     {
         var keys = SessionKeys.Derive(
@@ -193,7 +193,7 @@ public class ProtocolVectorsTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Control_Json_Framing_Is_Stable()
     {
         ControlMessage reg = new Register
@@ -229,7 +229,7 @@ public class ProtocolVectorsTests
 
     private const string TokenHex = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void DataLink_Control_Json_Is_Stable()
     {
         ControlMessage hello = new DataLinkHello { NodeIdHex = "2397429a87d7d9ba0bbcf46f399ec017", Token = TokenHex };
@@ -244,11 +244,11 @@ public class ProtocolVectorsTests
             Encoding.UTF8.GetString(JsonSerializer.SerializeToUtf8Bytes(reg, ControlFraming.Json)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Registered_Without_DataToken_Is_Rejected()
         => Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<ControlMessage>("""{"t":"registered","AssignedIp":"100.64.0.2","Peers":[]}""", ControlFraming.Json));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task ControlFraming_Reads_DataLink_Messages_As_Typed()
     {
         var ms = new MemoryStream();
@@ -262,7 +262,7 @@ public class ProtocolVectorsTests
         Assert.IsType<DataLinkAccepted>(await ControlFraming.ReadAsync(ms, CancellationToken.None));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fresh_Unknown_Control_Type_Is_Skipped_And_The_Link_Continues()
     {
         // Protocol-evolution guarantee (ControlUnknown): a discriminator no build knows must not kill the control link —
@@ -286,7 +286,7 @@ public class ProtocolVectorsTests
         ms.Write(frame);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task DataLink_Framing_Bytes_Are_Stable()
     {
         var ms = new MemoryStream();
@@ -294,7 +294,7 @@ public class ProtocolVectorsTests
         Assert.Equal("000549444e3106", Convert.ToHexString(ms.ToArray()).ToLowerInvariant()); // [len u16 BE][datagram]
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task DataLink_Framing_Round_Trips()
     {
         var big = Enumerable.Range(0, 1600).Select(i => (byte)i).ToArray();
@@ -311,7 +311,7 @@ public class ProtocolVectorsTests
         Assert.Null(await DataLinkFraming.ReadAsync(ms, CancellationToken.None)); // clean EOF at a frame boundary
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("0000")]         // len 0
     [InlineData("00")]           // truncated header
     [InlineData("000501020304")] // truncated payload (4 of 5 bytes)
@@ -321,7 +321,7 @@ public class ProtocolVectorsTests
         await Assert.ThrowsAsync<InvalidDataException>(() => DataLinkFraming.ReadAsync(ms, CancellationToken.None));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task DataLink_Framing_Refuses_To_Write_Invalid_Lengths()
     {
         var ms = new MemoryStream();

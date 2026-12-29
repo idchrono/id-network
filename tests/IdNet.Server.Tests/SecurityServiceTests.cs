@@ -61,7 +61,7 @@ public class SecurityServiceTests : IDisposable
 
     // ---- persistence ---------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Missing_File_Loads_Disabled_And_Nothing_Is_Written_Until_A_Change()
     {
         var path = PathFor("security.json");
@@ -70,7 +70,7 @@ public class SecurityServiceTests : IDisposable
         Assert.False(File.Exists(path)); // a fresh install stays file-free until the first real state change
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Confirmed_State_Survives_Reload_And_The_Secret_Rides_Only_In_Its_Base32_Field()
     {
         var path = PathFor("security.json");
@@ -95,7 +95,7 @@ public class SecurityServiceTests : IDisposable
         Assert.True(reloaded.Disable(CodeFor(setup, clock.Now))); // the loaded secret validates like the original
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Disable_Erases_The_Secret_From_Disk_And_Reload_Shows_Disabled()
     {
         var path = PathFor("security.json");
@@ -115,7 +115,7 @@ public class SecurityServiceTests : IDisposable
         Assert.Empty(Directory.GetFiles(_dir, "*.tmp")); // #532: atomic tmp+move leaves no scratch — glob-pinned like #442, the writer's temp now carries a random suffix
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Corrupt_File_Fails_Closed_With_A_Load_Error()
     {
         var path = PathFor("security.json");
@@ -129,7 +129,7 @@ public class SecurityServiceTests : IDisposable
         Assert.False(svc.TryAcceptLoginCode("123456", tokenOk: true)); // no code is accepted, even with the right token
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Enabled_Without_Decodable_Secret_Fails_Closed()
     {
         var path = PathFor("security.json");
@@ -142,7 +142,7 @@ public class SecurityServiceTests : IDisposable
         Assert.False(svc.TryAcceptLoginCode("123456", tokenOk: true)); // the token alone must not open the gate
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Empty_File_Fails_Closed()
     {
         var path = PathFor("security.json");
@@ -155,7 +155,7 @@ public class SecurityServiceTests : IDisposable
         Assert.False(svc.TryAcceptLoginCode("123456", tokenOk: true)); // the token alone must not open the gate
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Unreadable_File_Fails_Closed()
     {
         if (OperatingSystem.IsWindows())
@@ -190,7 +190,7 @@ public class SecurityServiceTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Null_Document_Fails_Closed()
     {
         var path = PathFor("security.json");
@@ -205,7 +205,7 @@ public class SecurityServiceTests : IDisposable
 
     // ---- TOTP lifecycle --------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Setup_Confirm_Enable_And_Setup_Refuses_While_Enabled()
     {
         var clock = new FakeClock();
@@ -228,7 +228,7 @@ public class SecurityServiceTests : IDisposable
         Assert.Throws<InvalidOperationException>(() => svc.Setup()); // must disable first, never swap a live secret silently
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Confirm_Without_Setup_And_Wrong_Confirm_Code_Leave_Disabled()
     {
         var clock = new FakeClock();
@@ -243,7 +243,7 @@ public class SecurityServiceTests : IDisposable
         Assert.True(svc.Confirm(CodeFor(secretB32, clock.Now)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Disable_Requires_A_Currently_Valid_Code()
     {
         var clock = new FakeClock();
@@ -266,7 +266,7 @@ public class SecurityServiceTests : IDisposable
 
     // ---- sessions ---------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Session_Create_Validate_Slide_And_Idle_Expiry()
     {
         var clock = new FakeClock();
@@ -288,7 +288,7 @@ public class SecurityServiceTests : IDisposable
         Assert.DoesNotContain(token, CollectStringsInMemory(svc));            // the raw token is nowhere inside the service
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Unknown_Empty_And_Null_Tokens_Are_Refused()
     {
         var svc = new SecurityService();
@@ -298,7 +298,7 @@ public class SecurityServiceTests : IDisposable
         Assert.Equal(0, svc.ActiveSessions);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Sweep_Removes_Expired_Sessions()
     {
         var clock = new FakeClock();
@@ -312,7 +312,7 @@ public class SecurityServiceTests : IDisposable
         Assert.Equal(0, svc.ActiveSessions); // freed from RAM, not merely reported dead
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Cap_Evicts_The_Earliest_Expiry_Not_The_Freshest()
     {
         var clock = new FakeClock();
@@ -343,7 +343,7 @@ public class SecurityServiceTests : IDisposable
         svc.EndLogin(source, success: false);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Lockout_Trips_At_The_Fifth_Failure_And_Releases_After_The_Duration()
     {
         var clock = new FakeClock();
@@ -365,7 +365,7 @@ public class SecurityServiceTests : IDisposable
         Assert.True(svc.TryBeginLogin("1.2.3.4")); // exactly LockoutDuration after the trip, the source is free again
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Concurrent_Attempts_From_One_Source_Are_Admitted_At_Most_Five_At_A_Time()
     {
         var clock = new FakeClock();
@@ -399,7 +399,7 @@ public class SecurityServiceTests : IDisposable
         Assert.False(svc.TryBeginLogin("6.6.6.6"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Success_Resets_The_Failure_History()
     {
         var clock = new FakeClock();
@@ -420,7 +420,7 @@ public class SecurityServiceTests : IDisposable
         Assert.False(svc.TryBeginLogin("5.6.7.8"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Success_Keeps_The_In_Flight_Count_Of_Concurrent_Attempts()
     {
         var clock = new FakeClock();
@@ -447,7 +447,7 @@ public class SecurityServiceTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Failures_Older_Than_The_Window_Stop_Counting()
     {
         var clock = new FakeClock();
@@ -477,7 +477,7 @@ public class SecurityServiceTests : IDisposable
         return (secretB32, code);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Confirm_Drops_Every_Session_Minted_While_Two_Factor_Was_Off()
     {
         var clock = new FakeClock();
@@ -492,7 +492,7 @@ public class SecurityServiceTests : IDisposable
         Assert.Equal(0, svc.ActiveSessions);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Token_Only_Login_Accepted_Before_Confirm_Mints_No_Session_After_It()
     {
         var clock = new FakeClock();
@@ -505,7 +505,7 @@ public class SecurityServiceTests : IDisposable
         Assert.Equal(0, svc.ActiveSessions);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Login_Accepted_Under_The_Current_Epoch_Still_Mints_Its_Session()
     {
         var clock = new FakeClock();
@@ -519,7 +519,7 @@ public class SecurityServiceTests : IDisposable
         Assert.True(svc.ValidateSession(created.Value.Token));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Login_Code_Is_Accepted_Once_And_Only_A_Newer_Step_Logs_In_Again()
     {
         var clock = new FakeClock();
@@ -535,7 +535,7 @@ public class SecurityServiceTests : IDisposable
         Assert.False(svc.TryAcceptLoginCode(CodeFor(secretB32, clock.Now - TimeSpan.FromSeconds(30)), tokenOk: true)); // an older step, though still in the ±1 window, does not
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Disable_Refuses_A_Code_A_Login_Already_Used()
     {
         var clock = new FakeClock();
@@ -551,7 +551,7 @@ public class SecurityServiceTests : IDisposable
         Assert.False(svc.Enabled);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Ten_Wrong_Codes_With_The_Right_Token_Suspend_Code_Checks_For_Fifteen_Minutes()
     {
         var clock = new FakeClock();
@@ -580,7 +580,7 @@ public class SecurityServiceTests : IDisposable
         Assert.True(svc.TryAcceptLoginCode(CodeFor(secretB32, clock.Now), tokenOk: true)); // suspension over
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Wrong_Token_Neither_Spends_The_Budget_Nor_Uses_Up_A_Code()
     {
         var clock = new FakeClock();
@@ -604,7 +604,7 @@ public class SecurityServiceTests : IDisposable
 
     // ---- log hygiene ---------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Logs_Never_Leak_Secrets_Codes_Or_Session_Tokens()
     {
         var path = PathFor("security.json");
@@ -637,7 +637,7 @@ public class SecurityServiceTests : IDisposable
 
     // ---- --web-totp-reset recovery (task 04): SecurityService.ResetTotpState ---------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void ResetTotpState_Disables_And_Erases_Secret_From_An_Enabled_File()
     {
         var path = PathFor("reset-enabled.json");
@@ -661,7 +661,7 @@ public class SecurityServiceTests : IDisposable
         Assert.False(reopened.Enabled); // next boot starts token-only
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void ResetTotpState_Without_A_File_Is_A_Noop()
     {
         var path = PathFor("reset-missing.json");
@@ -669,7 +669,7 @@ public class SecurityServiceTests : IDisposable
         Assert.False(File.Exists(path));                     // …and nothing gets written for the flag alone
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void ResetTotpState_On_Disabled_Or_Corrupt_File_Leaves_A_Clean_Disabled_State()
     {
         var disabledPath = PathFor("reset-disabled.json");
@@ -767,7 +767,7 @@ public class SecurityServiceTests : IDisposable
         return strings;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Persisted_File_Is_Born_0600_And_A_Planted_Loose_Tmp_Cannot_Keep_Its_Mode()
     {
         if (OperatingSystem.IsWindows())

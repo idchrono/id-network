@@ -10,7 +10,7 @@ namespace IdNet.Tests;
 /// same CoreFoundation layout) for the types the reader decodes, the ones it skips, and malformed input.</summary>
 public sealed class BinaryPlistTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Reads_A_Literal_Single_Entry_Dictionary()
     {
         // { "CFBundleIdentifier": "a.b" } — objects: 0 = dict, 1 = key, 2 = value; 1-byte offsets and refs.
@@ -32,7 +32,7 @@ public sealed class BinaryPlistTests
         Assert.Equal("a.b", Assert.Single(dict, kv => kv.Key == "CFBundleIdentifier").Value);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Reads_Strings_Ints_Bools_Arrays_And_Nested_Dictionaries()
     {
         var file = BplistWriter.Write(new Dictionary<string, object>
@@ -65,7 +65,7 @@ public sealed class BinaryPlistTests
         Assert.Equal("v", Assert.IsAssignableFrom<IReadOnlyDictionary<string, object>>(dict["inner"])["k"]);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Skips_Unsupported_Types_In_Dictionaries_And_Arrays()
     {
         var file = BplistWriter.Write(new Dictionary<string, object>
@@ -82,7 +82,7 @@ public sealed class BinaryPlistTests
         Assert.Equal(["kept"], Assert.IsAssignableFrom<IReadOnlyList<object>>(dict["list"]));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Reads_Two_Byte_Offsets_And_References()
     {
         var entries = Enumerable.Range(0, 200).ToDictionary(i => $"key{i:D3}", i => (object)$"value {i}");
@@ -94,7 +94,7 @@ public sealed class BinaryPlistTests
         Assert.Equal("value 123", dict["key123"]);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Rejects_Malformed_Files()
     {
         var good = BplistWriter.Write(new Dictionary<string, object> { ["k"] = "v" });
@@ -114,7 +114,7 @@ public sealed class BinaryPlistTests
         Assert.Throws<FormatException>(() => BinaryPlist.ReadDictionary(notADict));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Reference_Cycle_Is_Refused_Not_Followed_Forever()
     {
         // object 0 = dict { key(1): object 0 } — a self-reference.

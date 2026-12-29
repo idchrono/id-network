@@ -9,7 +9,7 @@ namespace IdNet.Tests;
 /// died with the feature and is deliberately not ported.</summary>
 public sealed class Ipv4CidrTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Parse_Masks_Host_Bits_To_The_Canonical_Network()
     {
         Assert.True(Ipv4Cidr.TryParse("192.168.50.7/24", out var p)); // a host address is accepted and normalized…
@@ -24,7 +24,7 @@ public sealed class Ipv4CidrTests
         Assert.True(Ipv4Cidr.Contains(p8, Ipv4Cidr.ToUInt32(IPAddress.Parse("10.255.9.9")))); // /8 spans the whole first octet
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("192.168.50")]        // bare IP — no explicit prefix is not an unambiguous CIDR here
     [InlineData("192.168.50./24")]    // malformed address
     [InlineData("300.1.1.1/24")]      // octet out-of-range
@@ -37,7 +37,7 @@ public sealed class Ipv4CidrTests
     [InlineData("1.2.3.4/-0")]        // #270: negative zero is still a sign
     public void Parse_Rejects_Values_Outside_The_Acceptable_Form(string raw) => Assert.False(Ipv4Cidr.TryParse(raw, out _));
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     // #428: the inet_aton spellings IPAddress.TryParse used to retarget to a range nobody typed — a leading-zero octet
     // reads as octal ("050" → 40), a short form fills the missing octets ("10" → 0.0.0.10), "0x" reads hex, a padded
     // octet and a packed 32-bit decimal read as something else entirely. The strict dotted-quad grammar rejects all.
@@ -50,7 +50,7 @@ public sealed class Ipv4CidrTests
     [InlineData("192.168.1.0001/24")]   // padded octet
     public void Parse_Rejects_Inet_Aton_Forms_That_Would_Retarget_The_Range(string raw) => Assert.False(Ipv4Cidr.TryParse(raw, out _));
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     // #428: the canonical dotted quads the strict grammar keeps — the same Cidr/Network they always produced.
     [InlineData("0.0.0.0/0", "0.0.0.0/0", 0x00000000u)]
     [InlineData("10.0.0.0/8", "10.0.0.0/8", 0x0A000000u)]
@@ -63,7 +63,7 @@ public sealed class Ipv4CidrTests
         Assert.Equal(expectedNetwork, p.Network);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Slash_Zero_Is_Canonical_And_Matches_Every_Address()
     {
         // #270: ~0u << 32 is ~0u (C# shifts are mod-32), so Netmask(0) once made /0 the ONE address 1.2.3.4.
@@ -77,7 +77,7 @@ public sealed class Ipv4CidrTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void UInt_Roundtrips_The_Address_Bytes()
     {
         var ip = IPAddress.Parse("203.0.113.77");

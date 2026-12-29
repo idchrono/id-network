@@ -11,7 +11,7 @@ public class LinuxLocalExitCommandTests
 {
     private static readonly IPAddress Dest = IPAddress.Parse("198.51.100.7");
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Direct_Route_Carves_Out_At_Prio_98_Below_The_Fwmark_Priority()
     {
         Assert.Equal("rule add to 198.51.100.7/32 priority 98 lookup main", NetConfig.DirectRouteCommand(Dest)); // first match beats the catch-all at PrioTunnel
@@ -20,7 +20,7 @@ public class LinuxLocalExitCommandTests
         Assert.True(Rt.PrioDirect < Rt.PrioMarked && Rt.PrioDirect < Rt.PrioTunnel);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Direct_Route_Comes_After_The_Lan_Bypass_And_The_App_Rule()
     {
         // plan full-tunnel-app-domain-rules: a selected app beats a domain rule that says "this device"; the LAN stays physical for every app
@@ -28,11 +28,11 @@ public class LinuxLocalExitCommandTests
         Assert.True(Rt.PrioAppTunnel < Rt.PrioDirect);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tunnel_Route_Points_At_The_Tunnel_Table() =>
         Assert.Equal($"rule add to 198.51.100.7/32 priority {Rt.PrioTunnel} lookup {Rt.Table}", NetConfig.TunnelRouteCommand(Dest));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Prefix_Tunnel_Route_Shares_The_32_Routes_Slot_Family()
     {
         // issue #622: the ip-row prefix rule — a whole CIDR at the SAME slot as the /32 tunnel rules (both
@@ -44,13 +44,13 @@ public class LinuxLocalExitCommandTests
         Assert.True(Rt.PrioDirect < Rt.PrioTunnel); // a /32 DIRECT carve-out (98) still outranks the prefix rule (100)
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Direct_And_Tunnel_Routes_Use_Distinct_Priority_Slots() =>
         Assert.NotEqual(NetConfig.DirectRouteCommand(Dest), NetConfig.TunnelRouteCommand(Dest)); // the same destination can never match both at once — a mode switch is just remove-one/add-other
 
     // ---- LAN bypass (slot 96) ----------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Lan_Bypass_Is_Delete_Then_Add_At_Prio_96_And_Skips_Blank_Entries()
     {
         Assert.Equal(96, Rt.PrioLanBypass);
@@ -64,7 +64,7 @@ public class LinuxLocalExitCommandTests
         Assert.Empty(NetConfig.LanBypassAddCommands(null));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Lan_Bypass_Live_Removal_Touches_Only_Slot_96()
     {
         Assert.Equal(
@@ -74,7 +74,7 @@ public class LinuxLocalExitCommandTests
 
     // ---- the guard carve-out allow (spec #373): the per-destination half of a DIRECT carve-out ------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Carve_Allow_Is_Chain_Ensure_Then_Delete_Then_Add_At_32()
     {
         // the allow rides the guard's IDNETCARVE chain (the guard chain jumps to it before its catch-all DROP) —
@@ -88,7 +88,7 @@ public class LinuxLocalExitCommandTests
         ], NetConfig.CarveAllowCommands(Dest));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Carve_Allow_V6_Rides_Ip6Tables_At_128()
     {
         var dest = IPAddress.Parse("2001:db8::7");
@@ -100,7 +100,7 @@ public class LinuxLocalExitCommandTests
         ], NetConfig.CarveAllowCommands(dest));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Carve_Allow_Removal_Deletes_The_Exact_Rule_Quietly()
     {
         // best effort by contract — and the delete names exactly the rule the add wrote, so nothing else in the
