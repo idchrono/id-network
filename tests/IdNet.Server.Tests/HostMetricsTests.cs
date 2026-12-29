@@ -738,10 +738,14 @@ public class HostMetricsReporterTests : IDisposable
 
         using var cts = new CancellationTokenSource();
         var loop = reporter.Start(cts.Token);
-        await Task.Delay(150); // a few ticks at real time — default /proc reads on this box are fine either way
+        // Issue #628: wait for the second row to land instead of assuming 150 ms of wall time fits ≥2 ticks — a
+        // full-suite run's thread-pool contention lagged the cadence loop's continuations once (observed: one row
+        // in 150 ms at a 40 ms cadence). The wait exits the moment two rows land (the idle path is if anything
+        // faster than the old fixed delay); the budget only bounds how long a broken cadence takes to surface.
+        await Wait.UntilAsync(() => HostSampleRows.All(path).Count >= 2, TimingBudget.Beat(500), cts.Token);
         cts.Cancel();
         await loop.WaitAsync(TimeSpan.FromSeconds(5)); // prompt exit, no swallowed cancellation
 
-        Assert.InRange(HostSampleRows.All(path).Count, 2, int.MaxValue); // several cadence ticks landed (never fewer than two in 150 ms)
+        Assert.InRange(HostSampleRows.All(path).Count, 2, int.MaxValue); // several cadence ticks landed
     }
 }

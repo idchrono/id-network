@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -51,7 +50,7 @@ public class DataLinkByteBudgetTests
     public async Task Stalled_Reader_Pins_At_Most_The_Byte_Budget_And_The_Newest_Frames_Survive()
     {
         await using var fx = MeshServerFixture.Create();
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(150)); // #628: the flood below is now paced per-datagram (each wait rides the server's relay counter) and the drain follows — the ceiling must outlast both on a loaded run
         var member = await RegisterAsync(fx, "stalled-link", cts.Token);
         var link = await OpenLinkAsync(fx, member, cts.Token); // OUR reader: opened, then deliberately never read
         var sender = await RegisterAsync(fx, "sender", cts.Token);
@@ -67,7 +66,17 @@ public class DataLinkByteBudgetTests
         {
             byte[] body = new byte[BodyBytes];
             BinaryPrimitives.WriteInt32BigEndian(body, i); // a marker so the surviving frames can be identified after the drain
+            // Issue #628: closed-loop pacing — wait until the server has RELAYED this datagram before pushing the next.
+            // The old 5 ms open loop pushed ~12 MB/s into the server's UDP receive buffer, which holds ~3 of the 60 KB
+            // frames (rmem_default 212992 B): a full-suite storm starves the read loop past ~15 ms and the kernel
+            // tail-drops the excess SILENTLY — losses no counter sees, breaking "every loss counted" below (observed).
+            // With the sender waiting per datagram the buffer holds ≤1 frame and cannot overflow, so the byte-budget
+            // queue is the ONLY loss channel — and it counts every one of its drops. The flood still fills the queue
+            // (the member never reads; the writer blocks on TCP), so every claim below is unchanged; a budget-dropped
+            // frame still relays (TryEnqueue is true — the drop is counted), so the counter stays a faithful signal.
+            var relayedBefore = fx.Server.UdpRelayedCount;
             await sock.SendAsync(sender.Conn.SealDatagram(UdpType.Data, sender.Kp.Id, member.Kp.Id, body), serverEp, cts.Token);
+            await ControlClient.WaitUntilAsync(() => fx.Server.UdpRelayedCount > relayedBefore, cts.Token, 15_000); // 17 s ceiling: one datagram's relay is thread-pool work — only a pathological stall outlasts it
 
             if (i % 10 == 9)
             {
@@ -87,22 +96,31 @@ public class DataLinkByteBudgetTests
 
         // Now read: what arrives is the kernel buffer's head (some earliest frames, already written) plus the SURVIVING queue
         // tail — drop-oldest means the newest frame of the flood must be there, and a visible gap proves frames were dropped.
+        // Issue #628: drain to EXHAUSTION, not to a quiet wall-clock window — under a loaded suite the server's writer can
+        // lag the reader past the old 2 s quiet bound, and a surviving frame still in flight then reads as "unseen but not
+        // dropped", breaking "every loss counted". A read that times out while the server's queue is NOT empty means the
+        // frames are late, not lost — keep draining; only a timeout against an empty queue (or a closed link / the test's
+        // own ceiling) ends the drain, so the arrival set the loss count is compared against is complete.
         var seen = new SortedSet<int>();
         var stream = link.GetStream();
-        var idle = Stopwatch.StartNew();
-        while (idle.Elapsed < TimeSpan.FromSeconds(5))
+        while (true)
         {
             byte[]? frame;
             using (var readCts = CancellationTokenSource.CreateLinkedTokenSource(cts.Token))
             {
                 readCts.CancelAfter(TimeSpan.FromSeconds(2));
                 try { frame = await DataLinkFraming.ReadAsync(stream, readCts.Token); }
-                catch (Exception e) when (e is EndOfStreamException or IOException or OperationCanceledException) { break; }
+                catch (IOException) { break; } // the link closed (EOF or reset — EndOfStreamException is an IOException) — nothing more can arrive
+                catch (OperationCanceledException)
+                {
+                    if (cts.IsCancellationRequested) { break; } // the test's own ceiling
+                    if (fx.Server.DataLinkQueuedBytes(member.Id) is not 0) { continue; } // late, not lost — keep draining
+                    break; // a read timed out against an empty queue: everything the product had has been delivered
+                }
             }
 
             Assert.True(member.Conn.TryOpenLinkDatagram(frame, out var env));
             seen.Add(BinaryPrimitives.ReadInt32BigEndian(env.Body.Span));
-            idle.Restart();
         }
 
         Assert.Contains(Frames - 1, seen); // the newest frame survived the drop — drop-OLDEST

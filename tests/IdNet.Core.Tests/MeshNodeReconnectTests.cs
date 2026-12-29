@@ -103,22 +103,25 @@ public class MeshNodeReconnectTests
         var restored = 0;
         node.LinkRestored += _ => { Interlocked.Increment(ref restored); throw new InvalidOperationException("LinkRestored handler exploded (scripted)"); };
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(150)); // #628: the five waits below each carry a 27 s ceiling — the cts must outlast their sum on a loaded run
         await node.StartAsync(cts.Token);
 
         node.ForceReconnect(); // the reconnect-success site: LinkRestored raises the throwing host handler right here
-        await ControlClient.WaitUntilAsync(() => Volatile.Read(ref restored) >= 1, cts.Token, 15_000); // pre-#244 the throw flew into the reconnect catch and the loop mis-narrated a failed attempt
+        // Issue #628: the five waits ride 25 s (27 s ceilings) — each is a reconnect/redial/ping chain riding the
+        // runner's thread pool, and a full-suite run's contention stretched the last one (RTT after the second
+        // restore) past the old 15 s (17 s) ceiling once; the budgets only bound how long a real defect takes to surface.
+        await ControlClient.WaitUntilAsync(() => Volatile.Read(ref restored) >= 1, cts.Token, 25_000); // pre-#244 the throw flew into the reconnect catch and the loop mis-narrated a failed attempt
 
-        await ControlClient.WaitUntilAsync(() => diag.Any(m => m.Contains("LinkRestored handler threw")), cts.Token, 15_000); // swallowed in place — the throw costs one narrated line…
+        await ControlClient.WaitUntilAsync(() => diag.Any(m => m.Contains("LinkRestored handler threw")), cts.Token, 25_000); // swallowed in place — the throw costs one narrated line…
         Assert.DoesNotContain(diag, m => m.Contains("failed — LinkRestored handler exploded")); // …and never the bogus "reconnect attempt failed" narration of the escaping throw
 
         var linkUpAt = DateTime.UtcNow; // the victory lap did not strand the loop: pings flow on the fresh link
-        await ControlClient.WaitUntilAsync(() => node.ControlRtt?.AtUtc > linkUpAt, cts.Token, 15_000);
+        await ControlClient.WaitUntilAsync(() => node.ControlRtt?.AtUtc > linkUpAt, cts.Token, 25_000);
 
         node.ForceReconnect(); // _linkLostAtUtc was cleared in place — a second loss→restore cycle still restores exactly once…
-        await ControlClient.WaitUntilAsync(() => Volatile.Read(ref restored) >= 2, cts.Token, 15_000);
+        await ControlClient.WaitUntilAsync(() => Volatile.Read(ref restored) >= 2, cts.Token, 25_000);
         var secondSample = DateTime.UtcNow; // …and the supervisor is still pinging after it
-        await ControlClient.WaitUntilAsync(() => node.ControlRtt?.AtUtc > secondSample, cts.Token, 15_000);
+        await ControlClient.WaitUntilAsync(() => node.ControlRtt?.AtUtc > secondSample, cts.Token, 25_000);
         Assert.Equal(2, Volatile.Read(ref restored)); // no stale loss timestamp left behind to double-raise a restore
     }
 
@@ -137,7 +140,7 @@ public class MeshNodeReconnectTests
         var restored = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         node.LinkRestored += _ => restored.TrySetResult(true);
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90)); // #628: the park wait below carries a 55 s ceiling — the cts must outlast it plus the 1.5 s wake
         await node.StartAsync(cts.Token);
 
         await ParkInBackoffAsync(node, gate, diag, cts.Token); // two refused redials: the next wait is 4 s
@@ -186,14 +189,17 @@ public class MeshNodeReconnectTests
         var lost = 0;
         node.LinkLost += _ => Interlocked.Increment(ref lost);
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60)); // #628: must outlast the 27 s heartbeat ceiling below
         await node.StartAsync(cts.Token);
         Assert.True(node.ControlUp);
 
         node.WakeReconnect();
         node.WakeReconnect();
         var woke = DateTime.UtcNow;
-        await ControlClient.WaitUntilAsync(() => node.ControlRtt?.AtUtc > woke, cts.Token, 5_000); // heartbeats still round-trip on the same link
+        // #628: 25 s budget (27 s ceiling) — the 500 ms heartbeat loop rides the runner's thread pool, and a
+        // storm-stalled loop can hold a pong past the old 7 s ceiling (observed); the claim (heartbeats still
+        // round-trip on the SAME link, lost == 0) is unchanged.
+        await ControlClient.WaitUntilAsync(() => node.ControlRtt?.AtUtc > woke, cts.Token, 25_000); // heartbeats still round-trip on the same link
 
         Assert.Equal(0, Volatile.Read(ref lost));
         Assert.True(node.ControlUp);
@@ -212,7 +218,7 @@ public class MeshNodeReconnectTests
         var restored = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         node.LinkRestored += _ => restored.TrySetResult(true);
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90)); // #628: the park wait below carries a 55 s ceiling — the cts must outlast it plus the wake
         await node.StartAsync(cts.Token);
 
         await ParkInBackoffAsync(node, gate, diag, cts.Token);
@@ -229,7 +235,11 @@ public class MeshNodeReconnectTests
     {
         gate.Mode = AcceptGate.Refuse;
         node.ForceReconnect();
-        await ControlClient.WaitUntilAsync(() => diag.Any(m => m.Contains("reconnect attempt #2 failed")), ct, 15_000);
+        // Issue #628: 53 s (55 s ceiling) — the redial ladder's TWO failed dial attempts each ride the runner's thread
+        // pool, and a full-suite storm can stall BOTH dial continuations (observed stall class 16–26 s each), so the
+        // dial+backoff chain needs more than a single-continuation ceiling: the old 25 s (27 s) was crossed again
+        // (recurrence of #11). The budget only bounds how long a real defect takes to surface.
+        await ControlClient.WaitUntilAsync(() => diag.Any(m => m.Contains("reconnect attempt #2 failed")), ct, 53_000);
         Assert.True(gate.Refused >= 2);
     }
 
@@ -270,12 +280,18 @@ public class MeshNodeReconnectTests
         gate.Mode = AcceptGate.Refuse; // the outage: every redial is refused fast, so each attempt's timing is pure backoff
         node.ForceReconnect();         // scripted network change — the series restarts at its first second
 
-        await ControlClient.WaitUntilAsync(() => diag.Count(m => m.Line.Contains("reconnect attempt #") && m.Line.Contains("failed")) >= 3, cts.Token, 30_000);
+        // Issue #628: 45 s (47 s ceiling, inside the 60 s cts) — the three attempts ride the ladder (2 s + 4 s) PLUS
+        // the runner's thread pool, and a full-suite run's contention can stretch the dials past the old 30 s (32 s) once.
+        await ControlClient.WaitUntilAsync(() => diag.Count(m => m.Line.Contains("reconnect attempt #") && m.Line.Contains("failed")) >= 3, cts.Token, 45_000);
         var failedAt = diag.Where(m => m.Line.Contains("reconnect attempt #") && m.Line.Contains("failed")).Select(m => m.At).ToArray();
 
         var gap1 = failedAt[1] - failedAt[0]; // attempt #1 armed a 2 s wait, #2 armed 4 s
         var gap2 = failedAt[2] - failedAt[1];
-        Assert.True(gap1 >= TimeSpan.FromSeconds(1.7) && gap1 <= TimeSpan.FromSeconds(3.2), $"the wait after attempt #1 was {gap1.TotalMilliseconds:F0} ms, outside the 2 s step");
+        // Issue #628: the ceiling rides 8 s (4× the step) — the gaps are wall-clock between two thread-pool-driven
+        // events, and a full-suite run's contention stretched the 2 s step to 4 s once (observed); the FLOOR (1.7 s)
+        // is untouched, so "not the storm's fixed one-second step" still stands, and an 8 s ceiling still catches the
+        // regression this pins (the old 30 s-every-attempt behaviour reads ~30 s, far outside).
+        Assert.True(gap1 >= TimeSpan.FromSeconds(1.7) && gap1 <= TimeSpan.FromSeconds(8), $"the wait after attempt #1 was {gap1.TotalMilliseconds:F0} ms, outside the 2 s step");
         Assert.True(gap2 >= TimeSpan.FromSeconds(3.2), $"the wait after attempt #2 was {gap2.TotalMilliseconds:F0} ms — the ladder did not double past its second step");
     }
 

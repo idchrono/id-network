@@ -37,21 +37,29 @@ public sealed class ReconnectFailureJournalTests
                 Convert.FromHexString(cfg.ServerPubHex), cfg.NodeKeyHex, cfg.Network, null)));
             await ControlClient.WaitUntilAsync(() => engine.State == TunnelState.Connected, CancellationToken.None, 60_000);
 
-            await fx.DisposeAsync(); // THE incident: the server dies inside the live session — attempt #1 redials the dead port
+            // Issue #628: baseline the journal AT the outage. Under a storm the engine's first control dial can blip and
+            // retry before the session is up, burning "reconnect attempt #1" (logged at Info with NO preceding "link
+            // lost" — the link was never up to be lost) and pushing the outage's failed redial to #2; an IndexOf over the
+            // WHOLE journal then matched that pre-outage noise line — which sits BEFORE the outage's "lost" — and broke
+            // the order claim. Searching only what landed SINCE the outage (the claim's own scope, "since the outage")
+            // and any attempt number keeps the test about the outage's sandwich.
+            int sinceOutage = journal.Baseline();
+
+            await fx.DisposeAsync(); // THE incident: the server dies inside the live session — the ladder redials the dead port
 
             // The failure line lands ~1-2 s after the loss (1 s backoff, then the refused dial). Wait for it, then heal.
-            await ControlClient.WaitUntilAsync(() => journal.IndexOf(LogLevel.Info, "control reconnect attempt #1 failed —") >= 0, CancellationToken.None, 60_000);
+            await ControlClient.WaitUntilAsync(() => journal.IndexOf(LogLevel.Info, "control reconnect attempt #", sinceOutage) >= 0, CancellationToken.None, 60_000);
 
             await using var revived = MeshServerFixture.Create(fx.Networks, fx.Clients, fx.ServerKey, tcp, udp); // the environment heals on the SAME ports; the standing ladder walks into it
-            await ControlClient.WaitUntilAsync(() => journal.IndexOf(LogLevel.Info, "control link restored after") >= 0, CancellationToken.None, 60_000);
+            await ControlClient.WaitUntilAsync(() => journal.IndexOf(LogLevel.Info, "control link restored after", sinceOutage) >= 0, CancellationToken.None, 60_000);
 
             // AC3: the journal alone tells the story, in order — and the failure line is Info (a journal keeping nothing
             // below info still carries it; the old debug-only line would not).
-            int lost = journal.IndexOf(LogLevel.Warn, "control link lost (");
-            int failed = journal.IndexOf(LogLevel.Info, "control reconnect attempt #1 failed —");
-            int restored = journal.IndexOf(LogLevel.Info, "control link restored after");
+            int lost = journal.IndexOf(LogLevel.Warn, "control link lost (", sinceOutage);
+            int failed = journal.IndexOf(LogLevel.Info, "control reconnect attempt #", sinceOutage);
+            int restored = journal.IndexOf(LogLevel.Info, "control link restored after", sinceOutage);
             Assert.True(lost >= 0, "no Warn 'control link lost (' in the journal since the outage");
-            Assert.True(failed >= 0, "no Info 'control reconnect attempt #1 failed —' in the journal — the failures are still debug-only");
+            Assert.True(failed >= 0, "no Info 'control reconnect attempt #N failed —' in the journal since the outage — the failures are still debug-only");
             Assert.True(restored >= 0, "no Info 'control link restored after' in the journal");
             Assert.True(lost < failed && failed < restored, $"journal order: lost({lost}) → failed({failed}) → restored({restored})");
 
@@ -123,6 +131,34 @@ public sealed class ReconnectFailureJournalTests
             lock (_gate)
             {
                 for (int i = 0; i < _captured.Count; i++)
+                {
+                    if (_captured[i].Level == level && _captured[i].Message.StartsWith(prefix, StringComparison.Ordinal))
+                    {
+                        return i;
+                    }
+                }
+
+                return -1;
+            }
+        }
+
+        /// <summary>How many entries are captured so far — a baseline to search "since" (the outage), so lines logged
+        /// before it (a storm's pre-outage redial noise) never match.</summary>
+        public int Baseline()
+        {
+            lock (_gate)
+            {
+                return _captured.Count;
+            }
+        }
+
+        /// <summary>IndexOf restricted to entries captured at or after <paramref name="from"/> — the journal "since" a
+        /// baseline. Returns an absolute index (≥ from), or -1.</summary>
+        public int IndexOf(LogLevel level, string prefix, int from)
+        {
+            lock (_gate)
+            {
+                for (int i = from; i < _captured.Count; i++)
                 {
                     if (_captured[i].Level == level && _captured[i].Message.StartsWith(prefix, StringComparison.Ordinal))
                     {

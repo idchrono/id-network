@@ -478,7 +478,7 @@ public class SessionRekeyTests
     [Fact]
     public async Task A_Missing_Rekey_Ok_Makes_The_Client_Reconnect_With_A_Full_Handshake()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90)); // #628: must outlast the dial budget + reconnect chain + rekey wait below
         var serverLines = new List<string>();
         // #213: the reconnect assertion below counts per-connection lifecycle lines from ONE source (127.0.0.1), which the
         // per-source log throttle now bounds by default — this test is about the reconnect handshake, so it zeroes the log
@@ -486,14 +486,22 @@ public class SessionRekeyTests
         await using var fx = MeshServerFixture.Create(serverLog: (_, line) => { lock (serverLines) { serverLines.Add(line); } }, floodGuard: new IdNet.Core.Coordination.FloodGuardOptions { LogThrottleWindow = TimeSpan.Zero });
         fx.Server.IgnoreRekeys = true;
         var (tun, _) = LoopbackTun.CreatePair();
-        await using var node = fx.Node(tun, with: o => o with { RekeyInterval = TimeSpan.FromMilliseconds(300), RekeyTimeout = TimeSpan.FromMilliseconds(700) });
+        // #628: ControlDialTimeout 30 s — the in-process server's accept/handshake pipeline stalls past the product's 10 s
+        // default under a full-suite storm (observed: the START dial itself timed out, "never accepted"); the knob exists
+        // for exactly this and the claim (rekey-timeout tear → full-handshake reconnect) is unchanged — a server that
+        // never accepts still fails the dial, storm-scale budget or not.
+        await using var node = fx.Node(tun, with: o => o with { RekeyInterval = TimeSpan.FromMilliseconds(300), RekeyTimeout = TimeSpan.FromMilliseconds(700), ControlDialTimeout = TimeSpan.FromSeconds(30) });
         var lost = new List<ControlLinkLost>();
         var restored = 0;
         node.LinkLost += e => { lock (lost) { lost.Add(e); } };
         node.LinkRestored += _ => Interlocked.Increment(ref restored);
 
         await node.StartAsync(cts.Token);
-        await WaitUntilAsync(() => Volatile.Read(ref restored) >= 1, 15_000, "reconnect after the unanswered rekey");
+        // Issue #628: 25 s (27 s ceiling) — the unanswered-rekey chain (rekey timer → 700 ms RekeyTimeout → link tear →
+        // full-handshake reconnect → restore) rides the runner's thread pool end to end, and a full-suite run's
+        // contention can stretch it past the old 15 s (17 s) ceiling once; the budget only bounds how long a real
+        // defect takes to surface.
+        await WaitUntilAsync(() => Volatile.Read(ref restored) >= 1, 25_000, "reconnect after the unanswered rekey");
         lock (lost)
         {
             Assert.Equal("rekey-timeout", lost[0].Reason);
@@ -509,6 +517,6 @@ public class SessionRekeyTests
 
         // Once the server answers again, the reconnected session rekeys normally.
         fx.Server.IgnoreRekeys = false;
-        await WaitUntilAsync(() => node.RekeyCount >= 1, 10_000, "a rekey on a reconnected session");
+        await WaitUntilAsync(() => node.RekeyCount >= 1, 15_000, "a rekey on a reconnected session"); // #628: 10 s → 15 s, same loaded-runner stretch as the wait above
     }
 }

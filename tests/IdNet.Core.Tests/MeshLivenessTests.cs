@@ -13,10 +13,19 @@ namespace IdNet.Tests;
 /// hand-rolling a 25 ms sampling loop against a tight 600 ms bound — the shape that flaked under load.</summary>
 public class MeshLivenessTests
 {
-    // The idle test's session lives on this cadence; the product's stale window is 3x it. 9 s is wide enough that
+    // The one-way-flow test's session lives on this cadence; the product's stale window is 3x it. 9 s is wide enough that
     // CI contention (host-adaptive cap, thread-pool starvation) cannot slip a keepalive exchange past it — the old
-    // 300 ms / 900 ms window flaked under cap contention (a stale recorded mid-window broke the settle).
+    // 300 ms / 900 ms window flaked under cap contention (a stale recorded mid-window broke the settle). It also has to
+    // STAY small: that test's defect (no probe → the sender tears the session after 3x the interval of heard silence)
+    // must manifest inside the test's own send-then-wait lifetime, which a wider cadence would outlive.
     private static readonly TimeSpan Keepalive = TimeSpan.FromSeconds(3);
+
+    // Issue #628: the idle test's own cadence — its settle observes the never-stale OUTCOME across two PRODUCTION
+    // keepalive windows (45 s with the load floor), so a stale recorded mid-window breaks it: a full-suite run's
+    // starvation slipped a keepalive exchange past the shared 3 s knob's 9 s stale window once. 12 s gives the idle
+    // session a 36 s stale window — still inside the 45 s settle, so a broken keepalive exchange still tears the
+    // session (and breaks the settle) well within the observed window.
+    private static readonly TimeSpan IdleKeepalive = TimeSpan.FromSeconds(12);
 
     /// <summary>A minimal IPv4 header (enough for MeshNode to read the destination) carrying a payload.</summary>
     private static byte[] FakeIpv4(IPAddress dst, string payload, IPAddress? src = null)
@@ -74,8 +83,8 @@ public class MeshLivenessTests
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var (tunB, obsB) = LoopbackTun.CreatePair();
-        await using var a = fx.Node(tunA, with: o => o with { KeepaliveInterval = Keepalive });
-        await using var b = fx.Node(tunB, with: o => o with { KeepaliveInterval = Keepalive });
+        await using var a = fx.Node(tunA, with: o => o with { KeepaliveInterval = IdleKeepalive });
+        await using var b = fx.Node(tunB, with: o => o with { KeepaliveInterval = IdleKeepalive });
 
         var arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _ = obsB.RunAsync((_, _, _) => { arrived.TrySetResult(); return ValueTask.CompletedTask; }, cts.Token);

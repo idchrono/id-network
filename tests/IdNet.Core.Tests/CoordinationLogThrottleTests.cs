@@ -35,12 +35,20 @@ public class CoordinationLogThrottleTests
         var lines = new List<string>();
         var gate = new object();
         // #279: was 500 ms — a full-suite-loaded ThreadPool can push one of the twelve connections across the window
-        // boundary mid-flood (the (+11) fold then never appears). 5 s + the fixed wait costs seconds and cannot be crossed.
-        var window = TimeSpan.FromSeconds(5);
+        // boundary mid-flood (the (+11) fold then never appears). Issue #628: 5 s was crossed again under the
+        // full-suite storm — the twelve connections were opened SEQUENTIALLY, so the flood's server-side span was the
+        // SUM of the storm-stalled per-connection latencies (10 s+ observed), and a late handler reopened the window
+        // mid-flood, breaking the (+11) fold the wait below looks for. Two changes keep the premise true by
+        // construction: the flood is opened CONCURRENTLY (its span is the MAX per-connection latency — the shape a
+        // flood always had), and the window carries the storm's observed stall class (16–26 s) with margin.
+        var window = TimeSpan.FromSeconds(30);
         await using var fx = MeshServerFixture.Create(
             serverLog: (_, msg) => { lock (gate) { lines.Add(msg); } },
             floodGuard: Admit(new FloodGuardOptions { LogThrottleWindow = window }));
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        // #628: 120 s hang-net — the test's own budget stack (flood + 17 s first wait + window + 150 ms + 17 s fold
+        // wait) must fit inside it at storm latencies; the old 25 s fired mid-fold-wait and the cancellation read as
+        // "condition not met in time" while the fold was still in flight.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
 
         int Count(string needle)
         {
@@ -50,20 +58,21 @@ public class CoordinationLogThrottleTests
             }
         }
 
-        // Twelve unauthenticated connections from one source: the flood all lands inside the 500 ms window.
-        for (var i = 0; i < 12; i++)
-        {
-            await OpenAndCloseAsync(fx.Server, cts.Token);
-        }
+        // Twelve unauthenticated connections from one source, opened CONCURRENTLY: the flood all lands inside the
+        // window (its server-side span is the max per-connection latency, not the sum of twelve stalled ones).
+        var flood = Enumerable.Range(0, 12).Select(_ => OpenAndCloseAsync(fx.Server, cts.Token)).ToArray();
+        await Task.WhenAll(flood);
 
         // Wait for the flood to be processed (first close emitted) and for the window to expire, so the NEXT line folds it in.
-        await ControlClient.WaitUntilAsync(() => Count("never registered") >= 1, cts.Token);
+        // #628: 15 s budget (17 s ceiling) — a storm-stalled first handler must not read as a missing line.
+        await ControlClient.WaitUntilAsync(() => Count("never registered") >= 1, cts.Token, timeoutMs: 15_000);
         await Task.Delay(window + TimeSpan.FromMilliseconds(150), cts.Token);
 
         // The next connection of the same source is the first of a new window → it carries the twelve suppressions.
         await OpenAndCloseAsync(fx.Server, cts.Token);
         // #279: wait for ALL THREE folded kinds — the handler emits them sequentially, and a single kind's arrival used
         // to release the volume asserts while the other two were still in flight (observed: "never registered" at 1 ≠ 2).
+        // #628: 15 s budget (17 s ceiling) — the fold rides the thirteenth connection's storm-stalled handler.
         await ControlClient.WaitUntilAsync(() =>
         {
             lock (gate)
@@ -71,7 +80,7 @@ public class CoordinationLogThrottleTests
                 return new[] { "connection from", "closed or sent a malformed first frame", "never registered" }
                     .All(kind => lines.Any(l => l.Contains(kind) && l.Contains("(+11 suppressed)")));
             }
-        }, cts.Token);
+        }, cts.Token, timeoutMs: 15_000);
 
         // Volume: 13 connections from one source → exactly two lines of each kind (one per window), never thirteen.
         Assert.Equal(2, Count("connection from"));

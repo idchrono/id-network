@@ -70,7 +70,7 @@ public class UdpSessionPlaneTests
     [Fact]
     public async Task Replayed_Datagram_And_Replayed_WhoAmI_Are_Dropped_Without_Any_Reply()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60)); // #628: must outlast the 5 s receives plus the 27 s relayed-counter wait below
         await using var fx = MeshServerFixture.Create();
         using var a = await RegisterAsync(fx, cts.Token);
         using var b = await RegisterAsync(fx, cts.Token);
@@ -90,11 +90,18 @@ public class UdpSessionPlaneTests
 
         // A replayed data datagram: relayed once, never twice.
         var data = a.Conn.SealDatagram(UdpType.Data, a.Id, b.Id, [7, 7, 7]);
+        var relayedBeforeData = fx.Server.UdpRelayedCount;
         await sockA.SendAsync(data, ServerEp(fx), cts.Token);
         var first = await ReceiveOrNullAsync(sockB, TimeSpan.FromSeconds(5), cts.Token);
         Assert.NotNull(first);
         Assert.True(b.Conn.TryOpenDatagram(first!, out var env));
         Assert.Equal(a.Id, env.SrcId);
+        // Issue #628: the server bumps the relayed counter AFTER the loopback relay has already delivered to B, so under a
+        // storm the UDP-loop thread can be descheduled between the two — B receives the datagram (and this test proceeds)
+        // before the increment is visible, and a one-shot baseline reads the stale pre-increment value (observed: the
+        // replay check then compared 0 against the just-landed 1). Wait for the first relay's increment to land before
+        // baselining; the claim (the replay is never relayed — the counter stays put) is unchanged.
+        await ControlClient.WaitUntilAsync(() => fx.Server.UdpRelayedCount > relayedBeforeData, cts.Token, 25_000);
         var relayed = fx.Server.UdpRelayedCount;
         await sockA.SendAsync(data, ServerEp(fx), cts.Token);
         Assert.Null(await ReceiveOrNullAsync(sockB, Quiet, cts.Token));
@@ -196,7 +203,11 @@ public class UdpSessionPlaneTests
     [Fact]
     public async Task A_Session_Ended_By_Control_Eof_Or_Eviction_Stops_Opening_Datagrams()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        // #628: 60 s hang-net — the test's own op stack (three registrations + three WhoAmI round trips + the eviction
+        // wait) is thread-pool driven end to end and a storm-stalled stack outlasted the old 20 s, which fired inside
+        // the quiet-window receive below (observed: the cancellation read as an OperationCanceledException). The quiet
+        // windows and the null answers are the claim — the hang-net only bounds a hung test, never the outcome.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         using var left = await RegisterAsync(fx, cts.Token);
         using var evicted = await RegisterAsync(fx, cts.Token);

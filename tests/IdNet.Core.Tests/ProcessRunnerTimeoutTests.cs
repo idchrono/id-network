@@ -61,8 +61,19 @@ public class ProcessRunnerTimeoutTests
             // The timed-out child held this lock for its whole life; waiting up to 5 s to acquire it succeeds only if
             // the timeout killed every process that inherited the fd — a child-only kill would leave the grandchild
             // sleep holding it and this would exit 1.
-            var reacquired = runner.Run("/bin/sh", ["-c", $"flock -w 5 '{lockPath}' true"]);
-            Assert.Equal(0, reacquired.ExitCode);
+            // Issue #628: the witness rides a raw process run, not ProcessRunner — the witness is SILENT (it proves
+            // the lock; it never prints), and the runner's success-path drain wait (two bounded 10 s Task.WaitAll
+            // over its ReadToEndAsync drains) is not load-invariant under the full-suite storm: on this very command
+            // it threw "exited with code 0 but kept stdout/stderr open" while the lock evidence (exit 0 — the tree
+            // died) was already real. No redirection = no pipes = no drain wait; the claim (exit 0) and the bound
+            // (30 s — the runner's DefaultTimeout, on a command that self-bounds at 5 s) are unchanged.
+            using var witness = Process.Start(new ProcessStartInfo("/bin/sh")
+            {
+                UseShellExecute = false,
+                ArgumentList = { "-c", $"flock -w 5 '{lockPath}' true" },
+            })!;
+            Assert.True(witness.WaitForExit(TimeSpan.FromSeconds(30)), "the lock-reacquisition witness did not exit within 30 s");
+            Assert.Equal(0, witness.ExitCode);
         }
         finally
         {

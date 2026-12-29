@@ -39,7 +39,10 @@ public sealed class UnobservedTaskHookTests
             var marker = "hook-fault-" + Guid.NewGuid().ToString("N");
             StartFaultedTaskAndDrop(marker);
 
-            SpinUntilCaptured(() => !lines.IsEmpty);
+            // Issue #628: spin until OUR line, not any line — parallel classes' faulted tasks (observed: two foreign
+            // ObjectDisposedException lines under a loaded run) finalize into the process-wide hook while we wait, and
+            // an any-line exit released the spin before our own fault surfaced.
+            SpinUntilCaptured(() => lines.Any(l => l.Message.Contains(marker)));
 
             var ours = lines.Where(l => l.Message.Contains(marker)).ToList();
             Assert.Single(ours); // one line per fault, no duplicates
@@ -75,7 +78,7 @@ public sealed class UnobservedTaskHookTests
             var marker = "hook-fault-" + Guid.NewGuid().ToString("N");
             StartFaultedTaskAndDrop(marker);
 
-            SpinUntilCaptured(() => !first.IsEmpty);
+            SpinUntilCaptured(() => first.Any(m => m.Contains(marker))); // #628: our line, not any line — same foreign-fault early exit as the test above
 
             Assert.Single(first, message => message.Contains(marker));
             Assert.DoesNotContain(second, message => message.Contains(marker));
@@ -100,7 +103,7 @@ public sealed class UnobservedTaskHookTests
     /// budget runs out — normally the first round.</summary>
     private static void SpinUntilCaptured(Func<bool> captured)
     {
-        var budget = TimeSpan.FromSeconds(15); // generous ceiling for loaded CI; a passing run exits on the first round
+        var budget = TimeSpan.FromSeconds(30); // #628: 15 s → 30 s — under a loaded run the finalizer can take longer to surface the dropped fault once; a passing run still exits on the first round
         var sw = Stopwatch.StartNew();
         while (!captured() && sw.Elapsed < budget)
         {

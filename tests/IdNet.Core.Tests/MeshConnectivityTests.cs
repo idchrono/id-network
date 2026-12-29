@@ -244,7 +244,7 @@ public class MeshConnectivityTests
         // the server's Wire.TryParse rejects type bytes it does not define, so the relay drops such datagrams at the
         // session plane (counted in dropped=) and never re-seals or forwards them; the member's data plane and the
         // server UDP loop must stay intact.
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(150)); // #628: the drop loop and the delivery wait below each carry a 40 s budget — the cts must outlast their sum plus startup
         await using var fx = MeshServerFixture.Create();
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
@@ -269,7 +269,7 @@ public class MeshConnectivityTests
         var serverEp = new IPEndPoint(IPAddress.Loopback, fx.Server.UdpPort);
         var before = fx.Server.UdpRelayedCount;
         var droppedBefore = fx.Server.UdpDroppedCount;
-        var dropDeadline = DateTime.UtcNow.AddSeconds(20);
+        var dropDeadline = DateTime.UtcNow.AddSeconds(40); // #628: 40 s (was 20 s) — the server's UDP drop accounting rides the thread pool; a storm-stalled loop delays the count past the old budget
         while (fx.Server.UdpDroppedCount < droppedBefore + 2)
         {
             if (DateTime.UtcNow >= dropDeadline)
@@ -283,9 +283,12 @@ public class MeshConnectivityTests
         }
         Assert.Equal(before, fx.Server.UdpRelayedCount); // neither was relayed to b
 
+        // Issue #628: 40 s (was the 20 s default) — the post-drop relay of the "network keeps working" packet rides the
+        // thread pool, and a storm-stalled relay can hold it past the default (observed: returned false); the timeout
+        // only bounds how long a real routing defect takes to surface, the claim (the marker arrives) is unchanged.
         Assert.True(await MeshEgressTestSupport.WriteUntilAsync(
             obsA, [FakeIpv4(b.OverlayIp!, "after-reserved", src: a.OverlayIp)],
-            () => receivedByB.Contains("after-reserved")));
+            () => receivedByB.Contains("after-reserved"), TimeSpan.FromSeconds(40)));
     }
 
     [Fact]

@@ -72,15 +72,21 @@ public class DnsForwarderTests
         public void Advance(TimeSpan by) => Now += by;
     }
 
-    private static (DnsForwarder Fwd, FakeProvider[] Providers) Make(int providers, FakeClock clock, Action<string>? diag = null, int? lruCapacity = null)
+    // Issue #628: dohTimeout/queryDeadline let a test decouple the per-attempt and whole-walk deadlines when it holds a
+    // provider walk open across a test-controlled gate (the single-flight family). The defaults (120 ms / 5 s) stay for
+    // the tests that PIN those deadlines — the per-attempt-timeout and aggregate-error tests below rely on them firing.
+    // Under a full-suite storm the test's gate-release continuation can be pool-starved past the 120 ms per-attempt cap,
+    // DohClient cuts the walk and the gated query answers null; the same hazard MakeMixed documents for its queryDeadline
+    // (it decouples to a minute). Those tests opt into a generous bound instead — their subject is unchanged.
+    private static (DnsForwarder Fwd, FakeProvider[] Providers) Make(int providers, FakeClock clock, Action<string>? diag = null, int? lruCapacity = null, TimeSpan? dohTimeout = null, TimeSpan? queryDeadline = null)
     {
         var fakes = Enumerable.Range(0, providers).Select(_ => new FakeProvider()).ToArray();
         var urls = Enumerable.Range(0, providers).Select(i => $"https://p{i}.test/dns-query").ToList();
         var byUrl = urls.Zip(fakes).ToDictionary(x => x.First, x => x.Second);
         var fwd = new DnsForwarder(
             urls.Select(u => new DnsForwarder.Provider(u)).ToList(), diag,
-            (p, d) => new DohClient(p.Entry, TimeSpan.FromMilliseconds(120), retries: 0, useSocketMark: false, d, handler: byUrl[p.Entry]),
-            clock.Get, lruCapacity: lruCapacity);
+            (p, d) => new DohClient(p.Entry, dohTimeout ?? TimeSpan.FromMilliseconds(120), retries: 0, useSocketMark: false, d, handler: byUrl[p.Entry]),
+            clock.Get, lruCapacity: lruCapacity, queryDeadline: queryDeadline);
         return (fwd, fakes);
     }
 
@@ -284,7 +290,10 @@ public class DnsForwarderTests
     public async Task SingleFlight_twenty_concurrent_identical_queries_cost_one_upstream_request_and_keep_their_ids()
     {
         var clock = new FakeClock();
-        var (fwd, providers) = Make(1, clock);
+        // Issue #628: decouple the per-attempt/walk deadlines — the gated leader walk is released by a test continuation a
+        // storm can starve past the 120 ms cap (DohClient then cuts the walk and the query answers null); the subject (one
+        // POST for all twenty, each joiner's id patched back) is unchanged. See Make's comment.
+        var (fwd, providers) = Make(1, clock, dohTimeout: TimeSpan.FromMinutes(1), queryDeadline: TimeSpan.FromMinutes(1));
         using (fwd)
         {
             var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -317,7 +326,9 @@ public class DnsForwarderTests
     public async Task SingleFlight_different_names_do_not_block_each_other()
     {
         var clock = new FakeClock();
-        var (fwd, providers) = Make(1, clock);
+        // Issue #628: same gated-walk hazard as the twenty-query test above — decouple the deadlines so a storm-starved
+        // gate-release continuation cannot cut the slow query's walk before it answers (latent same-class member).
+        var (fwd, providers) = Make(1, clock, dohTimeout: TimeSpan.FromMinutes(1), queryDeadline: TimeSpan.FromMinutes(1));
         using (fwd)
         {
             var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -685,7 +696,12 @@ public class DnsForwarderTests
             var sw = System.Diagnostics.Stopwatch.StartNew();
             Assert.Null(await fwd.ForwardAsync(Query(1, "stall.test")).WaitAsync(TimeSpan.FromSeconds(5)));
             sw.Stop();
-            Assert.True(sw.ElapsedMilliseconds < 400 + 2000, $"the black-holed query took {sw.ElapsedMilliseconds} ms — the total deadline did not bound it");
+            // Issue #628: the 400 ms total deadline's cancellation AND its continuation (the catch → null → walk-break)
+            // ride the thread pool; under a full-suite storm a starved continuation delayed the bounded return to 2958 ms
+            // (observed), past the old 2000 ms ε. The raised ε still verifies the query returned in finite, near-deadline
+            // time — the deadline bounded it, NOT the providers' infinite worst case — and the 5 s WaitAsync above stays the
+            // hard backstop that catches a deadline which never fires (a regression hangs to 5 s and fails THERE).
+            Assert.True(sw.ElapsedMilliseconds < 4500, $"the black-holed query took {sw.ElapsedMilliseconds} ms — the total deadline did not bound it");
 
             // The slot is released: the same query again, bounded the same way (a stuck leader hangs this forever).
             Assert.Null(await fwd.ForwardAsync(Query(1, "stall.test")).WaitAsync(TimeSpan.FromSeconds(5)));

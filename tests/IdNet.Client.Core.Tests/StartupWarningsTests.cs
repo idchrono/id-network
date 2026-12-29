@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using IdNet.Client;
 using IdNet.Client.App;
 using IdNet.Client.Platform;
@@ -28,6 +29,13 @@ public class StartupWarningsTests : IDisposable
         try { Directory.Delete(_dir, true); } catch { /* temp cleanup */ }
     }
 
+    /// <summary>Runs the host dispatch with the process-wide Console captured. AppLog mirrors every Info+ line to
+    /// Console.Error process-wide (the journald shape), so under a parallel suite a SIBLING test's log line can land
+    /// in this window (issue #628: an "update: downloaded + hash-verified" Info line from a parallel update test broke
+    /// the version surface's byte-exact empty-stderr claim). The mirror lines are the ring's own "HH:mm:ss.fff message"
+    /// render and the host dispatch never writes that shape to stderr, so the capture drops them and keeps everything
+    /// else byte-exact: the version surface's own stderr claim is asserted against the host's output, not the
+    /// process's log mirror.</summary>
     private static async Task<(string Out, string Error, int Code)> RunHostAsync(params string[] args)
     {
         var @out = new StringWriter();
@@ -39,7 +47,7 @@ public class StartupWarningsTests : IDisposable
             Console.SetOut(@out);
             Console.SetError(err);
             var code = await ClientHost.RunAsync(args, new ClientHostOptions(Binary, Usage, NoClientPlatform.Instance));
-            return (@out.ToString(), err.ToString(), code);
+            return (@out.ToString(), DropLogMirrorLines(err.ToString()), code);
         }
         finally
         {
@@ -47,6 +55,14 @@ public class StartupWarningsTests : IDisposable
             Console.SetError(prevErr);
         }
     }
+
+    /// <summary>The AppLog stderr-mirror line shape: the ring's legacy "HH:mm:ss.fff message" render (AppLog.Log).</summary>
+    private static readonly Regex LogMirrorLine = new(@"^\d{2}:\d{2}:\d{2}\.\d{3} ", RegexOptions.CultureInvariant);
+
+    /// <summary>Removes the process-wide AppLog stderr-mirror lines from a captured stderr — a sibling test's log
+    /// landing in the capture window is the process's noise, not this dispatch's output.</summary>
+    private static string DropLogMirrorLines(string error) =>
+        string.Join("\n", error.Split('\n').Where(l => !LogMirrorLine.IsMatch(l)));
 
     // ---- AC 1: the capability probe decision and the exact one line ----------------------------------------------
 

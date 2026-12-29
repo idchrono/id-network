@@ -137,9 +137,11 @@ public class OpenWrtSystemDnsTests
 /// <summary>The F4 pin (spec #619 item 6 / KB openwrt-client): a MISSING or CORRUPT snapshot behind a live
 /// redirect-shaped section reads as the honest empty list with ONE debug line naming it (the WAN fallback stays).
 /// It swaps the process-wide PATH (the fake `uci`) and <see cref="ConfigPaths.OverrideDirectory"/> (the snapshot
-/// path), so it rides the config-paths collection's serialization — the same discipline OpenWrtPlatformTests
-/// carries for the OverrideDirectory swap.</summary>
-[Collection("config-paths")]
+/// path), so it rides the engine-shared collection's serialization — the one OpenWrtPlatformTests and
+/// OpenWrtGatewayTests carry for their OverrideDirectory swaps (issue #628: a "config-paths" collection with no
+/// other members ran IN PARALLEL with those swappers — a concurrent swap of the process-wide override made this
+/// test's SnapshotPath resolve inside another test's not-yet-created state dir, a DirectoryNotFoundException).</summary>
+[Collection("engine-shared")]
 public class OpenWrtSystemDnsSnapshotLogTests
 {
     [Fact]

@@ -43,6 +43,7 @@ public sealed class MeshLocalEgressSinkTests
         await using var client = fx.Node(tunC, with: o => o with
         {
             FullTunnel = true,
+            ControlDialTimeout = TimeSpan.FromSeconds(30), // Issue #628: same storm-stalled accept pipeline as the gateway's dial — widen this client's control dial too
             PreferredGatewayNodeId = gwSel.NodeIdHex, // a permissive Default: but for the block row every fragment would ride the selection
             RouteFor = policy.Matches,
             RouteDefault = policy.DefaultAsDecision,
@@ -83,7 +84,7 @@ public sealed class MeshLocalEgressSinkTests
     [Fact]
     public async Task The_Sink_Can_Be_Wired_And_Cleared_Live()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120)); // #628: headroom for the two 30 s control-dial ceilings + the 27 s single-reflection wait below
         await using var fx = MeshServerFixture.Create();
 
         var collectors = NewCollectors();
@@ -94,6 +95,7 @@ public sealed class MeshLocalEgressSinkTests
         await using var client = fx.Node(tunC, with: o => o with
         {
             FullTunnel = true,
+            ControlDialTimeout = TimeSpan.FromSeconds(30), // Issue #628: the storm-stalled accept pipeline can outlast the product's 10 s control-dial default (same knob as the Fragments test's nodes)
             RouteFor = policy.Matches,
             RouteDefault = policy.DefaultAsDecision,
         });
@@ -112,7 +114,14 @@ public sealed class MeshLocalEgressSinkTests
         await SendAsync("before-wiring", Via.Selection);
         client.LocalEgress = collectors[Via.Local].Record;
         Assert.Equal(0, client.FragmentAffinityCount); // wiring allocated the table
-        await SendAsync("wired", Via.Local);
+        // Issue #628: "wired" is sent EXACTLY ONCE. SendAsync's WriteUntilAsync rewrites the packet until the collector
+        // sees it, and under a storm each rewrite is reflected again — driving `reflected=` past the 1 this test claims
+        // (exactly one reflected packet in the whole run). Write once, then wait for that single reflection to land in
+        // BOTH the collector and the stats counter; the LoopbackTun pair is in-process (no kernel drop), so one write is
+        // enough and the reflected=1 claim is preserved, not weakened.
+        obsC.Write(Packet("wired", 6, OtherPort, Unmapped, client.OverlayIp!));
+        await WaitUntilAsync(() =>
+            collectors[Via.Local].Has("wired") && client.FormatStatsHeartbeat(tcp: false).Contains(", reflected=1", StringComparison.Ordinal), 25_000);
         client.LocalEgress = null;
         await SendAsync("cleared", Via.Selection);
 
@@ -144,7 +153,10 @@ public sealed class MeshLocalEgressSinkTests
     {
         var (tunGw, obsGw) = LoopbackTun.CreatePair();
         _ = obsGw.RunAsync((pkt, len, _) => { col.Record(pkt.AsSpan(0, len)); return ValueTask.CompletedTask; }, ct);
-        var node = fx.Node(tunGw, with: o => o with { AdvertiseGateway = true });
+        // Issue #628: ControlDialTimeout 30 s — the in-process server's accept/handshake pipeline stalls past the
+        // product's 10 s default under a full-suite storm (observed: the gateway's control dial timed out and the test
+        // died in StartAsync); the knob only widens how long the dial waits, the gateway claim is unchanged.
+        var node = fx.Node(tunGw, with: o => o with { AdvertiseGateway = true, ControlDialTimeout = TimeSpan.FromSeconds(30) });
         await node.StartAsync(ct);
         return node;
     }

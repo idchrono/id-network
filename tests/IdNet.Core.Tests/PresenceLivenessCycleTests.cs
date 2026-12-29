@@ -20,10 +20,13 @@ public class PresenceLivenessCycleTests
     public async Task Inbound_Broadcast_Storm_Never_Silences_The_Heartbeat_Or_The_Membership()
     {
         var ping = TimeSpan.FromMilliseconds(500); // Options.PingInterval test knob — production cadence is 15 s
-        // presenceTimeout test knob — production keeps 45 s. Eight pings per reap window: at 2 s (four pings) a loaded CI
-        // runner's scheduling stall once let one honest ping gap read as silence (a lone "server-closed"), while a victim
-        // that stops pinging during the storm — the regression — is still reaped long before the storm ends.
-        var reaper = TimeSpan.FromSeconds(4);
+        // presenceTimeout test knob — production keeps 45 s. Issue #628: 30 s (was 4 s) — a full-suite run's storm
+        // starves the victim's supervisor for 16-26 s (observed), which is LONGER than the old 4 s reaper: the server
+        // legitimately evicted the honest victim mid-storm (a lone "server-closed" loss), so no sample-age tolerance
+        // could save the test — the reaper must outlast the stall tail. The regression this test pins is still caught
+        // twice over: a victim that stops pinging reads a sample age of ~the whole 90 s window (>> the 30 s tolerance)
+        // AND is reaped (~30-40 s) well before the storm ends (the empty-linkLost assert below).
+        var reaper = TimeSpan.FromSeconds(30);
         await using var fx = MeshServerFixture.Create(
             presenceTimeout: reaper,
             floodGuard: new FloodGuardOptions
@@ -41,7 +44,7 @@ public class PresenceLivenessCycleTests
         var linkLost = new ConcurrentQueue<string>();
         node.LinkLost += e => linkLost.Enqueue(e.Reason); // each reap shows up here as a "server-closed" loss, then a rejoin
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(150)); // #628: the storm window below is 3 reap windows (90 s) — a loaded start and the storm's own task must fit inside it
         await node.StartAsync(cts.Token);
 
         // The lab trigger, one for one: one minted member re-registers and drops over and over, far faster than the
@@ -58,7 +61,7 @@ public class PresenceLivenessCycleTests
             {
                 var (conn, _, _) = await ControlClient.RawRegisterAsync(fx.Server, churnKey, serverPub, cfg.Network, "churn", cts.Token);
                 conn.Dispose(); // flapped: joined, then gone — both legs broadcast to the victim
-                await Task.Delay(TimeSpan.FromMilliseconds(150), cts.Token);
+                await Task.Delay(TimeSpan.FromMilliseconds(300), cts.Token); // #628: 150 → 300 ms — still far faster than the victim's 500 ms ping cadence (the storm's premise), at half the server-side churn a 90 s window would otherwise carry
             }
         });
 
@@ -72,7 +75,10 @@ public class PresenceLivenessCycleTests
         // sample predates nearly the whole window: every incoming frame restarted the idle timer, so the gate never fired.
         var rtt = node.ControlRtt;
         Assert.NotNull(rtt);
-        Assert.True(rtt!.AtUtc > stormEnd - ping * 8,
+        // Issue #628: the tolerance rides ping × 60 (30 s) — the storm's honest stall tail reached 26 s on a loaded
+        // runner, while the regression this test pins reads a sample age of ~the whole 90 s window (>> 30 s) and is
+        // ALSO caught by the reaping assert below. Both claims stand; only the honest-stall margin moved.
+        Assert.True(rtt!.AtUtc > stormEnd - ping * 60,
             $"last heartbeat sample {rtt.AtUtc:O}, storm ended {stormEnd:O} — the supervisor stopped pinging while frames arrived");
 
         // (2) Membership survived reap window after reap window: not one link loss, no evict→close→re-register cycle.

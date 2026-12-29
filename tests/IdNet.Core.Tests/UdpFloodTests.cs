@@ -35,7 +35,11 @@ public class UdpFloodTests
     public async Task Spray_From_Fresh_Ports_Of_One_Source_Is_Guarded_Before_The_Trial_Honest_Member_Keeps_Working()
     {
         await using var fx = MeshServerFixture.Create(floodGuard: TrialsBurstFive());
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        // Issue #628: the two answer windows below ride 15 s instead of 3 s, and the guarded-count wait a 17 s
+        // ceiling — one honest UDP round trip through the server's trial path rides the runner's thread pool, and a
+        // full-suite run's contention can hold the answer past a 3 s window once (observed: Assert.NotNull null).
+        // The windows only bound how long a real defect takes to surface; the 60 s cts still caps the whole test.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
 
         // An honest member on the default loopback: register, then a first WhoAmI (one cold trial) answered and hot-mapped.
         var (conn, reg, _, kp) = await ControlClient.RegisterAsync(fx, "honest-udp", cts.Token);
@@ -43,7 +47,7 @@ public class UdpFloodTests
         using var sock = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
         var ep = new IPEndPoint(IPAddress.Loopback, fx.Server.UdpPort);
         await sock.SendAsync(conn.SealDatagram(UdpType.WhoAmI, kp.Id, [], []), ep, cts.Token); // a fresh seal each time — the session's replay window drops identical datagrams
-        var reply = await ReceiveWithinAsync(sock, TimeSpan.FromSeconds(3), cts.Token);
+        var reply = await ReceiveWithinAsync(sock, TimeSpan.FromSeconds(15), cts.Token);
         Assert.NotNull(reply);
         Assert.True(conn.TryOpenDatagram(reply!, out var env), "the WhoAmIResp must open under the member's own session");
         Assert.Equal(UdpType.WhoAmIResp, env.Type);
@@ -58,11 +62,11 @@ public class UdpFloodTests
             await flood.SendAsync(garbage, ep, cts.Token);
         }
 
-        await ControlClient.WaitUntilAsync(() => fx.Server.Flood.UdpTrialGuarded >= 35, cts.Token);
+        await ControlClient.WaitUntilAsync(() => fx.Server.Flood.UdpTrialGuarded >= 35, cts.Token, 15_000);
 
         // The honest hot path is untouched by the spray: WhoAmI answers again without consuming any budget.
         await sock.SendAsync(conn.SealDatagram(UdpType.WhoAmI, kp.Id, [], []), ep, cts.Token);
-        var reply2 = await ReceiveWithinAsync(sock, TimeSpan.FromSeconds(3), cts.Token);
+        var reply2 = await ReceiveWithinAsync(sock, TimeSpan.FromSeconds(15), cts.Token);
         Assert.NotNull(reply2);
         Assert.True(conn.TryOpenDatagram(reply2!, out var env2)); // hot mapping answered it — no bucket consulted (AC 4)
         var guardedNow = fx.Server.Flood.UdpTrialGuarded;

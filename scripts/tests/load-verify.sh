@@ -12,7 +12,8 @@
 #   busy-loops    CPU burners to hold under load (default: one per core, nproc)
 #
 # Environment overrides: LOAD_VERIFY_RUNS, LOAD_VERIFY_BUSY, LOAD_VERIFY_FILTER (the dotnet test
-# --filter; defaults to the six rebuilt timing families). Unlike the *.test.sh harnesses this is NOT
+# --filter; defaults to the six rebuilt timing families), LOAD_VERIFY_PROJECTS (the space-separated test
+# projects; defaults to the three the six families live in). Unlike the *.test.sh harnesses this is NOT
 # hermetic and NOT part of run-all.sh — it runs the real suite under real load, so CI invokes it only
 # where a load-determinism gate is wanted. Prints PASS/FAIL per run; exits non-zero when any run fails.
 
@@ -27,7 +28,9 @@ BUSY="${2:-${LOAD_VERIFY_BUSY:-$CORES}}"
 FILTER="${LOAD_VERIFY_FILTER:-FullyQualifiedName~HeartbeatClock|FullyQualifiedName~BackupService|FullyQualifiedName~ControlLinkLossOverlay|FullyQualifiedName~DesiredConnectionSupervisor|FullyQualifiedName~EngineConnectFailure|FullyQualifiedName~MeshLiveness}"
 # The six rebuilt timing families live in three test projects after the #621 per-project split: HeartbeatClock and
 # MeshLiveness in IdNet.Core.Tests, BackupService in IdNet.Server.Tests, the rest in IdNet.Client.Core.Tests.
-PROJECTS=(tests/IdNet.Core.Tests tests/IdNet.Server.Tests tests/IdNet.Client.Core.Tests)
+# LOAD_VERIFY_PROJECTS overrides the project list (space-separated) — issue #628's five observed flakes live in
+# IdNet.Client.Linux.Tests and IdNet.Client.OpenWrt.Tests too, so verifying them under this harness names those projects.
+read -ra PROJECTS <<< "${LOAD_VERIFY_PROJECTS:-tests/IdNet.Core.Tests tests/IdNet.Server.Tests tests/IdNet.Client.Core.Tests}"
 
 # ---- build once so every run measures the test, not the compile ------------------------------------
 for proj in "${PROJECTS[@]}"; do

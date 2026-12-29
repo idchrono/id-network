@@ -68,7 +68,7 @@ public class LanDirectPathTests
     [Fact]
     public async Task Dual_Copy_Pins_On_First_Authenticated_Frame_Then_Goes_Direct_Only()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60)); // #628: must outlast the drive/pin phases plus the 17 s direct-counter ceiling below
         await using var fx = MeshServerFixture.Create();
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
@@ -108,7 +108,11 @@ public class LanDirectPathTests
         Assert.Equal("lan-pinned", System.Text.Encoding.UTF8.GetString(back[20..]));
 
         Assert.Equal(relayBefore, b.UdpFramesSent); // not one relayed frame while pinned
-        Assert.True(b.DirectFramesSent > directBefore);
+        // Issue #628: the direct counter increments AFTER the send's await (TrySendDirectAsync — the kernel took the
+        // datagram inside SendAsync, so delivery to A can precede the incrementing continuation under a starved pool;
+        // observed: the frame arrived, the one-shot read still saw the old count). Wait for the outcome instead — a
+        // product that never counts still fails the wait; the claim (the pinned frame left on the LAN line) is unchanged.
+        await WaitUntilAsync(() => b.DirectFramesSent > directBefore, 15_000); // 17 s ceiling: one continuation's landing
         Assert.Contains("direct tx=", a.FormatStatsHeartbeat(tcp: false)); // the heartbeat carries the LAN line
     }
 

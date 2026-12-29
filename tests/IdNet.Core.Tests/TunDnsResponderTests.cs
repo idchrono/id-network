@@ -167,13 +167,19 @@ public class TunDnsResponderTests
         server.UdpAct = (query, _) => DnsWire.TryParseQuery(query, out var id, out var name, out var qtype, out bool _)
             ? DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, true, 45, IPAddress.Parse("198.51.100.9"))
             : null;
+        // Issue #628: the responder answers each query off the reader thread, and DnsForwarder builds its
+        // PlainDnsClient ONCE (ctor) — stateless per query, one socket per dial through the protect() seam. The two
+        // forwards below (foreign.example, then the plain address) therefore run CONCURRENTLY on that one client and
+        // both call protectSocket; the collection rides a lock — a plain List lost one of the two Adds under the
+        // full-suite storm (the count read 1, not 2, while both answers landed).
         var protectedSockets = new List<System.Net.Sockets.Socket>();
+        var protectGate = new object();
         var plainEp = new IPEndPoint(IPAddress.Loopback, server.Port);
         var forwarder = new DnsForwarder(
             [new DnsForwarder.Provider($"127.0.0.1:{server.Port}", [IPAddress.Loopback], plainEp)],
             null,
             (p, d) => p.Endpoint is { } ep
-                ? new PlainDnsClient(ep, TimeSpan.FromSeconds(2), retries: 0, useSocketMark: false, d, protectSocket: s2 => { protectedSockets.Add(s2); return true; })
+                ? new PlainDnsClient(ep, TimeSpan.FromSeconds(2), retries: 0, useSocketMark: false, d, protectSocket: s2 => { lock (protectGate) { protectedSockets.Add(s2); } return true; })
                 : throw new InvalidOperationException("no DoH client in this shape"));
 
         var peers = new List<MeshPeer> { new("aa", "Alice PC", "100.64.0.10", false, "1.0") };

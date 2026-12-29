@@ -499,7 +499,11 @@ public class PerClientKeyTests
         await using var _fx = fx;
 
         using var conn = await ControlClient.SendRawAsync(fx.Server, [], CancellationToken.None); // connect, then nothing
-        Assert.Equal(0, await ControlClient.ReadUntilClosedAsync(conn, timeoutMs: 10_000));
+        // Issue #628: 35 s (was 10 s) — the server's first-frame timer callback and the handler's close ride the
+        // runner's thread pool, and a storm-stalled handler can hold the silent close past the old window (observed);
+        // the budget only bounds how long a real defect takes to surface — a server that never closes still fails the
+        // read, and the log line below is enqueued synchronously before the close, so it is already in the queue here.
+        Assert.Equal(0, await ControlClient.ReadUntilClosedAsync(conn, timeoutMs: 35_000));
         Assert.True(await WaitForLogAsync(log, "no first frame within 1s"));
     }
 

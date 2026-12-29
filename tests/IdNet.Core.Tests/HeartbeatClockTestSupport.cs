@@ -18,7 +18,13 @@ internal static class HeartbeatClockTestSupport
     internal static async Task AssertLinkSurvivesStep(TimeSpan step, bool memberJoinsAfterStep)
     {
         var ping = TimeSpan.FromMilliseconds(500); // Options.PingInterval test knob — production cadence is 15 s
-        var presenceTimeout = TimeSpan.FromSeconds(10); // production reaper: 45 s — 10 s stays a fast, meaningful detector
+        // Issue #628: 30 s (was 10 s) — the node pings on its OWN (real) clock, and a loaded run's thread-pool
+        // contention can starve a ping past the presence window, which reaps the member for real (monotonic
+        // silence), drops the link and breaks the settle. 30 s keeps both defect catches: a wall-clock reaper's
+        // ~timeout/3 sweep (~10 s) still evicts within the first sweep after the step, and a defect that stops
+        // pings still evicts (30 s of silence) inside the observed window — only a runner stalled >30 s slips
+        // through, and that is the environment, not the product.
+        var presenceTimeout = TimeSpan.FromSeconds(30); // production reaper: 45 s — 30 s stays a meaningful detector
         await using var fx = MeshServerFixture.Create(presenceTimeout: presenceTimeout);
         var (tun, _) = LoopbackTun.CreatePair();
         await using var node = fx.Node(tun, with: o => o with { PingInterval = ping });
@@ -28,7 +34,7 @@ internal static class HeartbeatClockTestSupport
         var linkLost = new ConcurrentQueue<string>();
         node.LinkLost += e => linkLost.Enqueue($"{e.Reason}: {e.Detail}");
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(150)); // the settle window alone is 2×30 s + the load floor; a loaded start and the joiner registration must fit inside it
         await node.StartAsync(cts.Token);
         Assert.Contains(fx.Server.SnapshotMembers(), m => m.NodeIdHex == node.NodeIdHex);
 
@@ -58,7 +64,7 @@ internal static class HeartbeatClockTestSupport
     /// supervisor just handled a pong — and returns its stamp.</summary>
     private static async Task<DateTime?> NextHeartbeatSampleAsync(MeshNode node, DateTime? previous, CancellationToken ct)
     {
-        await Wait.UntilAsync(() => node.ControlRtt?.AtUtc is { } at && at != previous, TimingBudget.Beat(3000), ct); // two heartbeat rounds at the 500 ms test cadence — the 60 s test cts bounds it either way
+        await Wait.UntilAsync(() => node.ControlRtt?.AtUtc is { } at && at != previous, TimingBudget.Beat(3000), ct); // two heartbeat rounds at the 500 ms test cadence — the test cts bounds it either way
         return node.ControlRtt!.AtUtc;
     }
 

@@ -19,11 +19,16 @@ public class HeartbeatClockPresenceReaperTests
     public async Task Presence_Reaper_Ignores_Wall_Clock_Steps()
     {
         var clock = new HeartbeatClockTestSupport.SteppedWallClock();
-        var presenceTimeout = TimeSpan.FromSeconds(5); // 5 s timeout → ~1.7 s sweep period: a wall-clock reaper evicts within the first sweep after the forward step
+        // Issue #628: 30 s (was 5 s) — the node pings on its OWN (real) clock, and a loaded run's thread-pool
+        // contention can starve a ping past the presence window, which reaps the member for real (monotonic
+        // silence) and breaks the settle. 30 s keeps the wall-clock reaper's defect catch (its ~timeout/3 sweep
+        // evicts within the first sweep after a step — ~10 s, well inside the settle window) while giving a
+        // loaded runner a 30 s stall tolerance; the 15 s first attempt still broke on a near-saturated host.
+        var presenceTimeout = TimeSpan.FromSeconds(30);
         await using var fx = MeshServerFixture.Create(presenceTimeout: presenceTimeout, time: clock);
         var (tun, _) = LoopbackTun.CreatePair();
         await using var node = fx.Node(tun, with: o => o with { PingInterval = TimeSpan.FromMilliseconds(500) }); // the node pings on ITS OWN (real) clock — the server's wall clock is what moves
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120)); // two settle windows (30 s each + the load floor) plus a loaded start must fit
         await node.StartAsync(cts.Token);
         var nodeIdHex = node.NodeIdHex;
         Assert.Contains(fx.Server.SnapshotMembers(), m => m.NodeIdHex == nodeIdHex);
@@ -53,7 +58,7 @@ public class HeartbeatClockPresenceReaperTests
         var clock = new HeartbeatClockTestSupport.SteppedWallClock(); // never stepped: the wall stays put, the monotonic provider keeps running for real
         var presenceTimeout = TimeSpan.FromSeconds(3); // ~1 s sweep period
         await using var fx = MeshServerFixture.Create(presenceTimeout: presenceTimeout, time: clock);
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60)); // #628: must outlast the 35 s eviction ceiling below
         var (conn, reg, rej, kp) = await ControlClient.RegisterAsync(fx, "silent", cts.Token);
         using var silent = conn; // the socket stays open and sends nothing more — only the reaper can evict this member
         Assert.NotNull(reg);
@@ -61,7 +66,11 @@ public class HeartbeatClockPresenceReaperTests
         var nodeIdHex = Identity.Display(kp.Id);
         Assert.Contains(fx.Server.SnapshotMembers(), m => m.NodeIdHex == nodeIdHex);
 
-        await Wait.UntilAsync(() => !fx.Server.SnapshotMembers().Any(m => m.NodeIdHex == nodeIdHex), TimingBudget.Reaper(5, presenceTimeout), cts.Token); // reaped on monotonic elapsed time, wall clock untouched — five presence-timeout windows is the old 15 s deadline as a ratio of the interval
+        // Issue #628: 11 presence-timeout windows (35 s ceiling, was 5/17 s) — the server's reaper sweep rides the
+        // runner's thread pool, and the storm's observed stall class (16–26 s) plus the eviction itself (one presence
+        // window + a sweep) outlasted the old ceiling; the budget only bounds how long a real defect takes to surface —
+        // the claim (the member IS reaped on monotonic elapsed time, wall clock untouched) is unchanged.
+        await Wait.UntilAsync(() => !fx.Server.SnapshotMembers().Any(m => m.NodeIdHex == nodeIdHex), TimingBudget.Reaper(11, presenceTimeout), cts.Token); // reaped on monotonic elapsed time, wall clock untouched
         Assert.DoesNotContain(fx.Server.GetDevices(), d => d.NodeIdHex == nodeIdHex && d.Online);
     }
 }

@@ -95,7 +95,7 @@ public class MeshNodeConnectLeakTests
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var held = new TaskCompletionSource<TcpClient>(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90)); // #628: the product's 10 s register-timeout conversion (ControlPlaneLink) rides the thread pool; a storm-starved continuation can land it past a 30 s cts, which would surface as OCE instead of the expected TimeoutException — widen so the product's timeout fires first
         _ = Task.Run(async () => // accept, take m1, then go silent — the middlebox black hole
         {
             try

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using IdNet.Core.Coordination;
 using IdNet.Core.Mesh;
 using IdNet.Core.Tun;
 using Xunit;
@@ -55,7 +56,14 @@ public class SessionSoakTests
     public async Task Relayed_Load_Survives_Repeated_Rekeys_Without_Loss(DataTransport transport)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(300)); // #617 follow-up: the ceiling outlasts every wait below (the tail drain widened to 240 s) — a loaded box must not cancel the soak mid-stream
-        await using var fx = MeshServerFixture.Create(); // ephemeral ports — fixed ones collide with live instances/parallel runs
+        // Issue #628: the server's rekey admission budget is sized for the production 5-min cadence (2/min + burst 4 per
+        // session) — this soak's deliberate 400 ms cadence (150/min) spends the burst after ~4 rekeys, the next rekey-init
+        // is refused (session kept, no rekey-ok), and the client then waits the FULL RekeyTimeout before reconnecting. A
+        // healthy drain finishes before that fuse burns; a loaded one slows past it, the reconnect drops in-flight packets
+        // and the drain stalls short of 10000. The fixture's floodGuard seam exists to size the admission budget to the
+        // test's cadence: admit the soak's rekeys with headroom so the rekey subject of this test actually runs — every
+        // assertion (no loss, no reconnect, rekeys completed) stands, and the rekey budget has its own dedicated tests.
+        await using var fx = MeshServerFixture.Create(floodGuard: new FloodGuardOptions { RekeysPerMinutePerSession = 600, RekeysBurstPerSession = 60 }); // ephemeral ports — fixed ones collide with live instances/parallel runs
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var (tunB, obsB) = LoopbackTun.CreatePair();
         var diags = new List<string>();
@@ -131,9 +139,22 @@ public class SessionSoakTests
             // #554: the catch-up budget is a load-tolerant margin — under load the receive side may need much
             // longer than 10 s to drain a backlog the thread pool is starving; a receiver that cannot keep up
             // AT ALL still fails here.
+            // Issue #628: the allowed LAG is sized to the kernel's UDP receive buffer, not to patience. Both
+            // directions' member→server datagrams share the server's ONE UDP socket buffer (rmem_default —
+            // 212992 B here, ≈130 near-MTU datagrams), so a 200-per-direction lag lets ~450 datagrams (~585 KB,
+            // 2.7× the buffer) pile up whenever a loaded run starves the read loops for even a second — and UDP
+            // has no flow control: the kernel tail-drops the excess SILENTLY (the Tcp arm of this theory passed
+            // for exactly that reason — TCP turns the stall into backpressure, and its 1024-frame send queue is
+            // 10× the backlog). The drops land INSIDE the old tolerance, so no pacing checkpoint ever saw them
+            // and the tail drain then waited out its 240 s for packets that no longer existed (observed on a
+            // full-suite run: Udp short 40/186 while rekeys still flowed every 400 ms — the nodes healthy, the
+            // packets gone). A 16-packet lag keeps the worst-case pile-up (2 × (16 + the 20 packets written
+            // between checkpoints) ≈ 82 datagrams ≈ 139 KB) inside the buffer with room to spare, so the paced
+            // regime this test claims is the regime that actually runs; the 60 s catch-up budget still fails a
+            // receiver that cannot keep up at all.
             if (i % (Burst * 4) == 0)
             {
-                await WaitUntilAsync(() => Count(gotB, "ab-") >= i - 200 && Count(gotA, "ba-") >= i - 200, 60_000,
+                await WaitUntilAsync(() => Count(gotB, "ab-") >= i - 16 && Count(gotA, "ba-") >= i - 16, 60_000,
                     () => $"stream keeps up at {i} (A->B {Count(gotB, "ab-")}, B->A {Count(gotA, "ba-")}); diags:\n" + Diags());
                 await Task.Delay(5, cts.Token);
             }

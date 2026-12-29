@@ -18,13 +18,16 @@ public class RekeyFloodTests
     };
 
     /// <summary>One rekey attempt on a sealed session: true when a rekey-ok answered (client keys switched accordingly — the
-    /// SessionRekeyTests.RawRekeyAsync shape), false when nothing came back within 400 ms (the budget-refusal posture).</summary>
+    /// SessionRekeyTests.RawRekeyAsync shape), false when nothing came back within the window (the budget-refusal posture).
+    /// Issue #628: the window rides 2 s instead of 400 ms — a full-suite run's contention can hold an ACCEPTED rekey's
+    /// ok past 400 ms, which would misread it as a refusal; a refused rekey never answers, so the wider window costs
+    /// only the wait.</summary>
     private static async Task<bool> TryRekeyAsync(ControlSession session, KeyPair kp, byte[] serverPub, CancellationToken ct)
     {
         var initiator = ControlSession.BeginRekey(kp.Private, serverPub);
         await ControlFraming.WriteAsync(session, new RekeyInit { M1 = Convert.ToBase64String(initiator.Message1) }, ct);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(400);
+        timeout.CancelAfter(2_000);
         try
         {
             while (true)
@@ -52,7 +55,7 @@ public class RekeyFloodTests
     {
         await ControlFraming.WriteAsync(session, new ControlPing(), ct);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        timeout.CancelAfter(TimeSpan.FromSeconds(15)); // #628: 5 s → 15 s — a loaded runner can hold the pong past a 5 s window once (observed: the test's cts firing mid-read)
         while (true)
         {
             var msg = await ControlFraming.ReadAsync(session, timeout.Token);
@@ -70,7 +73,7 @@ public class RekeyFloodTests
     public async Task Rekey_Spam_Is_Refused_While_The_Session_Stays_Live_On_Current_Keys()
     {
         await using var fx = MeshServerFixture.Create(floodGuard: RekeysPerMinute(1, burst: 3));
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60)); // #628: the rekey/pong windows below widened for a loaded runner — the cts must outlast their sum
         var (conn, reg, _, kp) = await ControlClient.RegisterAsync(fx, "rekeyer", cts.Token);
         Assert.NotNull(reg);
         var session = (ControlSession)conn.GetStream();
@@ -96,7 +99,7 @@ public class RekeyFloodTests
         // Spec #236: the --flood-guard flag is gone — production defaults are the only posture. The default per-session
         // rekey budget (burst 4) absorbs a legitimate burst and refuses the spam beyond it, keeping the session live.
         await using var fx = MeshServerFixture.Create();
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60)); // #628: the rekey/pong windows below widened for a loaded runner — the cts must outlast their sum
         var (conn, reg, _, kp) = await ControlClient.RegisterAsync(fx, "rekeyer-default", cts.Token);
         Assert.NotNull(reg);
         var session = (ControlSession)conn.GetStream();

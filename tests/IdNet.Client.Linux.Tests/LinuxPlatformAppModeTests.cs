@@ -22,7 +22,12 @@ namespace IdNet.Tests;
 /// watcher (per-scope rules flushed) before the app chains go. The host's provider answers per the SESSION's route mode — a
 /// stored-mode switch mid-session never flips a live session. Plan traffic-rules-app-groups: tunnel and "this device" apps are both
 /// marked (their own values), "this device" alone turns app mode on, and the
-/// flow hook reads an app's node back from its SNAT slot port.</summary>
+/// flow hook reads an app's node back from its SNAT slot port.
+/// [Collection("engine-shared")]: the #451/#148 warning counts below diff the process-wide AppLog ring, and the lane's
+/// level-movers flip the process-wide MinimumLevel to Error mid-run — which drops a product Warn line at the ring gate
+/// before the delta can see it (issue #628's Stale_Prio100 / ip6tables flakes). Serialized with them (spec #617 split;
+/// xUnit allows one collection per class).</summary>
+[Collection("engine-shared")]
 public sealed class LinuxPlatformAppModeTests : IDisposable
 {
     private const string Iface = "idnet0";

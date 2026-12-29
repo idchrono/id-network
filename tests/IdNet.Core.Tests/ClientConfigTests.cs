@@ -428,8 +428,12 @@ public class ClientConfigTests
     public async Task Fetch_Private_Http_And_The_Override_Keep_Working_As_Today()
     {
         using var s = new LoopbackServer(_ => (200, JoinCfgJson()));
-        Assert.Equal("c-abc123", (await ClientConfig.FetchAsync(s.Prefix + "cfg.json")).ClientId); // loopback http: unchanged
-        Assert.Equal("c-abc123", (await ClientConfig.FetchAsync(s.Prefix + "cfg.json", allowInsecureHttp: true)).ClientId); // override: fetches anyway
+        // Issue #628: an explicit 60 s budget — this test's claim is the GUARD's behaviour (loopback http fetches
+        // without the override, the override fetches anyway), not the product's 20 s default; under a full-suite
+        // run's thread-pool contention the in-process loopback server's answer can lag past that default (observed:
+        // "fetching the config timed out after 20s"). The budget only bounds how long a real defect takes to surface.
+        Assert.Equal("c-abc123", (await ClientConfig.FetchAsync(s.Prefix + "cfg.json", timeout: TimeSpan.FromSeconds(60))).ClientId); // loopback http: unchanged
+        Assert.Equal("c-abc123", (await ClientConfig.FetchAsync(s.Prefix + "cfg.json", timeout: TimeSpan.FromSeconds(60), allowInsecureHttp: true)).ClientId); // override: fetches anyway
     }
 
     [Fact]

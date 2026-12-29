@@ -21,18 +21,28 @@ internal sealed class FakePlainDnsServer : IDisposable
 
     public FakePlainDnsServer()
     {
-        _tcp = new TcpListener(IPAddress.Loopback, 0);
-        _tcp.Start();
-        Port = ((IPEndPoint)_tcp.LocalEndpoint).Port;
-        _udp = new UdpClient(AddressFamily.InterNetwork);
-        try
+        // Issue #628: reserve→bind under parallelism — the OS-assigned port can be taken between this
+        // reservation and the UDP bind below (a parallel test's socket wins the gap), giving "Address
+        // already in use"; the old contract died on the first collision ("a test rerun clears it"). Each
+        // collision now re-reserves a fresh port, bounded so a genuinely exhausted range cannot loop
+        // forever; after the bound the original error shape (dispose + rethrow) still surfaces.
+        for (var attempt = 0; ; attempt++)
         {
-            _udp.Client.Bind(new IPEndPoint(IPAddress.Loopback, Port)); // same port on both transports, like a real server
-        }
-        catch (SocketException)
-        {
-            Dispose();
-            throw; // the OS gave TCP a port UDP just took — a test rerun clears it
+            _tcp = new TcpListener(IPAddress.Loopback, 0);
+            _tcp.Start();
+            Port = ((IPEndPoint)_tcp.LocalEndpoint).Port;
+            _udp = new UdpClient(AddressFamily.InterNetwork);
+            try
+            {
+                _udp.Client.Bind(new IPEndPoint(IPAddress.Loopback, Port)); // same port on both transports, like a real server
+                break;
+            }
+            catch (SocketException)
+            {
+                if (attempt >= 9) { Dispose(); throw; }
+                _udp.Dispose(); // the gap was taken — release both reservations…
+                _tcp.Stop();    // …and reserve a fresh port
+            }
         }
 
         _ = Task.Run(UdpLoop);
