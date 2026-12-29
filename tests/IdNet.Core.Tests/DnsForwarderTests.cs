@@ -41,7 +41,7 @@ public class DnsForwarderTests
     private static void Dead(FakeProvider p, string message = "provider down") =>
         p.Act = (_, _) => Task.FromException<HttpResponseMessage>(new HttpRequestException(message));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Breaker_Open_Words_One_Log_Line_And_Skipping_Adds_Nothing()
     {
         var clock = new FakeClock();
@@ -111,7 +111,7 @@ public class DnsForwarderTests
         return (fwd, doh);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Mixed_list_plain_slot_answers_first_the_DoH_slot_stays_idle()
     {
         using var server = new FakePlainDnsServer();
@@ -131,7 +131,7 @@ public class DnsForwarderTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Mixed_list_plain_timeout_fails_the_same_query_over_to_DoH_without_an_error_event()
     {
         using var server = new FakePlainDnsServer(); // silence — the plain slot times out
@@ -150,7 +150,7 @@ public class DnsForwarderTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Mixed_list_two_plain_failures_open_the_plain_breaker_exactly_like_a_DoH_one()
     {
         using var server = new FakePlainDnsServer(); // silence
@@ -178,7 +178,7 @@ public class DnsForwarderTests
 
     private static byte[] Query(ushort id, string name = "example.com") => DnsWire.BuildQuery(id, name, DnsWire.TypeA);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Failover_timeout_on_provider_1_answers_from_provider_2_without_an_error_event()
     {
         var clock = new FakeClock();
@@ -210,7 +210,7 @@ public class DnsForwarderTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Cooldown_two_failures_open_skips_without_dialing_probe_closes_and_resets()
     {
         var clock = new FakeClock();
@@ -261,7 +261,7 @@ public class DnsForwarderTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Cooldown_failure_doubles_the_window_up_to_the_five_minute_cap()
     {
         var clock = new FakeClock();
@@ -286,7 +286,7 @@ public class DnsForwarderTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task SingleFlight_twenty_concurrent_identical_queries_cost_one_upstream_request_and_keep_their_ids()
     {
         var clock = new FakeClock();
@@ -322,7 +322,7 @@ public class DnsForwarderTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task SingleFlight_different_names_do_not_block_each_other()
     {
         var clock = new FakeClock();
@@ -353,7 +353,7 @@ public class DnsForwarderTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Aggregate_error_fires_once_per_exhausted_query_carrying_the_last_failure()
     {
         var clock = new FakeClock();
@@ -392,7 +392,7 @@ public class DnsForwarderTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Garbage_query_is_dropped_without_touching_providers_or_stats()
     {
         var clock = new FakeClock();
@@ -407,7 +407,7 @@ public class DnsForwarderTests
 
     // ---- cache (task 03) ------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Cache_second_identical_query_answered_from_cache_with_age_adjusted_ttl()
     {
         var clock = new FakeClock();
@@ -431,7 +431,7 @@ public class DnsForwarderTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Cache_case_of_the_later_querier_is_echoed_from_a_lowercased_entry()
     {
         var clock = new FakeClock();
@@ -449,7 +449,7 @@ public class DnsForwarderTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Cache_stored_ttl_is_capped_at_3600()
     {
         var clock = new FakeClock();
@@ -471,7 +471,7 @@ public class DnsForwarderTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Cache_nxdomain_negative_cached_for_30s_and_never_stale_served()
     {
         var clock = new FakeClock();
@@ -500,7 +500,7 @@ public class DnsForwarderTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Stale_serves_only_within_grace_after_a_total_failure_and_stays_quiet()
     {
         var clock = new FakeClock();
@@ -538,7 +538,7 @@ public class DnsForwarderTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Servfail_and_nodata_are_not_cached()
     {
         var clock = new FakeClock();
@@ -557,7 +557,7 @@ public class DnsForwarderTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Cache_is_an_LRU_bound_by_capacity()
     {
         var clock = new FakeClock();
@@ -586,7 +586,7 @@ public class DnsForwarderTests
 
     // ---- answer integrity (spec #278): id / question must match the query before any hand-off or cache --------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Answer_With_Foreign_Transaction_Id_Is_Dropped_And_The_Next_Provider_Answers()
     {
         var clock = new FakeClock();
@@ -604,7 +604,7 @@ public class DnsForwarderTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Answer_With_Foreign_Question_Name_Is_Dropped()
     {
         var clock = new FakeClock();
@@ -617,7 +617,7 @@ public class DnsForwarderTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Spoofed_Answer_Is_Never_Cached_The_Validated_One_Rides_Above_It()
     {
         var clock = new FakeClock();
@@ -639,7 +639,7 @@ public class DnsForwarderTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Every_Answer_Spoofed_Exhausts_The_List_And_Warns_Naming_The_Provider()
     {
         var clock = new FakeClock();
@@ -677,7 +677,7 @@ public class DnsForwarderTests
         public void Dispose() { }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Black_Holed_List_Returns_Within_The_Total_Deadline_And_Releases_The_Slot()
     {
         // Spec #619 item 4: with every provider black-holed, a forwarded query must not hold its in-flight slot for
@@ -714,7 +714,7 @@ public class DnsForwarderTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Failover_Within_The_Deadline_Still_Answers()
     {
         // The deadline bounds the walk, it does not disable failover: provider 1 fails fast, provider 2 answers

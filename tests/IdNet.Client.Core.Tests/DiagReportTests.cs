@@ -50,7 +50,7 @@ public class DiagReportTests
 
     private static LogEntry Log(LogLevel level, DateTime at, string message) => new(at, level, message);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Golden_Sections_In_Order_With_Counters_And_Run_And_Log_Filtering()
     {
         var run = new DiagRunReport("r1", Now.AddMinutes(-5), 1200,
@@ -94,7 +94,7 @@ public class DiagReportTests
         Assert.DoesNotContain("some debug noise", doc, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void No_Run_Yet_And_No_Resolver_Stay_Honest_Not_Broken()
     {
         var doc = DiagReportBuilder.Build(Input(stats: new StatsSnapshot(0, 0, null, null!, [], [], Dns: null)));
@@ -103,7 +103,7 @@ public class DiagReportTests
         Assert.Contains("effective: dns-forwarding (no live resolver", doc, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Logs_Section_Is_Capped_And_Announces_Truncation()
     {
         // ~600 KiB of warn lines: only the newest fit under the 256 KiB budget; the older tail is announced, never silent.
@@ -121,7 +121,7 @@ public class DiagReportTests
         Assert.DoesNotContain("warn 3999", logBlock, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Secrets_In_Non_Whitelisted_Corners_Never_Reach_The_Document()
     {
         const string planted = "secret-token-9f8e7d6c";
@@ -137,7 +137,7 @@ public class DiagReportTests
         Assert.DoesNotContain(planted, doc, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Heartbeats_Come_From_The_Busiest_Warn_Hour_And_Are_Limited()
     {
         var quiet = Enumerable.Range(0, 10).Select(i => Log(LogLevel.Debug, Now.AddHours(-6).AddMinutes(i), "stats: quiet hour")).ToList();
@@ -153,13 +153,13 @@ public class DiagReportTests
         Assert.Contains("stats: loud 8", logBlock, StringComparison.Ordinal); // the NEWEST of the busiest hour survive
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void FileName_Carries_Utc_Stamp_And_Extension()
     {
         Assert.Equal("idnet-diag-20261113T120000Z.md", DiagReportBuilder.FileName(Now));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Cli_Usage_Grows_The_Report_Line()
     {
         var usage = CliUsage.For("idnet", "test tagline", includeRun: false);

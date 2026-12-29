@@ -23,7 +23,7 @@ public class OldServerFramesTests
         Artifacts = new Dictionary<string, string> { ["linux-x64"] = new string('e', 64) },
     };
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Registration_With_Update_Fields_And_A_Later_Update_Notify_Parse_Without_Error()
     {
         await using var fx = MeshServerFixture.Create();

@@ -127,7 +127,7 @@ public class TunDnsResponderTests
         await Wait.UntilAsync(() => { lock (sink.All) { return sink.All.Count >= expected; } }, TimingBudget.Beat(500));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Query_Burst_Logs_No_Per_Query_Success_Lines()
     {
         // plan log-levels-serilog (task 08): successful answers (zone, DoH, pinned provider) are never logged per query.
@@ -146,7 +146,7 @@ public class TunDnsResponderTests
         Assert.Empty(diag);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Failure_Burst_Logs_One_Throttled_Line()
     {
         var sink = new Sink();
@@ -160,7 +160,7 @@ public class TunDnsResponderTests
         Assert.Contains("SERVFAIL (DoH failed", line);
     }
 
-    [Fact] // plan dns-forwarding #135: a mixed list answers foreign names on the PLAIN transport, protect() and all
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // plan dns-forwarding #135: a mixed list answers foreign names on the PLAIN transport, protect() and all
     public async Task Mixed_List_Plain_Entry_Answers_On_Protected_Sockets_And_Pins_Stay_Explicit()
     {
         using var server = new FakePlainDnsServer();
@@ -246,7 +246,7 @@ public class TunDnsResponderTests
         return (src, dst, pkt.AsSpan(ihl + 8, len).ToArray());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryParseDnsQuery_Extracts_The_Source_And_The_Raw_Query()
     {
         var query = DnsWire.BuildQuery(0xABCD, "example.com", DnsWire.TypeA);
@@ -258,7 +258,7 @@ public class TunDnsResponderTests
         Assert.Equal(query, payload);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(6, 0)]   // TCP (the mesh's own traffic)
     [InlineData(17, 80)] // UDP, but not the DNS port
     public void TryParseDnsQuery_Rejects_Non_Dns_Packets(int ipProto, int dport)
@@ -270,7 +270,7 @@ public class TunDnsResponderTests
         Assert.False(TunIp.TryParseDnsQuery(pkt, out _, out _));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryParseDnsQuery_Rejects_Dns_Bound_For_Anywhere_Else()
     {
         var pkt = QueryPacket(new IPEndPoint(IPAddress.Parse("192.168.1.50"), 5353), DnsWire.BuildQuery(1, "example.com", DnsWire.TypeA));
@@ -278,7 +278,7 @@ public class TunDnsResponderTests
         Assert.False(TunIp.TryParseDnsQuery(pkt, out _, out _));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void BuildResponse_Ip_And_Udp_Checksums_Verify()
     {
         var r = DnsWire.BuildResponse(1, "example.com", DnsWire.TypeA, DnsWire.RcodeNoError, true, 60, AnswerIp);
@@ -338,7 +338,7 @@ public class TunDnsResponderTests
         return (id, rcode, name, answers);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Zone_Query_Is_Answered_From_The_Directory()
     {
         var sink = new Sink();
@@ -354,7 +354,7 @@ public class TunDnsResponderTests
         Assert.Equal(IPAddress.Parse("100.64.0.10"), Assert.Single(answers).A);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void An_Unknown_Zone_Device_Is_Nxdomain()
     {
         var sink = new Sink();
@@ -368,7 +368,7 @@ public class TunDnsResponderTests
         Assert.Empty(answers);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Zone_Match_Needs_A_Label_Boundary_Foreign_Lookalikes_Go_Over_Doh()
     {
         var sink = new Sink();
@@ -407,7 +407,7 @@ public class TunDnsResponderTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Query_Storm_Keeps_At_Most_32_Resolutions_In_Flight_And_Counts_The_Drops()
     {
         // spec #321 item 8: a random-subdomain storm from a local app must not spawn one task + one DoH request per
@@ -442,7 +442,7 @@ public class TunDnsResponderTests
         await ControlClient.WaitUntilAsync(() => { lock (sink.All) { return sink.All.Count >= 33; } }, CancellationToken.None, timeoutMs: 10_000); // the slots came back
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Foreign_Name_Goes_Over_Doh()
     {
         var sink = new Sink();
@@ -460,7 +460,7 @@ public class TunDnsResponderTests
         Assert.Single(requests); // the provider really was consulted
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void DoH_Failure_Is_Servfail_With_No_Udp_Fallback()
     {
         // plan dns-two-mode-unification: no plain-UDP upstream machinery exists at all — a provider failure is a
@@ -477,7 +477,7 @@ public class TunDnsResponderTests
         Assert.Empty(answers);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Missing_Provider_Is_Servfail_Too()
     {
         var sink = new Sink();
@@ -491,7 +491,7 @@ public class TunDnsResponderTests
         Assert.Empty(answers);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Pinned_Provider_Host_Is_Answered_From_The_Cache_Without_Touching_Doh()
     {
         var sink = new Sink();
@@ -509,7 +509,7 @@ public class TunDnsResponderTests
         Assert.Empty(requests); // the recursion guard: the provider's own name never goes over DoH
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Pin_Map_Answers_Every_Provider_Host_Not_Just_One()
     {
         // AC (#131): with an ordered multi-provider list the recursion guard must cover EVERY provider host, not
@@ -556,7 +556,7 @@ public class TunDnsResponderTests
         Assert.Equal(AnswerIp, Assert.Single(answers).A); // foreign names keep flowing through the forwarder
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Pinned_Host_Without_A_Cache_Is_Servfail_And_Doh_Is_Skipped()
     {
         // The pre-resolve failed at connect time: fail fast instead of letting the provider's name recurse
@@ -573,7 +573,7 @@ public class TunDnsResponderTests
         Assert.Empty(requests);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Malformed_Dns_Payload_Is_Answered_Formerr()
     {
         var sink = new Sink();
@@ -590,7 +590,7 @@ public class TunDnsResponderTests
         Assert.Equal(DnsWire.RcodeFormErr, payload[3] & 0x0F);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Mesh_Traffic_Is_Not_Consumed()
     {
         var sink = new Sink();
@@ -608,7 +608,7 @@ public class TunDnsResponderTests
 
     // ---- the onForwardedAnswer observation hook (plan android-dns-observation #160) -------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Forwarded_Answer_Feeds_The_Observer_With_Name_Ips_And_The_Longest_Ttl()
     {
         var sink = new Sink();
@@ -634,7 +634,7 @@ public class TunDnsResponderTests
         Assert.Equal(99, rec.Ttl);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Zone_And_Pinned_Host_Answers_Never_Feed_The_Observer()
     {
         var sink = new Sink();
@@ -654,7 +654,7 @@ public class TunDnsResponderTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Servfail_And_No_A_Answers_Never_Feed_The_Observer()
     {
         var sink = new Sink();
@@ -684,7 +684,7 @@ public class TunDnsResponderTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task An_Observer_Fault_Still_Delivers_The_Reply()
     {
         var sink = new Sink();
@@ -696,7 +696,7 @@ public class TunDnsResponderTests
         Assert.Equal(AnswerIp.ToString(), ReadFirstA(sink.All[0]).FirstA); // observation is a side channel — the phone's reply is what matters
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Spoofed_Transaction_Id_Never_Reaches_The_Stub()
     {
         // spec #278: the provider answers with a foreign transaction id — the forwarder drops the answer before any

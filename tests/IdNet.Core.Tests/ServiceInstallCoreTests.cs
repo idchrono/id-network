@@ -54,7 +54,7 @@ public class ServiceInstallCoreTests : IDisposable
         TimeoutStopSec = 10,
     };
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Client_unit_matches_the_installers_golden()
     {
         const string expected = """
@@ -84,7 +84,7 @@ public class ServiceInstallCoreTests : IDisposable
         Assert.Equal("/etc/systemd/system/idnet-client-linux.service", SystemdUnit.UnitPath(Client()));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Only_the_server_unit_carries_the_mesh_capability()
     {
         // The embedded mesh node needs CAP_NET_ADMIN; the removed built-in TLS host no longer needs
@@ -98,7 +98,7 @@ public class ServiceInstallCoreTests : IDisposable
         Assert.DoesNotContain("AmbientCapabilities=", client, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Server_unit_carries_the_hardening_and_downloads_environment()
     {
         var unit = SystemdUnit.Render(Server());
@@ -121,7 +121,7 @@ public class ServiceInstallCoreTests : IDisposable
         Assert.DoesNotContain("web-token", unit, StringComparison.OrdinalIgnoreCase);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Unit_arguments_are_quoted_and_percent_escaped()
     {
         var d = Client() with { ExecArgs = ["--config", "https://vpn.example.com/join/a b%c"] };
@@ -131,7 +131,7 @@ public class ServiceInstallCoreTests : IDisposable
         Assert.Contains("ExecStart=/usr/local/bin/idnet-client-linux --config \"https://vpn.example.com/join/a b%%c\"\n", unit, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Environment_values_are_quoted_and_percent_escaped()
     {
         // #441: systemd splits an unquoted Environment= assignment on whitespace and expands % specifiers even inside
@@ -155,14 +155,14 @@ public class ServiceInstallCoreTests : IDisposable
         Assert.Contains("Environment=\"A=b\\\\c\"\n", unit, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Unit_arguments_with_a_backslash_are_quoted()
     {
         // #441: systemd's unescaping eats a lone backslash in an unquoted argument, so a backslash forces quoting too.
         Assert.Equal("\"/srv/a\\\\b\"", SystemdUnit.QuoteArgument("/srv/a\\b"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Control_characters_in_an_environment_entry_are_refused()
     {
         // #441: a CR/LF would end the Environment= line and inject the rest as directives — refuse instead.
@@ -173,7 +173,7 @@ public class ServiceInstallCoreTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Mac_plist_matches_the_installers_golden_and_carries_no_token()
     {
         var d = new ServiceDescriptor
@@ -222,7 +222,7 @@ public class ServiceInstallCoreTests : IDisposable
         Assert.Equal("/Library/LaunchDaemons/network.idnet.mac.plist", LaunchDaemon.PlistPath(d.Name));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Plist_values_are_xml_escaped()
     {
         var d = new ServiceDescriptor
@@ -238,7 +238,7 @@ public class ServiceInstallCoreTests : IDisposable
         Assert.Contains("<string>https://host/join?a=1&amp;b=&lt;2&gt;</string>", plist, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Secret_file_is_born_0600_and_directory_mode_applies()
     {
         var path = Path.Combine(_dir, "nested", "web.env");
@@ -253,7 +253,7 @@ public class ServiceInstallCoreTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_foreign_tmp_sibling_is_never_deleted_or_reused()
     {
         // #442: the fixed `<path>.tmp` belonged to whoever got there first — another writer's in-flight temp (or a
@@ -271,7 +271,7 @@ public class ServiceInstallCoreTests : IDisposable
         Assert.Equal("partial", File.ReadAllText(foreign)); // …and not this write's to adopt
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Concurrent_writers_of_one_file_never_fail_or_publish_a_torn_document()
     {
         if (!OperatingSystem.IsLinux())
@@ -348,7 +348,7 @@ public class ServiceInstallCoreTests : IDisposable
         Assert.Empty(Directory.GetFiles(_dir, "*.tmp"));     // #442: nothing left behind — every temp was renamed away
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_failed_rename_leaves_no_temp_behind()
     {
         // #442: a directory squatting on the target makes the rename fail — the failure surfaces and the write's own
@@ -362,7 +362,7 @@ public class ServiceInstallCoreTests : IDisposable
         Assert.Empty(Directory.GetFiles(_dir, "*.tmp")); // …and no temp of that write remains
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Copy_executable_copies_and_is_a_noop_onto_itself()
     {
         var source = Path.Combine(_dir, "src", "idnet-client-linux");
@@ -382,7 +382,7 @@ public class ServiceInstallCoreTests : IDisposable
         Assert.True(ServiceFiles.SamePath(target, Path.Combine(_dir, "bin", ".", "idnet-client-linux")));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Production_runner_captures_exit_code_and_streams()
     {
         if (OperatingSystem.IsWindows())

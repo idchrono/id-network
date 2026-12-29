@@ -57,7 +57,7 @@ public class HandshakeFloodTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task M1_Flood_Beyond_The_Budget_Is_Refused_Before_The_DH_Work_Other_Sources_Keep_Working()
     {
         await using var fx = MeshServerFixture.Create(floodGuard: HandshakeBurstThree());

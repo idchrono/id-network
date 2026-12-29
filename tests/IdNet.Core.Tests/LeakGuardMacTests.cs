@@ -18,7 +18,7 @@ public class LeakGuardMacTests
         LanCidrs: ["192.168.1.0/24", "fd00:beef::/64"],
         IncludeIpv6: v6);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Block_IsExactlyTheAllowList_PassesBeforeTheCatchAllBlock()
     {
         Assert.Equal(
@@ -45,7 +45,7 @@ public class LeakGuardMacTests
             PfLeakGuard.Block(Policy()));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Block_WithoutSessionOrV6_SkipsTunLineAndEveryV6Rule()
     {
         var block = PfLeakGuard.Block(Policy(tun: null, v6: false));
@@ -60,7 +60,7 @@ public class LeakGuardMacTests
         Assert.Contains("block drop out quick all", block); // the block is unconditional — that IS the feature
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Strip_LeavesSiblingMarkerPairsByteIdentical()
     {
         var guard = PfLeakGuard.Block(Policy());
@@ -74,7 +74,7 @@ public class LeakGuardMacTests
         Assert.Contains(guard, PfNat.StripBlock(with));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Plan_ReturnsTheGuardAnchor_ItsBlock_AndTheKernelSignatures()
     {
         var policy = Policy();
@@ -106,7 +106,7 @@ public class LeakGuardMacTests
         Assert.DoesNotContain(withoutSession, signature => signature.StartsWith("on ", StringComparison.Ordinal)); // no tunnel → nothing to require
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void RemoveWith_FlushesTheAnchor_AndStripsOnlyTheLegacyGuardBlock()
     {
         var path = Path.Combine(Path.GetTempPath(), "pf-legacy-" + Guid.NewGuid().ToString("N"));
@@ -142,7 +142,7 @@ public class LeakGuardMacTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void RemoveWith_Reads_The_Anchor_Back_And_Reports_Whether_The_Deny_Stands()
     {
         // Spec #349: "removed" is only claimed on the kernel proof — the anchor read-back after the flush must show
@@ -174,10 +174,10 @@ public class LeakGuardMacTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void IsInstalled_OffMacOs_IsHonestFalse() => Assert.False(PfLeakGuard.IsInstalled()); // this host is Linux — the probe must not lie
 
-    [Fact] // plan dns-forwarding #135: one udp+tcp pass line per plain forwarder, before the catch-all block
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // plan dns-forwarding #135: one udp+tcp pass line per plain forwarder, before the catch-all block
     public void Block_PlainForwarders_GetBothProtocols()
     {
         var block = PfLeakGuard.Block(Policy() with { PlainDnsAddresses = [("192.168.1.1", 5300)] });

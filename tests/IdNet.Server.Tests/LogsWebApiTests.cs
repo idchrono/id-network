@@ -39,7 +39,7 @@ public class LogsWebApiTests : IAsyncLifetime
         ServerLog.MinimumLevel = LogLevel.Debug; // spec #236 moved the default floor to warn — these fixtures log at Info.
     }
 
-    public Task InitializeAsync()
+    public ValueTask InitializeAsync()
     {
         _dataDir = Path.Combine(Path.GetTempPath(), $"idnet-logsweb-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_dataDir);
@@ -47,10 +47,10 @@ public class LogsWebApiTests : IAsyncLifetime
         _web = new WebServer(new WebOptions(0, Token, _registry, _clients));
         _web.Start();
         _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(30) };
-        return Task.CompletedTask;
+        return ValueTask.CompletedTask;
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         _http.Dispose();
         await _web.DisposeAsync();
@@ -113,14 +113,14 @@ public class LogsWebApiTests : IAsyncLifetime
 
     // ---- auth (exactly like every other /api route) -----------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Get_Without_A_Token_Is_401()
     {
         using var res = await _http.GetAsync("/api/logs");
         Assert.Equal(HttpStatusCode.Unauthorized, res.StatusCode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Wrong_Bearer_And_Wrong_Query_Token_Are_401_Even_With_Filters()
     {
         using (var badBearer = await _http.SendAsync(new HttpRequestMessage(HttpMethod.Get, "/api/logs")
@@ -135,7 +135,7 @@ public class LogsWebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, q.StatusCode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Query_Token_Fallback_Works_Like_The_Sse_Routes()
     {
         using var res = await _http.GetAsync($"/api/logs?token={Token}"); // ApiResults.Authorized's documented EventSource fallback.
@@ -144,7 +144,7 @@ public class LogsWebApiTests : IAsyncLifetime
 
     // ---- default view: live ring + today's file tail ------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task No_Params_Merges_Ring_And_Today_File_Deduping_Lines_Present_In_Both()
     {
         ServerLog.Initialize(_dataDir);
@@ -168,7 +168,7 @@ public class LogsWebApiTests : IAsyncLifetime
         Assert.Equal("info", dup.GetProperty("level").GetString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Default_View_Serves_The_Newest_Window_And_Flags_Truncation()
     {
         ServerLog.Initialize(_dataDir); // store attached (so Store is set) but never written — the seeded rows below own today.
@@ -200,7 +200,7 @@ public class LogsWebApiTests : IAsyncLifetime
         Assert.Equal(total, Messages(full).Length);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Before_Initialize_Answers_Ring_Only_Without_Touching_A_Directory()
     {
         // No ServerLog.Initialize in this test: Store is null — the endpoint must still answer from the (empty) ring, never touch storage.
@@ -215,7 +215,7 @@ public class LogsWebApiTests : IAsyncLifetime
         Assert.False(File.Exists(Path.Combine(_dataDir, "idnet.db"))); // answering from the ring created no DB file at all.
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Logs_answer_from_the_ring_when_the_store_failed_to_open()
     {
         // Spec #411: the degraded state ServerLogTests pins — Initialize over a non-SQLite idnet.db no longer throws, it stays
@@ -243,7 +243,7 @@ public class LogsWebApiTests : IAsyncLifetime
     private static DateTime On(DateTime day, int h, int mi = 0, int s = 0, int ms = 0) =>
         new(day.Year, day.Month, day.Day, h, mi, s, ms, DateTimeKind.Utc); // an exact UTC instant on a given (day-file) date.
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task From_To_Are_Inclusive_And_Span_Day_Files()
     {
         ServerLog.Initialize(_dataDir); // store attached; nothing logged live, so only the seeded rows from both days exist.
@@ -284,7 +284,7 @@ public class LogsWebApiTests : IAsyncLifetime
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Level_Is_A_Floor()
     {
         ServerLog.Initialize(_dataDir);
@@ -305,7 +305,7 @@ public class LogsWebApiTests : IAsyncLifetime
         Assert.Equal(["l-error"], Messages(onlyErrors));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Debug_Level_Flows_Through_Floor_Set_And_400_Text()
     {
         ServerLog.Initialize(_dataDir);
@@ -335,7 +335,7 @@ public class LogsWebApiTests : IAsyncLifetime
         Assert.Equal("bad 'levels' — expected comma-separated debug|info|warn|error", await Assert400Async("/api/logs?levels=debug,trace"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Q_Is_An_Ordinal_Case_Sensitive_Substring()
     {
         ServerLog.Initialize(_dataDir);
@@ -349,7 +349,7 @@ public class LogsWebApiTests : IAsyncLifetime
         Assert.Equal(["Alpha beta"], Messages(await GetAsync("/api/logs?q=Alph")));     // substring anywhere in the message.
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Malformed_Params_Are_400s_And_Traversal_Shaped_Garbage_Names_No_File()
     {
         ServerLog.Initialize(_dataDir);
@@ -385,7 +385,7 @@ public class LogsWebApiTests : IAsyncLifetime
 
     // ---- phase 2 (log-search-console): levels set / qnot / ci / re ---------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Levels_Is_A_Set_And_Wins_Over_The_Floor()
     {
         ServerLog.Initialize(_dataDir);
@@ -418,7 +418,7 @@ public class LogsWebApiTests : IAsyncLifetime
         Assert.Contains("bad 'levels'", await Assert400Async("/api/logs?levels=warn,,error")); // empty segments are invalid tokens too.
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Qnot_Ci_And_Re_Filter_Messages_As_Documented()
     {
         ServerLog.Initialize(_dataDir);
@@ -436,7 +436,7 @@ public class LogsWebApiTests : IAsyncLifetime
         Assert.Equal(["Alpha beta", "gamma alpha", "PLAIN LOUD"], Messages(await GetAsync("/api/logs?qnot=text"))); // …while plain qnot stays ordinal and only drops "plain text".
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Re_Is_A_Message_Only_Regex_And_Bad_Patterns_Get_400()
     {
         ServerLog.Initialize(_dataDir);
@@ -458,7 +458,7 @@ public class LogsWebApiTests : IAsyncLifetime
         Assert.Contains("invalid regular expression", System.Text.Json.JsonDocument.Parse(await bad.Content.ReadAsStringAsync()).RootElement.GetProperty("error").GetString());
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(@"(a)\1")]           // backreference
     [InlineData("(?=a)b")]          // positive lookahead
     [InlineData("(?<!debug)error")] // negative lookbehind
@@ -479,7 +479,7 @@ public class LogsWebApiTests : IAsyncLifetime
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Bad_Cursor_Limit_And_Sort_Are_400s_With_Established_Wording()
     {
         ServerLog.Initialize(_dataDir);
@@ -505,7 +505,7 @@ public class LogsWebApiTests : IAsyncLifetime
 
     // ---- phase 2: newest-first cursor paging ------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Sort_Newest_Pages_Backward_Without_Dupes_Gaps_While_Appending_Midwalk()
     {
         ServerLog.Initialize(_dataDir); // store attached but never written live — only seeded rows until the mid-walk insert.
@@ -552,7 +552,7 @@ public class LogsWebApiTests : IAsyncLifetime
         Assert.DoesNotContain("pg-late", collected); // never shown: newer than every issued cursor, deliberately not re-read from below.
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Ring_Entry_Lands_Once_On_First_Page_Now_And_Never_On_Cursor_Pages()
     {
         ServerLog.Initialize(_dataDir);
@@ -577,7 +577,7 @@ public class LogsWebApiTests : IAsyncLifetime
         Assert.Equal(["disk-new", "disk-old", "live-head"], all.OrderBy(m => m).ToArray()); // every logical line exactly once across the whole walk — no dupes from the double source, no gaps at the live edge.
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Legacy_Responses_Never_Carry_A_NextCursor_Key()
     {
         ServerLog.Initialize(_dataDir);
@@ -599,7 +599,7 @@ public class LogsWebApiTests : IAsyncLifetime
             .Select(e => $"[{e.GetProperty("tsUtc").GetString()}] [{e.GetProperty("level").GetString()}] {e.GetProperty("message").GetString()}")
             .ToArray(); // the wire's own canonical rendering — equals LogEntry.Render() by contract.
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Download_Streams_Rendered_Lines_Matching_The_Filtered_Query()
     {
         ServerLog.Initialize(_dataDir);
@@ -638,7 +638,7 @@ public class LogsWebApiTests : IAsyncLifetime
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Download_Requires_Auth_Like_Every_Route()
     {
         using var anon = await _http.GetAsync("/api/logs/download");

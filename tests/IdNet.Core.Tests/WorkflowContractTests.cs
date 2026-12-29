@@ -71,7 +71,7 @@ public class WorkflowContractTests
         return lines[(start + 1)..end];
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Ci_verify_requires_the_script_tests_job()
     {
         var lines = ReadWorkflowLines("ci.yml");
@@ -113,7 +113,7 @@ public class WorkflowContractTests
     /// <summary>Spec #621: the dotnet suite runs as a per-project matrix — one job per test project, fail-fast false,
     /// folded into the verify name the ruleset matches. Pins the matrix shape so a future edit cannot silently drop a
     /// project, re-enable fail-fast, or rename the aggregator.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Ci_dotnet_tests_run_the_per_project_matrix()
     {
         var lines = ReadWorkflowLines("ci.yml");
@@ -166,7 +166,7 @@ public class WorkflowContractTests
 
     /// <summary>Spec #621: the release gate runs the whole solution's suite (the ten per-product projects) in one pass,
     /// replacing the old single tests/IdNet.Tests command.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Release_gate_runs_the_solution_suite()
     {
         var lines = ReadWorkflowLines("release.yml");
@@ -211,7 +211,7 @@ public class WorkflowContractTests
         return patterns.ToArray();
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Release_trigger_admits_v_tags_so_the_guard_can_refuse_them()
     {
         // Spec #426: a v-prefixed tag used to start no run at all, so the tag-shape guard's error never fired —
@@ -222,7 +222,7 @@ public class WorkflowContractTests
         Assert.Contains("v[0-9]*", patterns, StringComparer.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Release_tag_guard_accepts_only_bare_stamps()
     {
         var lines = ReadWorkflowLines("release.yml");
@@ -243,7 +243,7 @@ public class WorkflowContractTests
         Assert.False(guardRegex.IsMatch("2026.12.21"), "a date-only stamp must fail the guard");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Agents_md_states_the_release_tag_format()
     {
         var agents = File.ReadAllText(Path.Combine(RepositoryRoot(), "AGENTS.md"));

@@ -45,7 +45,7 @@ public class ExitNatTeardownCommandTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Teardown_nat_emits_the_exact_command_sequence()
     {
         if (!OperatingSystem.IsLinux())
@@ -59,7 +59,7 @@ public class ExitNatTeardownCommandTests
         Assert.Equal(ExpectedCommands, ExitNode.TeardownNatCommands().Select(c => c.ToString())); // execution matches the declared list
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Teardown_nat_is_idempotent_when_the_host_holds_nothing()
     {
         if (!OperatingSystem.IsLinux())
@@ -75,7 +75,7 @@ public class ExitNatTeardownCommandTests
         Assert.Equal(ExpectedCommands.Length * 2, runner.Calls.Count);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Teardown_nat_survives_a_runner_that_throws()
     {
         if (!OperatingSystem.IsLinux())

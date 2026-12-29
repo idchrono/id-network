@@ -27,7 +27,7 @@ public sealed class MeshLocalEgressSinkTests
     /// <summary>Issue #286: an app row's REFUSAL of a first fragment is remembered like a peer or the local verdict — the later
     /// fragments of that datagram drop with it: never reflected, never riding the tail, and with no refusal answer of their own
     /// (the first fragment already got the host's RST / ICMP).</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fragments_Of_A_Refused_Datagram_Drop_With_Its_First()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -81,7 +81,7 @@ public sealed class MeshLocalEgressSinkTests
     /// reflection block is installed — long after the options were fixed — and clears it on teardown. Unwired → a local verdict falls
     /// through to the pick; wired live → reflected; cleared → falls through again. A node built without any hook gets its fragment table
     /// when the sink is wired.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Sink_Can_Be_Wired_And_Cleared_Live()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120)); // #628: headroom for the two 30 s control-dial ceilings + the 27 s single-reflection wait below

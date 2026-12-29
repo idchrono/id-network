@@ -10,7 +10,7 @@ namespace IdNet.Tests;
 /// machine's port owners.</summary>
 public class MacResolverBindTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Ladder_Is_Plain_Loopback_Then_127_0_0_2_Through_127_0_0_9()
     {
         Assert.Equal(
@@ -18,7 +18,7 @@ public class MacResolverBindTests
             [.. MacResolverBind.Candidates.Select(c => c.ToString())]); // macOS routes all of 127/8 to lo0 — and 127.0.0.53 (mDNSResponder's stub) is deliberately absent
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Free_Plain_Loopback_Wins_Immediately()
     {
         var probes = new List<string>();
@@ -35,7 +35,7 @@ public class MacResolverBindTests
         finally { MacResolverBind.BindProbeOverride = null; }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Held_Loopback_Falls_To_The_Next_Alias()
     {
         var probes = new List<string>();
@@ -52,7 +52,7 @@ public class MacResolverBindTests
         finally { MacResolverBind.BindProbeOverride = null; }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Non_Default_Port_Rides_Through_Every_Attempt()
     {
         var probes = new List<string>();
@@ -67,7 +67,7 @@ public class MacResolverBindTests
         finally { MacResolverBind.BindProbeOverride = null; }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void All_Nine_Held_Throws_The_Named_Reason_And_Changes_Nothing()
     {
         var probes = new List<string>();

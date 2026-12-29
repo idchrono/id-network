@@ -46,7 +46,7 @@ public class DataLinkByteBudgetTests
         return c;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Stalled_Reader_Pins_At_Most_The_Byte_Budget_And_The_Newest_Frames_Survive()
     {
         await using var fx = MeshServerFixture.Create();

@@ -14,7 +14,7 @@ public class LogLevelConfigTests
 
     private static Func<string, string?> Env(string? logLevel) => name => name == IdNetLogging.LevelEnvVar ? logLevel : null;
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Client_Default_Is_Warn_When_Neither_Flag_Nor_Env_Is_Set()
     {
         // Spec #236: the built-in default is warn now (IdNetLogging.DefaultLevel), and the desktop client rides the same constant.
@@ -24,7 +24,7 @@ public class LogLevelConfigTests
         Assert.Equal(LogLevel.Warn, opts!.LogLevel);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("debug", LogLevel.Debug)]
     [InlineData("info", LogLevel.Info)]
     [InlineData("warn", LogLevel.Warn)]
@@ -37,7 +37,7 @@ public class LogLevelConfigTests
         Assert.Equal(expected, opts!.LogLevel);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Client_Env_Sets_The_Level_And_The_Flag_Beats_It()
     {
         var (fromEnv, err1) = CliOptions.Parse([], Usage, getEnv: Env("warn"));
@@ -52,7 +52,7 @@ public class LogLevelConfigTests
         Assert.Equal(LogLevel.Info, flagWinsOverBadEnv!.LogLevel);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Client_Invalid_Flag_Missing_Value_And_Invalid_Env_Are_Usage_Errors()
     {
         var (o1, badFlag) = CliOptions.Parse(["--log-level", "verbose"], Usage, getEnv: Env(null));
@@ -67,7 +67,7 @@ public class LogLevelConfigTests
         Assert.Equal($"error: IDNET_LOG_LEVEL 'trace' is not one of debug|info|warn|error\n{Usage}", badEnv);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(LogLevel.Debug, LogLevel.Info)] // an explicitly debug-configured boot keeps the console mirror at info (no debug on journald/stderr)…
     [InlineData(LogLevel.Info, LogLevel.Info)]
     [InlineData(LogLevel.Warn, LogLevel.Warn)]  // …`--log-level warn` keeps info off the console as well…

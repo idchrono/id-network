@@ -22,7 +22,7 @@ public sealed class AppFlowGatewayPickTests
 
     public enum Gw { Preferred, App }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(true, Gw.App)]       // the hook names the app — its row's live gateway takes it
     [InlineData(false, Gw.Preferred)] // no identity on this host — the app row is silent, the tail decides
     public async Task An_App_Row_Routes_Its_Flows_And_Nothing_Else(bool withHook, Gw appTrafficTo)
@@ -70,7 +70,7 @@ public sealed class AppFlowGatewayPickTests
             "the plain flow did not take the tail");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task When_The_App_Row_Gateway_Goes_Away_The_Next_Packet_Follows_The_Tail()
     {
         // Liveness is checked per packet: the app's row gateway departing must blackhole nothing.

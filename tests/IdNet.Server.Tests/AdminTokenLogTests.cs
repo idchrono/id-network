@@ -24,7 +24,7 @@ public class AdminTokenLogTests
     private const string WeakMarker = "operator-supplied admin code is only"; // ASCII head of the Program.cs weak-token Warn line.
     private const string TokenFileMarker = "generated admin code stored here"; // ASCII head of the Program.cs token-file Warn line.
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("SuperSecretAdminCode", "Supe…")] // long token → first 4 chars + ellipsis.
     [InlineData("abcde", "abcd…")]                // boundary: exactly 5 chars keeps its 4-char prefix.
     [InlineData("abcd", "…")]                     // ≤4 chars leaks too much of a hand-picked code → ellipsis alone.
@@ -42,7 +42,7 @@ public class AdminTokenLogTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Server_Start_With_Short_Env_Token_Warns_Once_And_Never_Logs_The_Full_Code()
     {
         const string token = "short1"; // operator-supplied via env, < 16 chars: warns once; masked display is "shor…".
@@ -74,7 +74,7 @@ public class AdminTokenLogTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Server_Start_With_Generated_Token_Emits_No_Weak_Code_Warn()
     {
         var data = TempDir();
@@ -93,7 +93,7 @@ public class AdminTokenLogTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Server_Start_With_Generated_Token_Persists_Authenticating_Token_File_And_Leaks_Nothing()
     {
         var data = TempDir();
@@ -148,7 +148,7 @@ public class AdminTokenLogTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Server_Start_With_Env_Token_Authenticates_And_Writes_No_Token_File()
     {
         const string token = "env-supplied-long-enough-admin-code"; // IDNET_WEB_TOKEN is the operator channel of the slim-down; argv is not a source anymore.
@@ -170,7 +170,7 @@ public class AdminTokenLogTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Server_Start_Reads_A_Preexisting_Token_File_And_Authenticates_With_It()
     {
         const string token = "stored-file-admin-code-0123456789"; // a previous run's persisted code, pre-placed as a fresh install would have.
@@ -201,7 +201,7 @@ public class AdminTokenLogTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Env_Token_Beats_A_Preexisting_Token_File()
     {
         const string stored = "file-supplied-admin-code-0123456789ab"; // present, but the env wins (spec #236 precedence: env > file > generated).

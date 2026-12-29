@@ -9,7 +9,7 @@ namespace IdNet.Tests;
 /// (spec #617 step 4).</summary>
 public class BackupServiceRunTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task CreateAsync_While_A_Run_Is_In_Flight_Throws()
     {
         using var td = new BackupServiceTestSupport.TempDataDir();
@@ -32,7 +32,7 @@ public class BackupServiceRunTests
         Assert.True(info.SizeBytes > 1500 * 1024 * 1024, $"archive {info.SizeBytes} bytes");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Log_Levels_Created_Is_Info_And_A_Failed_Run_Is_Error()
     {
         using var td = new BackupServiceTestSupport.TempDataDir();

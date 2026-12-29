@@ -95,7 +95,7 @@ public class ServerInstallTests : IDisposable
         };
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Dry_run_prints_the_unit_and_touches_nothing()
     {
         var runner = new RecordingRunner();
@@ -116,7 +116,7 @@ public class ServerInstallTests : IDisposable
         Assert.False(File.Exists(Target()));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Dry_run_without_run_as_renders_the_root_unit_with_one_writable_path()
     {
         // Spec #461: the default unit runs as root, confined — CAP_NET_ADMIN bounding set, NoNewPrivileges, ProtectSystem=full
@@ -139,7 +139,7 @@ public class ServerInstallTests : IDisposable
         Assert.Empty(runner.Calls);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Dry_run_with_run_as_idnet_renders_the_unprivileged_unit_without_ReadWritePaths()
     {
         var stdout = new StringWriter();
@@ -154,7 +154,7 @@ public class ServerInstallTests : IDisposable
         Assert.DoesNotContain("ReadWritePaths=", text, StringComparison.Ordinal);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("--dl")]
     [InlineData("--no-dl")]
     [InlineData("--dl-dir")]
@@ -178,7 +178,7 @@ public class ServerInstallTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(_dir, "dl")));                        // …and no dl dir created
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Dry_run_prints_the_forwarding_and_exit_nat_steps_and_touches_nothing()
     {
         var runner = new RecordingRunner();
@@ -216,7 +216,7 @@ public class ServerInstallTests : IDisposable
         Assert.Empty(runner.Calls);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fresh_install_persists_forwarding_in_the_server_owned_drop_in()
     {
         var runner = new RecordingRunner();
@@ -240,7 +240,7 @@ public class ServerInstallTests : IDisposable
         Assert.True(sysctl < start, "forwarding is persisted before the unit starts");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Update_keeps_the_drop_in_and_writes_it_again_when_it_vanished()
     {
         var service = Service(new RecordingRunner());
@@ -267,7 +267,7 @@ public class ServerInstallTests : IDisposable
         Assert.Contains(rewriteRunner.Calls, c => c.File == "systemctl" && c.Args[0] == "restart");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fresh_install_fails_with_an_actionable_message_when_forwarding_cannot_be_persisted()
     {
         var runner = new RecordingRunner();
@@ -288,7 +288,7 @@ public class ServerInstallTests : IDisposable
         Assert.Contains(runner.Calls, c => c.File == "sysctl" && c.Args.SequenceEqual(["-w", "net.ipv4.ip_forward=1"])); // the runtime value is still applied best effort
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Update_notes_a_forwarding_persistence_failure_but_still_restarts()
     {
         var service = Service(new RecordingRunner());
@@ -313,7 +313,7 @@ public class ServerInstallTests : IDisposable
         Assert.Contains("restarted idnet-server.service", stdout.ToString(), StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Uninstall_removes_the_drop_in_reverts_forwarding_and_tears_down_the_exit_nat()
     {
         var service = Service(new RecordingRunner());
@@ -349,7 +349,7 @@ public class ServerInstallTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Uninstall_without_the_drop_in_does_not_revert_forwarding()
     {
         // Nothing was installed, so the drop-in is absent — its presence is the ownership proof (#247/#334).
@@ -367,7 +367,7 @@ public class ServerInstallTests : IDisposable
         Assert.False(Directory.Exists(SysctlDir()));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fresh_install_as_idnet_creates_the_user_dirs_env_file_and_unit()
     {
         var runner = new RecordingRunner
@@ -413,7 +413,7 @@ public class ServerInstallTests : IDisposable
         Assert.Equal(["daemon-reload", "enable", "is-active", "show", "show"], runner.Calls.Where(c => c.File == "systemctl").Select(c => c.Args[0]));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fresh_install_as_root_creates_no_user_and_chowns_the_data_dir_to_root()
     {
         var runner = new RecordingRunner();
@@ -433,7 +433,7 @@ public class ServerInstallTests : IDisposable
         Assert.Contains("Server updates", stdout.ToString(), StringComparison.Ordinal); // the closing hint points at the self-update card
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Root_install_also_re_owns_a_configured_backup_dir_outside_the_data_dir()
     {
         // Spec #461: root without CAP_DAC_OVERRIDE cannot write into a backup dir the old `idnet` unit created outside the
@@ -474,7 +474,7 @@ public class ServerInstallTests : IDisposable
         Assert.Equal(["-h", "root:root", archive], chowns[2]);  // the archive directly in it; notes.txt and nested/ untouched
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Root_install_never_re_owns_a_symlinked_archive_in_the_external_backup_dir()
     {
         // Spec #461: the old `idnet` user could write the external backup dir, so a link named like an archive must not make
@@ -504,7 +504,7 @@ public class ServerInstallTests : IDisposable
         Assert.Contains(runner.Calls, c => c.File == "chown" && c.Args.SequenceEqual(["-h", "root:root", archive]));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Root_install_skips_a_configured_backup_dir_that_contains_the_data_dir_with_a_note()
     {
         // Spec #461: a backup dir that contains the data dir (e.g. /var/lib for /var/lib/idnet) is never re-owned.
@@ -526,7 +526,7 @@ public class ServerInstallTests : IDisposable
         Assert.Equal(["-R", "root:root", dataDir], chown.Args); // only the data dir
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Root_install_re_owns_no_extra_dir_for_a_backup_dir_inside_the_data_dir_or_an_unreadable_config()
     {
         var dataDir = Path.Combine(_dir, "data");
@@ -543,7 +543,7 @@ public class ServerInstallTests : IDisposable
         Assert.Contains("+ note: could not read the backup dir", dryOut.ToString(), StringComparison.Ordinal); // skipped, said in the plan
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Re_run_replaces_the_binary_and_restarts_while_keeping_state_unit_and_env()
     {
         var service = Service(new RecordingRunner());
@@ -568,7 +568,7 @@ public class ServerInstallTests : IDisposable
         Assert.Contains("restarted idnet-server.service", stdout.ToString(), StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Re_run_replaces_the_token_and_force_rewrites_the_unit()
     {
         var service = Service(new RecordingRunner());
@@ -592,7 +592,7 @@ public class ServerInstallTests : IDisposable
         Assert.True(Directory.Exists(Path.Combine(_dir, "data"))); // state preserved
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Force_creates_a_new_run_as_user_and_data_dir()
     {
         // #444: --force may switch the service user and the data dir on an existing install, so it must create the new
@@ -623,7 +623,7 @@ public class ServerInstallTests : IDisposable
         Assert.True(restart > useradd, "the user must exist before the restart");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Unit_renders_web_port_and_the_trust_proxy_env_without_the_removed_execstart_flags()
     {
         // Spec #236 ExecStart shape: boot values only (--tcp/--udp/--data/--web-port); the trust list rides the
@@ -644,7 +644,7 @@ public class ServerInstallTests : IDisposable
         Assert.DoesNotContain("--dl", unit, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Re_run_keeps_a_unit_with_the_removed_capability_until_force_rewrites_it()
     {
         // The removed built-in TLS host was the only reason for CAP_NET_BIND_SERVICE (#252), so a fresh unit carries
@@ -687,7 +687,7 @@ public class ServerInstallTests : IDisposable
         Assert.Contains(runner.Calls, c => c.File == "systemctl" && c.Args[0] == "restart" && c.Args[1] == "idnet-server.service");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_unit_that_never_becomes_active_fails_the_install()
     {
         // #444: a fresh install whose unit never reports active fails the install (exit 1 + a journalctl hint on stderr)
@@ -711,7 +711,7 @@ public class ServerInstallTests : IDisposable
         Assert.Equal(10, runner.Calls.Count(c => c.File == "systemctl" && c.Args.Length > 0 && c.Args[0] == "is-active")); // bounded polling, not a single probe
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_unit_that_restarts_during_the_settle_window_fails_the_install()
     {
         // #444: the unit reports active, but a crash-loop restarts it within the settle window — the second
@@ -742,7 +742,7 @@ public class ServerInstallTests : IDisposable
         Assert.Contains("journalctl -u idnet-server.service", stderr.ToString(), StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Non_root_refuses_and_writes_nothing()
     {
         var runner = new RecordingRunner();
@@ -758,7 +758,7 @@ public class ServerInstallTests : IDisposable
         Assert.False(File.Exists(Target()));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Uninstall_removes_the_service_and_purges_only_when_asked()
     {
         var service = Service(new RecordingRunner());
@@ -786,7 +786,7 @@ public class ServerInstallTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(_dir, "etc")));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Purge_deletes_the_restore_safety_copies()
     {
         // #443 AC1: every `restore` leaves a full credential copy (<data>.pre-restore-<stamp>, server-key.json
@@ -821,7 +821,7 @@ public class ServerInstallTests : IDisposable
         Assert.Contains("the server key is gone from this host", text, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Purge_names_the_external_backup_archives_it_keeps()
     {
         // #443 AC2: backups.json naming an external backup dir with two archives — both archives stay (they are
@@ -855,7 +855,7 @@ public class ServerInstallTests : IDisposable
         Assert.DoesNotContain("the server key is gone", text, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Purge_targets_the_installed_units_data_dir()
     {
         // #443 AC4: without --data the purge must target the INSTALLED unit's --data, not the option default.
@@ -886,7 +886,7 @@ public class ServerInstallTests : IDisposable
         Assert.Contains("removed " + unitDataDir, stdout.ToString(), StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Purge_reads_the_unit_data_dir_from_systemctl_cat()
     {
         // #443 AC4, the real-systemd path the other purge tests never reach: their runner answers `systemctl cat`
@@ -948,7 +948,7 @@ public class ServerInstallTests : IDisposable
         Assert.Contains("removed " + equalsDataDir, equalsStdout.ToString(), StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Purge_dry_run_lists_every_path()
     {
         // #443 AC5: --purge-data --dry-run lists the whole plan — /etc/idnet, the data dir, every safety copy,
@@ -1002,7 +1002,7 @@ public class ServerInstallTests : IDisposable
         Assert.True(File.Exists(Path.Combine(external, "idnet-backup-2026.01.03-000000.tar.gz")));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Purge_reports_what_it_could_not_delete()
     {
         // #443 AC3: a path that cannot be deleted → exit 1, stderr names every remaining path, stdout never
@@ -1044,7 +1044,7 @@ public class ServerInstallTests : IDisposable
         Assert.True(Directory.Exists(dataDir)); // the undeletable dir is still on disk
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Uninstall_parser_marks_an_explicit_data_dir()
     {
         // #443 approach step 1: an explicit --data is the purge target as given (DataDirExplicit), while a missing
@@ -1060,7 +1060,7 @@ public class ServerInstallTests : IDisposable
         Assert.False(withoutData.DataDirExplicit); // not explicit → the unit's --data wins at purge time
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Parser_maps_every_flag_and_reads_the_token_from_stdin()
     {
         var args = new[]
@@ -1088,7 +1088,7 @@ public class ServerInstallTests : IDisposable
         Assert.True(options.DryRun);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Parser_handles_web_off_legacy_no_dl_and_rejects_bad_input()
     {
         var (off, error) = ServerInstallService.ParseInstall(["install-service", "--web-port", "off"], () => null);
@@ -1118,7 +1118,7 @@ public class ServerInstallTests : IDisposable
         Assert.Contains("--tcp needs a PORT", badPort!, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_token_with_quotes_and_backslashes_is_written_quoted()
     {
         // #441: systemd's env-file parser drops a backslash in an unquoted value and reads a leading quote as a quote
@@ -1133,7 +1133,7 @@ public class ServerInstallTests : IDisposable
         Assert.Equal("IDNET_WEB_TOKEN=\"tok\\\"en\\\\x y\"\n", File.ReadAllText(Path.Combine(_dir, "etc", "web.env")));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Control_characters_in_paths_or_the_token_are_refused()
     {
         // #441: a control character would split the unit's Environment= line or the web.env assignment systemd reads —

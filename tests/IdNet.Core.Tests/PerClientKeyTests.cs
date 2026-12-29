@@ -51,7 +51,7 @@ public class PerClientKeyTests
         catch (TimeoutException) { return false; }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Recorded_Client_Is_Admitted_Through_M1_M2_And_Control_Frames_Then_Flow_Sealed()
     {
         using var cts = new CancellationTokenSource(Budget);
@@ -91,7 +91,7 @@ public class PerClientKeyTests
         Assert.Contains(fx.Server.SnapshotMembers(), m => m.NodeIdHex == Identity.Display(kp.Id));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Wrong_Server_Key_Is_Dropped_Silently()
     {
         using var cts = new CancellationTokenSource(Budget);
@@ -105,7 +105,7 @@ public class PerClientKeyTests
         Assert.True(await WaitForLogAsync(log, "handshake failed"), "the server must log why it dropped the connection");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Garbage_Is_Dropped_Silently()
     {
         using var cts = new CancellationTokenSource(Budget);
@@ -126,7 +126,7 @@ public class PerClientKeyTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Plain_Json_Register_Is_Dropped_Silently()
     {
         using var cts = new CancellationTokenSource(Budget);
@@ -142,7 +142,7 @@ public class PerClientKeyTests
         Assert.DoesNotContain(fx.Server.SnapshotMembers(), m => m.NodeIdHex == Identity.Display(kp.Id));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Unknown_Key_Is_Dropped_Silently()
     {
         using var cts = new CancellationTokenSource(Budget);
@@ -163,7 +163,7 @@ public class PerClientKeyTests
         Assert.StartsWith("127.0.0.1:", refused.RemoteAddress);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Registration_Refused_When_The_Record_Stops_Resolving_Between_Admission_And_Binding()
     {
         // #197: a join-link re-issue can persist while the old identity's handshake is already in flight. The in-gate
@@ -192,7 +192,7 @@ public class PerClientKeyTests
         Assert.True(await WaitForLogAsync(log, "refused silently — unknown client key"), "the in-gate re-check must log why");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Registration_Survives_A_Failing_Assigned_Ip_Write()
     {
         // #432: a full disk must not half-register a join. The write-back now runs after the member is bound and
@@ -236,7 +236,7 @@ public class PerClientKeyTests
         Assert.Contains("No space left on device", warn.Message, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Slow_Assigned_Ip_Write_Does_Not_Hold_The_Registry_Lock()
     {
         // #432: the write-back is outside the registry lock — a disk that stalls one node's write must not stall
@@ -280,7 +280,7 @@ public class PerClientKeyTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Revoked_Record_Is_Dropped_Silently()
     {
         using var cts = new CancellationTokenSource(Budget);
@@ -295,7 +295,7 @@ public class PerClientKeyTests
         Assert.True(await WaitForLogAsync(log, $"refused silently — client revoked ({cfg.ClientId})"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Replayed_M1_Is_Dropped_Silently_And_The_Live_Session_Is_Unaffected()
     {
         using var cts = new CancellationTokenSource(Budget);
@@ -336,7 +336,7 @@ public class PerClientKeyTests
         Assert.IsType<ControlPong>(await ControlFraming.ReadAsync(session, cts.Token));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Replayed_M1_Below_The_Floor_Inside_The_Window_Cannot_Evict_The_Live_Session()
     {
         // #313: an m1 recorded at T1 and replayed after the node's next handshake (T1 + 1 min) lies inside the #269 past
@@ -374,7 +374,7 @@ public class PerClientKeyTests
         Assert.IsType<ControlPong>(await ControlFraming.ReadAsync(session, cts.Token)); // still bound: the replay evicted nothing
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Future_Stamp_Is_Dropped_Silently_And_The_Next_Honest_M1_Succeeds()
     {
         // #212: a stamp beyond the +5-min window is refused exactly like a replay — and it never reaches the floor:
@@ -403,7 +403,7 @@ public class PerClientKeyTests
         conn.Dispose();
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Stamp_Within_The_Window_Is_Accepted_Equal_And_Older_Stay_Refused()
     {
         // #212: the bound admits a slightly fast clock (+4 min); at the floor the existing replay class stands —
@@ -441,7 +441,7 @@ public class PerClientKeyTests
         Assert.True(await WaitForLogAsync(log, "refused silently — replayed or stale handshake"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Backward_Clock_Step_Inside_The_Window_Recovers_And_The_Floor_Holds()
     {
         // #269: a client whose clock stepped backwards below the floor (VM snapshot revert, NTP step) recovers on its
@@ -492,7 +492,7 @@ public class PerClientKeyTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Silent_First_Frame_Times_Out_Without_A_Byte()
     {
         var (fx, log) = Server(firstFrameTimeout: TimeSpan.FromSeconds(1));
@@ -507,7 +507,7 @@ public class PerClientKeyTests
         Assert.True(await WaitForLogAsync(log, "no first frame within 1s"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Foreign_Network_Or_Foreign_Identity_In_The_Register_Is_Dropped_Silently()
     {
         using var cts = new CancellationTokenSource(Budget);
@@ -530,7 +530,7 @@ public class PerClientKeyTests
         Assert.Empty(fx.Server.SnapshotMembers());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Revoke_Evicts_The_Live_Session_Drops_Its_Next_Handshake_And_Leaves_Others_Connected()
     {
         using var cts = new CancellationTokenSource(Budget);

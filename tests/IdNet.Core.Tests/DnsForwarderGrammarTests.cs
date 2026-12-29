@@ -8,7 +8,7 @@ namespace IdNet.Tests;
 /// accept and reject, with the exact endpoint/port parsing plain entries carry and the ONE shared error text.</summary>
 public class DnsForwarderGrammarTests
 {
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("192.168.1.1", "192.168.1.1", 53)]            // the spec's AC 1 entry — port defaults to 53…
     [InlineData("192.168.1.1:5300", "192.168.1.1", 5300)]     // …and an explicit port is kept
     [InlineData(" 10.0.0.53:5353 ", "10.0.0.53", 5353)]       // the settings trim before validating; tolerated here too
@@ -22,7 +22,7 @@ public class DnsForwarderGrammarTests
         Assert.Equal(port, plain.Port);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("cloudflare")]
     [InlineData("google")]
     [InlineData("adguard")]
@@ -42,7 +42,7 @@ public class DnsForwarderGrammarTests
         Assert.Null(plain);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("system")]
     [InlineData(" System ")] // the settings trim, the grammar tolerates too — and the alias is case-insensitive like the presets
     [InlineData("SYSTEM")]
@@ -55,7 +55,7 @@ public class DnsForwarderGrammarTests
         Assert.Null(DnsForwarderGrammar.ResolveEntry(entry)); // no DoH endpoint hides behind the alias
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void ResolveEntry_Maps_DoH_Entries_And_Keeps_Plain_Out()
     {
         Assert.Equal(DohProviders.CloudflareUrl, DnsForwarderGrammar.ResolveEntry("cloudflare"));
@@ -66,7 +66,7 @@ public class DnsForwarderGrammarTests
         Assert.Null(DnsForwarderGrammar.ResolveEntry("dns.example.com"));
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("dns.example.com")]        // a plain server is dialed by number — DNS can't be used to find DNS
     [InlineData("127.0.0.1")]              // the redirect lands ON the local resolver: a loop
     [InlineData("127.5.5.5:5300")]         // the whole 127.0.0.0/8
@@ -88,7 +88,7 @@ public class DnsForwarderGrammarTests
         Assert.Contains($@"'{entry.Trim()}'", DnsForwarderGrammar.Error(entry.Trim())); // the shared text quotes the (trimmed) entry verbatim
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("http://203.0.113.53/dns-query")]  // plan #221: cleartext DNS to the public internet is never the LAN case
     [InlineData("http://8.8.8.8/dns-query")]       // …a public resolver's literal is the same egress
     [InlineData("http://clear.example/dns-query")] // and over http a hostname resolves to nothing trustworthy — no resolution, no trust
@@ -100,7 +100,7 @@ public class DnsForwarderGrammarTests
         Assert.Null(DnsForwarderGrammar.ResolveEntry(entry));
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("ftp://x/")]                              // not an http URL — ordinary garbage, never the warned class
     [InlineData("dns.example.com")]                       // …same for a bare hostname
     [InlineData("203.0.113.53")]                          // …same for a public plain entry (unchanged #135 territory)
@@ -113,7 +113,7 @@ public class DnsForwarderGrammarTests
     public void NonPrivateHttpEntry_selects_only_the_newly_rejected_class(string? entry) =>
         Assert.False(DnsForwarderGrammar.IsNonPrivateHttpEntry(entry));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Shared_Error_Text_Names_Every_Entry_Form()
     {
         // The full string is the contract the UI mirror reproduces VERBATIM (utils.ts + its vitest pin change with it).

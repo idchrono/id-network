@@ -54,7 +54,7 @@ public class LanDirectPathTests
         Assert.Fail($"the direct pin never formed ({from.NodeIdHex} -> {to.NodeIdHex})");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void IpInPrefix_Is_The_Pure_On_Link_Unit()
     {
         Assert.True(MeshNode.IpInPrefix(0x7F000001, 0x7F000000, 8)); // 127.0.0.1 in 127/8
@@ -65,7 +65,7 @@ public class LanDirectPathTests
         Assert.False(MeshNode.IpInPrefix(0x0A400006, 0x0A400005, 32));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Dual_Copy_Pins_On_First_Authenticated_Frame_Then_Goes_Direct_Only()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60)); // #628: must outlast the drive/pin phases plus the 17 s direct-counter ceiling below
@@ -116,7 +116,7 @@ public class LanDirectPathTests
         Assert.Contains("direct tx=", a.FormatStatsHeartbeat(tcp: false)); // the heartbeat carries the LAN line
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Platform_Seam_Hears_Every_Active_Direct_Endpoint_Change()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -139,7 +139,7 @@ public class LanDirectPathTests
         Assert.DoesNotContain(events.ToArray(), e => e.StartsWith(b.NodeIdHex + "=127.0.0.2", StringComparison.Ordinal)); // nothing was ever offered that the node does not consider on-link-active
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Direct_Line_Draws_No_Reply_From_Garbage_Bad_AeAD_Or_Raw_Handshakes()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -174,7 +174,7 @@ public class LanDirectPathTests
         conn.Dispose();
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task PeerLeft_Drops_The_Pin_And_Silences_The_Direct_Line()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -205,7 +205,7 @@ public class LanDirectPathTests
         Assert.Null(a.TestPeerDirectEp(b.NodeIdHex));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Changed_Announcement_Clears_The_Pin_And_Dual_Copy_Resumes_On_The_New_List()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));

@@ -21,7 +21,7 @@ public sealed class ServerWebHostCliTests
 {
     private const string Token = "web-bind-cli-test-token-012345678";
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Web_Port_Zero_Serves_The_Admin_UI_On_Loopback_With_The_Tunnel_Hint()
     {
         var data = Directory.CreateTempSubdirectory("idnet-web-bind-").FullName;
@@ -48,7 +48,7 @@ public sealed class ServerWebHostCliTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fresh_Server_Reports_Process_Uptime_Not_Host_Uptime()
     {
         var data = Directory.CreateTempSubdirectory("idnet-web-bind-").FullName;
@@ -76,7 +76,7 @@ public sealed class ServerWebHostCliTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Bare_Web_Port_Flag_Defaults_To_8787()
     {
         // Pure parser assertions — no socket, so the host-GLOBAL 8787 default is proven without binding it or racing
@@ -93,7 +93,7 @@ public sealed class ServerWebHostCliTests
             help.Dump());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Env_IDNET_WEB_And_IDNET_WEB_PORT_Start_The_Ui_Without_Any_Flag()
     {
         var data = Directory.CreateTempSubdirectory("idnet-web-bind-").FullName;
@@ -112,7 +112,7 @@ public sealed class ServerWebHostCliTests
 
     // ---- settings-driven BOOT application (spec #236 task 02) ---------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Settings_WebHost_Binds_The_Saved_Address_At_Boot_Not_Loopback()
     {
         var data = Directory.CreateTempSubdirectory("idnet-web-bind-").FullName;
@@ -139,7 +139,7 @@ public sealed class ServerWebHostCliTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Settings_Wildcard_Boot_Starts_And_Warns_Plain_Http_Beyond_Loopback()
     {
         var data = Directory.CreateTempSubdirectory("idnet-web-bind-").FullName;
@@ -165,7 +165,7 @@ public sealed class ServerWebHostCliTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Settings_Garbage_WebHost_Is_Ignored_With_Warn_And_Boot_Stays_On_Loopback()
     {
         var data = Directory.CreateTempSubdirectory("idnet-web-bind-").FullName;
@@ -193,7 +193,7 @@ public sealed class ServerWebHostCliTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Settings_WebHost_That_Cannot_Bind_Falls_Back_To_Loopback_And_Keeps_Serving()
     {
         var data = Directory.CreateTempSubdirectory("idnet-web-bind-").FullName;
@@ -259,7 +259,7 @@ public sealed class ServerWebHostCliTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Settings_Trust_Proxy_Seed_Reaches_The_Live_Api_After_Boot()
     {
         var data = Directory.CreateTempSubdirectory("idnet-web-bind-").FullName;
@@ -292,7 +292,7 @@ public sealed class ServerWebHostCliTests
 
     // ---- removed built-in TLS (spec #252) -----------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Removed_Tls_Domain_Flag_Exits_2_With_The_Usage_And_No_Tls_Surface()
     {
         // The dispatch arm is gone, so the flag now takes the unknown-option path: exit 2 + the usage echo.
@@ -309,7 +309,7 @@ public sealed class ServerWebHostCliTests
         Assert.DoesNotContain(output, l => l.Contains("IDNET_TLS_")); // nor its env twin
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Removed_Tls_Flag_After_A_Valid_ExecStart_Also_Exits_2()
     {
         // A unit's ExecStart never starts with the TLS pin: the flag rides AFTER --tcp/--udp/--data/--web-port, where the
@@ -333,7 +333,7 @@ public sealed class ServerWebHostCliTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Removed_Tls_Routes_Answer_404_And_The_Event_Stream_Emits_No_Tls_Frame()
     {
         var data = Directory.CreateTempSubdirectory("idnet-web-bind-").FullName;
@@ -391,7 +391,7 @@ public sealed class ServerWebHostCliTests
 
     // ---- SIGTERM orderly shutdown (#438) --------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Sigterm_With_The_Web_Ui_Runs_The_Orderly_Shutdown_And_Exits_0()
     {
         if (!OperatingSystem.IsLinux()) { return; } // the signal is delivered with `kill` — the Linux path; the suite also runs elsewhere
@@ -430,7 +430,7 @@ public sealed class ServerWebHostCliTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Sigterm_Without_The_Web_Ui_Runs_The_Orderly_Shutdown_And_Exits_0()
     {
         if (!OperatingSystem.IsLinux()) { return; } // the signal is delivered with `kill` — the Linux path; the suite also runs elsewhere
@@ -493,7 +493,7 @@ public sealed class ServerWebHostCliTests
 
     // ---- SIGINT orderly shutdown (#523) ----------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Sigint_With_The_Web_Ui_Runs_The_Orderly_Shutdown_And_Exits_0()
     {
         if (!OperatingSystem.IsLinux()) { return; } // the signal is delivered with `kill` — the Linux path; the suite also runs elsewhere

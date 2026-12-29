@@ -68,7 +68,7 @@ public sealed class EngineSessionCollectionTests
     private static readonly Regex RunsEngine = new(
         @"TestClientApp\.Create\(|\.Connect\(|\.StartAsync\(|RequestConnect|fx\.Node\(|MeshServerFixture\.Create", RegexOptions.CultureInvariant);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Every_Engine_Collection_Member_Shows_The_State_Its_Collection_Names()
     {
         var violations = new List<string>();
@@ -105,7 +105,7 @@ public sealed class EngineSessionCollectionTests
         Assert.True(violations.Count == 0, "engine collection membership does not match the state each collection names:\n" + string.Join("\n", violations));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Former_Members_Each_Land_In_Exactly_The_Lane_Their_State_Names()
     {
         var byFile = TestSourceScanner.EnumerateTestSources()

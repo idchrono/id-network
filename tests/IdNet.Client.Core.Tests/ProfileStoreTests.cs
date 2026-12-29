@@ -13,7 +13,7 @@ public class ProfileStoreTests
 
     private static List<Profile> One() => [new Profile { Name = "home", Host = "vps.example.com", NodeKeyHex = new string('a', 64) }];
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void First_Save_Is_Born_0600_And_The_Republish_Keeps_It()
     {
         if (OperatingSystem.IsWindows())
@@ -38,7 +38,7 @@ public class ProfileStoreTests
         finally { try { Directory.Delete(dir, true); } catch { } }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Loose_File_From_An_Older_Build_Is_Tightened_On_Load_And_Data_Survives()
     {
         if (OperatingSystem.IsWindows())
@@ -71,7 +71,7 @@ public class ProfileStoreTests
     {"Profiles":[{"Id":"a","Name":"office","Host":"192.0.2.1","NodeKeyHex":"aaaa","ClientId":"c-a"},{"Id":"b","Name":"home","Host":"192.0.2.2","NodeKeyHex":"bbbb","ClientId":"c-b"},{"Id":"c","Name":"laptop","Host":"192.0.2.3","NodeKeyHex":"cccc","ClientId":"c-c"}],"Active":"%s"}
     """.Replace("%s", active);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Load_Migrates_A_Multi_Profile_Store_Keeping_The_Active_Profile()
     {
         // #351 AC1: a profiles.json holding several profiles loads → exactly the previously ACTIVE profile remains,
@@ -97,7 +97,7 @@ public class ProfileStoreTests
         finally { try { Directory.Delete(dir, true); } catch { } }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Load_Migrates_Without_An_Active_Profile_Keeping_The_First_Remaining()
     {
         // No stored selection (or one naming nothing left) → the FIRST remaining profile takes over, same rule the
@@ -119,7 +119,7 @@ public class ProfileStoreTests
         finally { try { Directory.Delete(dir, true); } catch { } }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Load_Of_A_Single_Profile_Store_Is_An_No_Op_Migration()
     {
         // The normal case after #351: a one-profile file loads untouched — nothing is dropped, the selection stands.

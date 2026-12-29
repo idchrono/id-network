@@ -8,7 +8,7 @@ namespace IdNet.Tests;
 /// inputs sorting oldest like dev.</summary>
 public class AppVersionTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Distinct_Stamps_Order_Chronologically()
     {
         // Same day, different times.
@@ -27,20 +27,20 @@ public class AppVersionTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Equal_Stamps_Return_Zero()
     {
         Assert.Equal(0, AppVersion.Compare("2026.10.09.031307", "2026.10.09.031307"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Dev_Sorts_Older_Than_Any_Real_Stamp_In_Both_Directions()
     {
         Assert.True(AppVersion.Compare("dev", "2025.01.01.000000") < 0); // even the oldest plausible stamp beats dev
         Assert.True(AppVersion.Compare("2026.10.09.031307", "dev") > 0);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Null_And_Empty_Sort_Oldest_Like_Dev()
     {
         // All three mean "no version known" and compare equal to each other...

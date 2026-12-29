@@ -36,7 +36,7 @@ public class ApkUpdateSigningTests
 
     // ---- the signature layer (no announcement speaks of this root) ----------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Signed_And_Pinned_Lands_The_Offer_Unsigned_Rejects_Naming_The_Signature()
     {
         var signed = TestManifests.SignedJson(Newer, (ApkUpdate.PlatformKey, ApkUpdate.ApkFileName, Sha));
@@ -49,7 +49,7 @@ public class ApkUpdateSigningTests
         Assert.Contains("nothing was downloaded", rejection, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Wrong_Pinned_Key_And_Corrupt_Signature_Reject_Like_The_Signature_Simply_Not_Being_There()
     {
         var signed = TestManifests.SignedJson(Newer, (ApkUpdate.PlatformKey, ApkUpdate.ApkFileName, Sha));
@@ -62,7 +62,7 @@ public class ApkUpdateSigningTests
         Assert.Contains("does not verify against the built-in release key", Gate(corrupt, null, TestManifests.PinnedHex), StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void No_Release_Key_Fails_Closed_Naming_The_Missing_Key()
     {
         var signed = TestManifests.SignedJson(Newer, (ApkUpdate.PlatformKey, ApkUpdate.ApkFileName, Sha)); // even a signed document proves nothing without a key to check it against
@@ -74,14 +74,14 @@ public class ApkUpdateSigningTests
 
     // ---- the announcement layer (a vouching announcement outranks any signature — same layer order as desktop) ----
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Matching_Announcement_Lands_An_Unsigned_Manifest_As_Usual()
     {
         var unsigned = TestManifests.Json(Newer, (ApkUpdate.PlatformKey, ApkUpdate.ApkFileName, Sha));
         Assert.Null(Gate(unsigned, Announcement(Newer, Sha), null)); // the connected server vouches for this exact root, version and hash — the normal offer path is untouched (AC: pre-download kicks as before)
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void An_Announcement_Contradicting_Version_Or_Hash_Rejects_Even_A_Signed_Manifest()
     {
         var signed = TestManifests.SignedJson(Newer, (ApkUpdate.PlatformKey, ApkUpdate.ApkFileName, Sha));
@@ -97,7 +97,7 @@ public class ApkUpdateSigningTests
         Assert.Contains("(f00d)", hashed, StringComparison.Ordinal);                    // names the ANNOUNCED hash
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void An_Announcement_For_Another_Root_Vouches_Nothing_And_The_Signature_Layer_Rules()
     {
         var signed = TestManifests.SignedJson(Newer, (ApkUpdate.PlatformKey, ApkUpdate.ApkFileName, Sha));
@@ -105,7 +105,7 @@ public class ApkUpdateSigningTests
         Assert.NotNull(Gate(signed, Announcement(Newer, Sha, baseUrl: "http://203.0.113.7:8789/downloads/"), null));                  // and without a pin the same document fails closed
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Corrupt_Manifest_Never_Reaches_Landing_Even_Through_The_Defensive_Wrapper()
     {
         var offer = new ApkUpdate.Offer(Newer, Sha, $"{Base}/{Newer}/idnet-client-android.apk"); // selection would have answered null — the wrapper still refuses to trust it

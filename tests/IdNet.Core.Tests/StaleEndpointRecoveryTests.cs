@@ -35,7 +35,7 @@ public class StaleEndpointRecoveryTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Peer_Restart_On_New_Udp_Port_Resumes_Traffic_Via_Relay_Following_New_ObservedUdp()
     {
         // B restarts (full node recreation from the SAME minted config/keypair — new UDP socket ⇒ new ephemeral port) and A

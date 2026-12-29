@@ -13,7 +13,7 @@ public class ProfileUpdateKeyTests
     private const string KeyA = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"; // two distinct valid 32-byte hex keys
     private const string KeyB = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Profiles_Json_With_A_Pinned_Key_Loads_And_The_Key_Is_Dropped_On_The_Next_Save()
     {
         var dir = Directory.CreateTempSubdirectory("idnet-pinkey-").FullName;
@@ -31,7 +31,7 @@ public class ProfileUpdateKeyTests
         finally { Directory.Delete(dir, true); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void An_Old_Servers_Join_Config_With_A_Signing_Key_Imports_And_A_New_Config_Never_Emits_It()
     {
         var json = $$"""{"server":"h","serverPubHex":"{{KeyB}}","name":"home","network":"default","clientId":"c-1","nodeKeyHex":"{{KeyA}}","updateSignPublicHex":"{{KeyA}}"}""";

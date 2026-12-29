@@ -26,7 +26,7 @@ public class ExitNatSetupCommandTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Setup_nat_installs_the_jumps_with_j_not_g()
     {
         if (!OperatingSystem.IsLinux())
@@ -57,7 +57,7 @@ public class ExitNatSetupCommandTests
         Assert.DoesNotContain(runner.Calls, c => c.Contains(" -A ") && c.Contains(" -g ")); // a goto is never installed — setup only deletes the -g rules released builds left behind (they would terminate the chain)
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Setup_nat_skips_the_adds_when_both_jumps_are_already_installed()
     {
         if (!OperatingSystem.IsLinux())
@@ -72,7 +72,7 @@ public class ExitNatSetupCommandTests
         Assert.DoesNotContain("iptables -A FORWARD -j IDFWD", runner.Calls); // idempotent re-converge: chains refilled, jumps not stacked
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Teardown_deletes_exactly_what_setup_added()
     {
         if (!OperatingSystem.IsLinux())

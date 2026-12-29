@@ -23,7 +23,7 @@ public sealed class ReconnectFailureJournalTests
     /// "control link lost (…)", Info "control reconnect attempt #1 failed — &lt;reason&gt;; retrying in &lt;backoff&gt;s",
     /// Info "control link restored after Xs down" — and the failure line is Info, never Debug: the sandwich survives a
     /// journal that keeps nothing below info ("without debug").</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Failed_Redial_Attempt_Lands_In_The_Journal_Between_Lost_And_Restored()
     {
         var fx = MeshServerFixture.Create();
@@ -76,8 +76,8 @@ public sealed class ReconnectFailureJournalTests
     /// (#244's contract, the same <c>SafeInvoke</c> site as <c>ReconnectAttempt</c>). Driven without any dial hook: the
     /// server stays dead, every redial is refused and fires the throwing handler — the loop must still climb to
     /// attempts #2 and #3. The server path (EmbeddedServerNode) never subscribes: the event is strictly additive.</summary>
-    [Fact]
-    public async Task A_Throwing_ReconnectFailed_Handler_Cannot_End_The_Redial_Loop()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task A_Throwing_ReconnectFailed_Handler_Cannot_End_The_Redial_Loop() // meaningfulness: asserts via ControlClient.WaitUntilAsync over the diag journal (handler-threw line, then attempts #2 and #3 — each wait throws on timeout)
     {
         var fx = MeshServerFixture.Create();
         var (tun, _) = LoopbackTun.CreatePair();

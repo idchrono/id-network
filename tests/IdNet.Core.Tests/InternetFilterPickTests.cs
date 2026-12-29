@@ -41,7 +41,7 @@ public sealed class InternetFilterPickTests
 
     private const int OtherPortDefault = 42003; // no app opinion
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(true)]
     [InlineData(false)]
     public async Task Block_Rows_Refuse_In_Table_Order_Dns_And_Overlay_Space_Excepted(bool withBlock)
@@ -122,7 +122,7 @@ public sealed class InternetFilterPickTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Block_Rows_Refuse_In_The_LocalEgress_Path_Too_And_A_Local_Row_Is_Reflected()
     {
         // App-mode node (LocalEgress wired): the browser's local row reflects it out this device, the block row below refuses
@@ -174,7 +174,7 @@ public sealed class InternetFilterPickTests
     /// <summary>A policy whose only verdict is a block <b>default</b> (no rows): the tail refuses — TCP/UDP alike — while DNS
     /// and overlay space keep their excepted paths, and a node configured as the preferred gateway AT CONNECT (#347: the
     /// runtime setter is gone — the preference is a connect-time option now) still leads while its node advertises.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Block_Default_Refuses_At_The_Tail_While_A_Configured_Preferred_Node_Leads()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));

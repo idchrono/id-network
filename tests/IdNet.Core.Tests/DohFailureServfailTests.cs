@@ -21,7 +21,7 @@ public class DohFailureServfailTests
     private static DnsForwarder Single(string url, DohClient client) =>
         new([new DnsForwarder.Provider(url)], null, (p, d) => client);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Doh_Failure_Is_Servfail()
     {
         var handler = new Scripted(_ => new HttpResponseMessage(HttpStatusCode.BadGateway));

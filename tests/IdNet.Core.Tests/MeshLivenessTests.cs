@@ -40,7 +40,7 @@ public class MeshLivenessTests
 
     /// <summary>A streams to B at 20 packets/s for 5 s and B never writes: before the fix neither side probed (A's tx and
     /// B's rx each kept the session "active"), so A heard nothing for 3x the interval and tore the session down.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task One_Way_Flow_Keeps_Its_Session()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
@@ -75,8 +75,8 @@ public class MeshLivenessTests
     /// PRODUCTION keepalive windows (the product cadence the budget is a ratio of, not the test's 3 s knob): the
     /// settle fails at once if either side's session ever goes stale, and a session that survives the windows has by
     /// definition kept exchanging keepalives on its own cadence.</summary>
-    [Fact]
-    public async Task Idle_Sessions_Keep_Exchanging_Keepalives()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Idle_Sessions_Keep_Exchanging_Keepalives() // meaningfulness: asserts via outcome waits — arrived.Task.WaitAsync and Wait.SettleAsync throw when the keepalive exchange does not land
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         await using var fx = MeshServerFixture.Create();

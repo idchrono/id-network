@@ -65,7 +65,7 @@ public class ClientSplitIntegrationTests
     private static Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 8_000)
         => Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Two_Per_Client_Configs_Join_And_Ping_Over_Mesh()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
@@ -104,7 +104,7 @@ public class ClientSplitIntegrationTests
         Assert.Equal(payload, System.Text.Encoding.UTF8.GetString(arrived[20..]));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Revoked_Client_Is_Dropped_And_Refused()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
@@ -133,7 +133,7 @@ public class ClientSplitIntegrationTests
 
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Server_Restart_Restores_Clients_And_Client_Reconnects()
     {
         var dir = Path.Combine(Path.GetTempPath(), "idnet-e2e-" + Guid.NewGuid().ToString("N"));

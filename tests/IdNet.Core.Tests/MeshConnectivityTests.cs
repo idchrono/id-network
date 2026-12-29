@@ -28,7 +28,7 @@ public class MeshConnectivityTests
     private static Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 20_000)
         => Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Two_Nodes_Can_Communicate_Via_Relay()
     {
         // Relay-only data plane: every client<->client frame crosses the server, so its relayed= counter steps for every
@@ -79,7 +79,7 @@ public class MeshConnectivityTests
         Assert.True(fx.Server.UdpRelayedCount - beforeFirst >= 3 + 10, $"relayed delta {fx.Server.UdpRelayedCount - beforeFirst} < 13 frames sent");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Three_Nodes_All_To_All_Connectivity()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -131,7 +131,7 @@ public class MeshConnectivityTests
         Assert.True(receivedByC.ContainsKey("b-to-c"), "b-to-c missing");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Node_Joins_Later_And_Communicates()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -162,7 +162,7 @@ public class MeshConnectivityTests
         Assert.Equal("welcome-newcomer", System.Text.Encoding.UTF8.GetString(arrived[20..]));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Bidirectional_Traffic_Works()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -204,7 +204,7 @@ public class MeshConnectivityTests
     /// (<c>MeshNode.OnTunPacketAsync</c> checks <c>_ipToNode</c> first), so the unmatched-traffic target never touches mesh
     /// traffic. This pins that guarantee as an executable regression next to the AppsOnlyVpn on-device path, which is the only
     /// place a target can exclude an app from the tunnel (and thereby from the mesh) on Android.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Mesh_Delivers_Under_The_This_Device_Default_Target()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -237,7 +237,7 @@ public class MeshConnectivityTests
         Assert.Equal("mesh-under-local-target", System.Text.Encoding.UTF8.GetString(arrived[20..]));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Reserved_Udp_Types_4_And_5_Are_Dropped_At_The_Server_And_The_Network_Keeps_Working()
     {
         // Types 4/5 were the retired plaintext peer-to-peer Ping/Pong; an old peer may still emit them. Spec #329:
@@ -291,7 +291,7 @@ public class MeshConnectivityTests
             () => receivedByB.Contains("after-reserved"), TimeSpan.FromSeconds(40)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Relaying_To_A_Closed_Client_Port_Does_Not_Stop_The_Server_Udp_Loop()
     {
         // Every data-plane frame crosses the relay, so a restarted client's OLD port routinely receives relayed frames until
@@ -342,7 +342,7 @@ public class MeshConnectivityTests
         Assert.Equal(UdpType.WhoAmIResp, parsed.Type);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Large_Packet_Transfer()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -371,7 +371,7 @@ public class MeshConnectivityTests
         Assert.Equal(largePayload, System.Text.Encoding.UTF8.GetString(arrived[20..]));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Yielding_Responder_Delivers_The_Packets_It_Queued()
     {
         // #431: simultaneous open — both peers start a handshake at the same moment. The tie-break in OnHandshakeInit

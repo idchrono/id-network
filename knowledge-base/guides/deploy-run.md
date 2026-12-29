@@ -4,7 +4,7 @@ title: Deploy and run
 description: 'End-to-end deployment: server install (INSTALL.md one-liner or install-service by hand), the GitHub Actions release (the official update feed — the only update source; the one-time manifest-key and APK release keystore mint), VPS hardening, client join, verification, revocation, transport and log-level choice, backups, update/rollback (the server updates itself from the web UI), and the one-time move to GitHub-only updates.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-28T05:21:34+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-29T22:25:00+05:00 }
 ---
 
 # Deploy and run
@@ -707,7 +707,7 @@ the desktop log then shows `mesh up: … · tcp→udp (server lacks data-link)`)
   share its one link.
 - **Server load**: the transport does not change WHAT transits the VPS (every client's relayed traffic does, either way —
   only LAN-direct frames skip it, and those exist only between same-subnet udp clients); tcp adds one TCP connection
-  per tcp client and the TCP stream processing. Watch bandwidth/CPU; the server logs `data-link: rx=… relayed=… dropped=…` every minute and the admin UI's
+  per tcp client and the TCP stream processing. Watch bandwidth/CPU; the server logs `data-link: rx=… relayed=… dropped=… (open-failed=… spoofed=… queue=… relay-failed=…)` every minute (`dropped=` is the sum of the four stages, which name where the relay path lost frames — [server.md](../server/server.md#tcp-data-links)) and the admin UI's
   clients table marks online tcp clients with a `tcp` badge.
 - **How to set it**: desktop — Connection page transport selector (or `"Transport": "tcp"` in
   `~/.config/idnet/routing.json`, `/root/.config/idnet/` for the service), or `--transport udp|tcp` for one run

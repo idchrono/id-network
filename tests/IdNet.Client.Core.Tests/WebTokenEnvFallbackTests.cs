@@ -13,7 +13,7 @@ public sealed class WebTokenEnvFallbackTests
 {
     private const string Usage = "usage: idnet-test";
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Flag_Wins_Over_Env()
     {
         var (opts, err) = CliOptions.Parse(["--web-token", "flagtok"], Usage,
@@ -22,7 +22,7 @@ public sealed class WebTokenEnvFallbackTests
         Assert.Equal("flagtok", opts!.WebToken);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Env_Used_When_No_Flag_And_Value_Is_Trimmed()
     {
         var (opts, err) = CliOptions.Parse([], Usage,
@@ -31,7 +31,7 @@ public sealed class WebTokenEnvFallbackTests
         Assert.Equal("envtok", opts!.WebToken); // trimmed — exactly what a flag-supplied token would be
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Unset_Env_Leaves_Token_Null_For_Auto_Generate()
     {
         var (opts, err) = CliOptions.Parse([], Usage, getEnv: _ => null);
@@ -39,7 +39,7 @@ public sealed class WebTokenEnvFallbackTests
         Assert.Null(opts!.WebToken); // ClientHost's auto-generate + TokenFile path stays reachable
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Blank_Env_Reads_As_Unset()
     {
         var (opts, err) = CliOptions.Parse([], Usage, getEnv: _ => "   ");
@@ -47,7 +47,7 @@ public sealed class WebTokenEnvFallbackTests
         Assert.Null(opts!.WebToken); // whitespace-only EnvironmentFile value must not pin an empty token
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Flag_Marks_Argv_Origin_And_Only_It_Earns_The_Warn()
     {
         var (flag, _) = CliOptions.Parse(["--web-token", "flagtok"], Usage, getEnv: _ => null);

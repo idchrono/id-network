@@ -25,7 +25,7 @@ public class OpenWrtReleaseTests
 
     // ---- additive manifest golden: existing-platform bytes unchanged ----------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Manifest_With_OpenWrt_Artifact_Round_Trips_And_Keeps_Existing_Bytes()
     {
         var manifest = new DownloadsManifest
@@ -58,7 +58,7 @@ public class OpenWrtReleaseTests
 
     // ---- offer selection for the openwrt keys ---------------------------------------------------------------------
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(Newer, "openwrt-arm64", true)]
     [InlineData(Newer, "openwrt-x64", false)] // spec #387: no release carries the x64 artifact any more — nothing resolves
     [InlineData(Current, "openwrt-arm64", false)] // equal stamp: never reinstall
@@ -83,7 +83,7 @@ public class OpenWrtReleaseTests
         Assert.Equal($"{BaseUrl}/{version}/idnet-client-{platform}", offer.Url);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void OpenWrt_And_Linux_Offers_Resolve_Independently()
     {
         var manifest = new DownloadsManifest
@@ -100,7 +100,7 @@ public class OpenWrtReleaseTests
         Assert.Null(UpdateOffers.SelectOffer(manifest, BaseUrl, "openwrt-x64", Current));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void NewestForPlatform_Ignores_The_Stamp_Gate_For_OpenWrt()
     {
         var manifest = new DownloadsManifest
@@ -116,14 +116,14 @@ public class OpenWrtReleaseTests
 
     // ---- the deploy layout contract + musl RID selection ----------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void FileNameForRid_Knows_The_OpenWrt_Artifacts()
     {
         Assert.Equal("idnet-client-openwrt-arm64", UpdateService.FileNameForRid("openwrt-arm64"));
         Assert.Throws<ArgumentException>(() => UpdateService.FileNameForRid("openwrt-x64")); // spec #387: the x64 publish is gone — no artifact to name
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(Architecture.Arm64, "linux-musl-arm64", "openwrt-arm64")]
     [InlineData(Architecture.X64, "linux-musl-x64", null)]  // spec #387: no published musl-x64 artifact — the no-artifact state of #301
     [InlineData(Architecture.Arm64, "linux-arm64", "linux-arm64")] // glibc keeps the desktop key (additive, unchanged)

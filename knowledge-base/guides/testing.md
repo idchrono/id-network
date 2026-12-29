@@ -1,10 +1,10 @@
 ---
 type: Guide
-title: Testing the suite — load invariance, timing machinery and gate-run attribution
-description: 'The suite''s load contract: every timing-sensitive test passes under parallel load — the TimingBudget/Wait outcome waits and their measured load floor, the TimingGuard source guard, the engine-shared/engine-session collection lanes over the process-wide statics, load-verify.sh as the busy-loop load harness, the documented flake classes, and the gate-run attribution handling for a transient full-suite failure.'
-tags: [testing, load-invariance, flakiness, guide]
+title: Testing the suite — load invariance, hang net, meaningfulness and gate-run attribution
+description: 'How the ten per-product test projects stay honest under load and on time: xUnit v3 executables on the VSTest path, the uniform per-test hang net over the inner TimingBudget/Wait outcome waits, the load-invariance contract every timing-sensitive test carries (the storm''s thread-pool stall class, kernel UDP tail-drops, process-wide statics), the collection lanes and load harnesses that prove it, the meaningfulness rubric, the source guards, the documented flake classes and the gate-run attribution handling.'
+tags: [testing, xunit, load-invariance, flakiness, quality, guide]
 status: stable
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-29T17:55:29+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-29T22:25:00+05:00 }
 ---
 
 # Testing the suite
@@ -14,11 +14,83 @@ generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-29T17:55:29+05:00 }
 The .NET suite is ten per-product test projects under `tests/` — one per product project — sharing one baseline
 (`tests/Directory.Build.props`) and the shared test sources of [tests/Testing](../../tests/Testing/),
 Compile-linked into the projects that use them (plain sources, never a helper assembly). This guide is the
-suite's load contract: the load-invariance expectation every timing-sensitive test carries, the outcome machinery
-behind it, the collection lanes that serialize the process-wide statics, the load harness that proves the
-contract under contention, the flake classes a transient failure is attributed to, and the gate-run attribution
-handling that keeps a future run from re-litigating a settled cause. Classify a change to the suite before
-editing: [change risk](change-risk.md).
+suite's contract: the two timeout layers, the [meaningfulness rubric](../glossary.md) every test is judged
+against, the source guards that keep both from regressing, and the load-invariance contract — the expectation
+every timing-sensitive test carries under parallel load, the collection lanes that serialize the process-wide
+statics, the load harnesses that prove the contract under contention, the flake classes a transient failure is
+attributed to, and the gate-run attribution handling that keeps a future run from re-litigating a settled cause.
+Classify a change to the suite before editing: [change risk](change-risk.md).
+
+## Framework: xUnit v3 on the VSTest path
+
+- `xunit.v3` (4.0.4) with the matching `xunit.runner.visualstudio` adapter (4.0.2 — the adapter pairs with the
+  framework's 4.0.x line). Test projects are executables (`OutputType=Exe`): the v3 runner drives the test
+  assembly, and its per-test timeout cancellation needs the runner's own execution model.
+- `IsTestingPlatformApplication=false` keeps the suite on the VSTest path — `dotnet test`, TRX and coverlet,
+  and the CI matrix (`dotnet test tests/<Project>.Tests -c Release`, one job per project, fanned into the
+  `verify` aggregator) are unchanged.
+- The build carries `NoWarn` for three v3 analyzer advisories the mechanical migration must not rewrite:
+  xUnit1051 (tests calling product methods that take a `CancellationToken` without forwarding
+  `TestContext.Current.CancellationToken`), xUnit1069 (every Timeout-stamped test that does not reference the
+  same token — the stamp is mechanical, and the timeout fires and fails the test with or without the
+  reference), and xUnit1031 (the bounded `Task.WaitAll` timeouts of the torn-read concurrency test,
+  deliberate). The suppressions keep the build's warning output at the baseline; the token forwarding they
+  point at is not done by the stamp.
+
+## Two timeout layers
+
+The suite bounds a test's time at two layers, and the two do not conflict:
+
+| Layer | Mechanism | Shape |
+|---|---|---|
+| Inner — outcome waits | `TimingBudget` + `Wait` | every ceiling is a ratio of a product interval (a mirrored constant naming the product member it mirrors) plus the measured `LoadFloor` slack; `Wait.UntilAsync` polls an outcome to its ceiling, `Wait.SettleAsync` holds one across a window |
+| Outer — hang net | `TestTimeouts.DefaultMs` stamped as `Timeout` on every `[Fact]`/`[Theory]` | one uniform ceiling, 120 s; on expiry xUnit v3 cancels the test and fails it with `TestTimeoutException` — sync and async alike, parallel-safe |
+
+### The hang net
+
+`TestTimeouts.DefaultMs = 120_000` is the suite's single hang-detection ceiling — not a wait ceiling: a hung
+test fails fast with `TestTimeoutException` (~2 min) instead of stalling its CI job to the 30-minute cap. The
+rules:
+
+- Every `[Fact]`/`[Theory]` carries `Timeout = TestTimeouts.DefaultMs`; the ceiling is uniform by design.
+- A legitimately longer test gets a *named* `TestTimeouts` policy constant, never an ad-hoc literal —
+  `Timeout = 5000` is a violation and `TestTimeoutGuardTests` fails on it.
+- 120 s is ~2.85× the slowest observed test (~42 s, measured post-migration), so it cannot cause false failures;
+  re-measure only if the suite's slowest legitimate test grows, sanity-checked against the measured durations
+  ([load-verify.sh](../../scripts/tests/load-verify.sh) and the TRX records).
+
+The stamped shape:
+
+```csharp
+[Fact(Timeout = TestTimeouts.DefaultMs)]
+public void A_Loud_Webhook_Without_Auth_Is_Rejected() { /* body unchanged */ }
+
+[Theory(Timeout = TestTimeouts.DefaultMs)]
+[InlineData(1)]
+public void Malformed_Frame_Is_Dropped(int kind) { /* body unchanged */ }
+```
+
+### The inner outcome waits
+
+`TimingBudget` is the wait policy every timing test rides, and `Wait` the one wait helper all timing tests use:
+a ceiling says WHAT it is a multiple of — a ratio of a product interval (the mirrored constants: the control
+heartbeat's 15 s ping interval, the 20 s keepalive interval, the 8 s handshake retry window, the server's 30 s
+first-frame bound and 45 s presence timeout) plus the `LoadFloor` slack — and the floor is the one number tuned
+by measurement instead of per test. `Wait.UntilAsync` polls an outcome to its ceiling, `Wait.SettleAsync` holds
+one across a window (failing fast the moment it breaks), and the typed `UntilAsync<T>` waits for a produced
+value; the condition is the outcome ("the relay is ready", "the member is gone"), and the budget only bounds how
+long a real defect may take to surface. `LoadFloor` stays at 2 s because the widen is not unconditionally safe —
+a `SettleAsync` window that a product/test TTL bounds from above breaks once the floor pushes the window past
+that TTL — so a timing flake is fixed at its cause (a call-site budget, a liveness knob, a collection lane),
+never by raising the floor.
+
+A budget's margin carries the storm's measured stall class, and a test's cancellation token outlasts every wait
+below it — a loaded box must not cancel a test mid-chain. The wait stays outcome-based in all of it: a fixed
+delay decides when the test looks, and an outcome decides whether it passed. `TimingGuardTests` bans the two
+flake shapes the suite carries — a fixed-amount `Thread.Sleep`/`Task.Delay(<literal>)` sitting right before an
+assertion, and a literal amount inside a sampling loop; a documented "margin beat" comment on a `Task.Delay`'s
+own line or the line above is the only whitelist. The hang net does not replace this layer: the inner waits keep
+the timing families honest under load, the hang net only catches a test that never finishes at all.
 
 ## The load-invariance expectation
 
@@ -46,36 +118,7 @@ Under that regime a full-suite storm is measurable, and three facts shape every 
   lines into each other's diff windows, roll a line out before a wait's first poll, or race an override swap
   against a read.
 
-## The timing machinery
-
-### Outcome waits — `TimingBudget` + `Wait`
-
-Every timing wait rides one policy ([tests/Testing](../../tests/Testing/)): `TimingBudget` says WHAT a ceiling
-is a multiple of — a ratio of a product interval (the mirrored constants: the control heartbeat's 15 s ping
-interval, the 20 s keepalive interval, the 8 s handshake retry window, the server's 30 s first-frame bound and
-45 s presence timeout) plus the `LoadFloor` slack — and `Wait` is the one wait helper: `UntilAsync` polls an
-outcome to its ceiling, `SettleAsync` holds one across a window (failing fast the moment it breaks), and the
-typed `UntilAsync<T>` waits for a produced value. The condition is the outcome ("the relay is ready", "the
-member is gone"); the budget only bounds how long a real defect may take to surface. `LoadFloor` is the one
-number tuned by measurement (the stalls [load-verify.sh](../../scripts/tests/load-verify.sh) reports under
-busy-loop load); it stays at 2 s because the widen is not unconditionally safe — a `SettleAsync` window that a
-product/test TTL bounds from above breaks once the floor pushes the window past that TTL — so a timing flake is
-fixed at its cause (a call-site budget, a liveness knob, a collection lane), never by raising the floor.
-
-A budget's margin carries the storm's measured stall class, and a test's cancellation token outlasts every wait
-below it — a loaded box must not cancel a test mid-chain. The wait stays outcome-based in all of it: a fixed
-delay decides when the test looks, and an outcome decides whether it passed.
-
-### The source guard — `TimingGuardTests`
-
-The suite's regression guard over the rebuild: `TimingGuardTests` scans the whole `tests/` tree (via
-`TestSourceScanner`) and fails on the two shapes that produced the load-induced flakes — a fixed-amount
-`Thread.Sleep`/`Task.Delay(<literal>)` sitting right before an assertion, and a literal amount inside a sampling
-loop. A `Task.Delay` that is a documented "margin beat" (a justification comment carrying the phrase on the
-delay's own line or the line above) is the only whitelist. The guard is paired with planted-violation tests —
-the defect shapes assembled at runtime as strings — pinning that the scan actually catches them.
-
-### Collection lanes
+## Collection lanes
 
 The process-wide statics are serialized by named xUnit collections, and the lane a class rides is pinned by a
 structural guard (`EngineSessionCollectionTests` recomputes each class's lane from its static-state signals):
@@ -96,12 +139,57 @@ capture (`AppLog.Last()` before the wait, OR'd into the ring diff) against ring 
 (our line, not any line) against foreign hook faults, a stderr-mirror filter against foreign Info lines, and a
 log/journal search scoped to a baseline taken AT the event (match any attempt number — the outage's own scope).
 
-## The load harness — `scripts/tests/load-verify.sh`
+## The meaningfulness rubric
 
-The harness that proves the contract under contention: it burns CPU with N busy-loop spinners (default one per
-core, matching and exceeding the gate's share of an 8-core runner) and runs the timing families repeatedly,
-failing if any run flakes. It is NOT hermetic and NOT part of `run-all.sh` — it runs the real suite under real
-load, so CI invokes it only where a load-determinism gate is wanted.
+Every test must actually assert something. The rubric's four categories:
+
+1. **no-real-assertion** — the body asserts nothing: no `Assert.` call, no `Should` assertion, no `.Throws`
+   expectation. A bare `Record.Exception` with no assertion on its result is not an assertion.
+2. **tautology** — the test asserts what the code under test cannot but do, or restates its own setup.
+3. **tests-mocks-not-product** — the test exercises a fake's or mock's behaviour instead of the product's.
+4. **redundant coverage** — the same behaviour is already pinned elsewhere; the test adds churn, not signal.
+
+Enforcement splits in two halves:
+
+- The mechanical half (assertion presence) is guard-enforced: `TestMeaningfulnessGuardTests` fails on any test
+  body without an assertion token. A test that asserts through a named helper instead carries a
+  `// meaningfulness: …` justification comment on its attribute or signature line — the guard's whitelist; the
+  comment names the helper that does the asserting.
+- The judgment half (tautology, mock-not-product, redundancy) stays agent-assisted triage against the rubric —
+  the guard cannot see it, and a human or agent reads the body.
+
+No test is removed or weakened without a recorded reason — file, rubric category, rationale — and coverage of
+real behaviour is preserved.
+
+## Source guards
+
+The suite's regression idiom: a **source guard** is a test that scans the suite's own sources for a defect shape
+and fails on a violation. Each guard is paired with **planted-violation tests** — the defect shape assembled at
+runtime as a string, so the guard's own file stays clean — pinning that the scan actually catches the shape.
+Guards ride `TestSourceScanner` (`EnumerateTestSources`, `RepositoryRoot`, `StripComments`, `CommentOf`, and
+`StripCommentsAndStrings` — one walk that strips comments *and* blanks string/char contents, parsing
+interpolation holes through, so a fixture's braces or an `"Assert."` inside a string cannot skew the scan) and
+are Compile-linked into every test project, so each assembly's run re-verifies the whole tree:
+
+| Guard | Defect shape it fails on |
+|---|---|
+| `TimingGuardTests` | a fixed-amount delay before an assertion, or a literal amount inside a sampling loop |
+| `TestPortsGuardTests` | constructing `DesktopApp`/`Engine` outside the ephemeral-port fixture helper |
+| `TestProjectBoundaryGuard` | a test project referencing anything but its own product project |
+| `TestTimeoutGuardTests` | a `[Fact]`/`[Theory]` without the hang net's policy timeout, or with an ad-hoc literal |
+| `TestMeaningfulnessGuardTests` | a test body without an assertion and without a `// meaningfulness:` justification |
+
+Writing a new guard: scan with `TestSourceScanner`, fail with the violation list in the assertion message, and
+plant the violation in a companion test — a guard without its planted test is a scan nobody proved.
+
+## The load harnesses
+
+Two harnesses prove the contract under contention; neither is hermetic and neither is part of `run-all.sh` —
+they run the real suite under real load, so CI invokes them only where a load-determinism gate is wanted.
+
+**`scripts/tests/load-verify.sh`** burns CPU with N busy-loop spinners (default one per core, matching and
+exceeding the gate's share of an 8-core runner) and runs the timing families repeatedly, failing if any run
+flakes:
 
 ```bash
 bash scripts/tests/load-verify.sh [runs] [busy-loops]   # defaults: 5 runs, one burner per core
@@ -112,6 +200,17 @@ Environment overrides: `LOAD_VERIFY_RUNS`, `LOAD_VERIFY_BUSY`, `LOAD_VERIFY_FILT
 DesiredConnectionSupervisor, EngineConnectFailure, MeshLiveness) and `LOAD_VERIFY_PROJECTS` (the space-separated
 test projects; defaults to the three those families live in — a flake outside them is verified by naming its
 project). It prints PASS/FAIL per run and exits non-zero when any run fails.
+
+**`scripts/tests/storm-verify.sh`** is the storm-shaped repro harness for the load-sensitive soaks (the
+relayed-load repeated-rekey no-loss witness among them): the loss needs the full-suite storm shape — many
+parallel test classes competing for one process's thread pool AND host CPU contention — which a busy-loop-only
+repro does not reach. It builds the configured test project once, burns CPU with N busy-loop spinners (default
+one per core) and runs the WHOLE project per iteration (default 3 runs — the no-loss acceptance is three
+consecutive runs), so the soaks ride the same in-process parallelism they fail under in a full-suite run.
+Per-run output lands under `.tmp/storm-verify/` (scratch, never committed); overrides: `STORM_VERIFY_RUNS`,
+`STORM_VERIFY_BUSY`, `STORM_VERIFY_PROJECT`, `STORM_VERIFY_FILTER`. A failing run's tail carries both sides'
+diag lines, so the losing stage is named from the per-stage drop counters alone (the client's `stats:` heartbeat
+and the server's `data-link:` diag line — [incident-log-analysis](incident-log-analysis.md)).
 
 ## Flake classes and gate-run attribution
 
@@ -161,6 +260,7 @@ without attribution.
 dotnet test tests/IdNet.Core.Tests -c Release   # one project
 dotnet test IdNet.slnx -c Release               # the whole suite
 bash scripts/tests/load-verify.sh               # the timing families under busy-loop load
+bash scripts/tests/storm-verify.sh              # the whole project under storm load (busy-loop burners + full-suite parallelism)
 ```
 
 The CI matrix is unchanged: one job per test project, fanned into the `verify` aggregator.

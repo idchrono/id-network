@@ -61,7 +61,7 @@ public sealed class ServerConnTraceabilityTests
     }
 
     /// <summary>AC#2 half one: a client that accepts TCP and then sends nothing must not hold an open socket forever. With the bound shrunk to 2 s it is closed by ~that time, and all three lifecycle lines — accept / no-first-frame / close with its (never registered) suffix — arrive at Info through the injected channel in order, and NOTHING else does: a silent client is benign, so no Warn/Error may appear for this scenario.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Silent_Client_Is_Closed_After_First_Frame_Bound_With_Info_Lines()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45)); // generous: the 2 s bound + margin — never let our own budget be what fails this test. Issue #628: 20 s → 45 s so the widened close wait below (25 s) fits inside it on a loaded run
@@ -95,7 +95,7 @@ public sealed class ServerConnTraceabilityTests
     }
 
     /// <summary>AC#2 half two + AC#1 registered suffix: with the bound shrunk HARDER (1 s) than any real first-frame latency here, a minted-record registration still round-trips to Registered — and after an idle gap LONGER than that same bound, a ping still gets its pong. That second part is what pins "subsequent reads stay unbounded": if the bound were applied past the first read, the session would have been closed during the 2.5 s silence before our ping ever arrived.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Register_Succeeds_Under_A_Shrunken_Bound_And_Session_Outlives_It()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30)); // the 2.5 s deliberate idle gap dominates this budget
@@ -138,7 +138,7 @@ public sealed class ServerConnTraceabilityTests
     /// <summary>AC#1 + AC#3: garbage that is neither a session m1 nor a sealed data-link hello — exactly what a tampered or foreign client
     /// sends — is refused SILENTLY (plan per-client-keys): an Info line with our remote endpoint and the handshake failure, then a clean close
     /// ((never registered) suffix), no Warn (a probe is expected traffic, not a handler fault) and no unobserved-task noise.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Garbage_First_Frame_Logs_Handshake_Failure_With_Remote_Endpoint_Closes_Cleanly_No_Unobserved_Task()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45)); // #628: outlasts the widened close wait below on a loaded run

@@ -18,7 +18,7 @@ public class WinEscapeRefreshTests
     private const ulong OldPhysLuid = 0xB1;
     private const ulong NewPhysLuid = 0xC2;
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Handover_Table_Re_Carves_The_Escape_Onto_The_New_Physical_Default()
     {
         var plan = WinNetConfig.RefreshEscapePlan(
@@ -34,7 +34,7 @@ public class WinEscapeRefreshTests
         Assert.Equal((IPAddress.Parse("10.20.0.1"), NewPhysLuid), plan); // re-carve onto the real default's egress (delete of the stale /32 goes with it — caller walks the same snapshot)
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Already_Current_Escape_Answers_No_Op_The_Loop_Terminator()
     {
         var plan = WinNetConfig.RefreshEscapePlan(
@@ -47,7 +47,7 @@ public class WinEscapeRefreshTests
         Assert.Null(plan); // our own re-carve fires this same notifier — the no-op is where that loop ends
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Swallowed_Escape_Re_Carves_The_FM2_Heal()
     {
         var plan = WinNetConfig.RefreshEscapePlan( // the escape row is GONE — traffic to the server rides the /1 into the tunnel
@@ -60,7 +60,7 @@ public class WinEscapeRefreshTests
         Assert.Equal((IPAddress.Parse("10.20.0.1"), NewPhysLuid), plan);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void No_Physical_Default_Yet_Leaves_The_Line_Alone()
     {
         var plan = WinNetConfig.RefreshEscapePlan( // mid-handover: nothing with a real next hop exists

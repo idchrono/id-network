@@ -69,7 +69,7 @@ public class DnsDohForwardTests
         return reg;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Doh_Mode_Forwards_Foreign_Names_Over_Doh()
     {
         var reg = Registry();
@@ -90,7 +90,7 @@ public class DnsDohForwardTests
         Assert.Equal("www.example.com", name);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Doh_Mode_Servfails_When_The_Provider_Fails()
     {
         // Doh mode is a real resolver: it TRIED the provider and it failed, so the honest answer is SERVFAIL
@@ -107,7 +107,7 @@ public class DnsDohForwardTests
         Assert.Empty(answers);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Doh_Mode_Still_Answers_The_Zone_Without_Touching_The_Provider()
     {
         var reg = Registry();
@@ -123,7 +123,7 @@ public class DnsDohForwardTests
         Assert.Empty(handler.Requests); // the zone is local — the provider is never consulted for it
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Zone_Names_Never_Enter_The_Forwarder_And_The_Cache()
     {
         // AC (#131): a zone query is answered from the LIVE directory every time — a device re-registration
@@ -146,7 +146,7 @@ public class DnsDohForwardTests
         Assert.Equal(0L, fwd.CacheHits);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Cache_Hits_Feed_The_Observer_With_Remaining_Ttl_And_Nxdomain_Never_Does()
     {
         // AC (#131): the IP→domain observer records must stay fresh through the cache — a cache hit re-fires the
@@ -185,7 +185,7 @@ public class DnsDohForwardTests
         Assert.Equal(("live.test", 40), observed[1]); // remaining TTL, straight from the rewritten answer bytes
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Doh_Mode_Requires_A_Client()
     {
         var reg = Registry();

@@ -25,7 +25,7 @@ public sealed class RoutingDnsEgressTests
     private static readonly IPAddress Internet = IPAddress.Parse("203.0.113.9");
     private static readonly IPAddress PlainForwarder = IPAddress.Parse("9.9.9.9");
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Refusing_Table_Never_Refuses_The_Sessions_Own_Dns_Egress()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -58,7 +58,7 @@ public sealed class RoutingDnsEgressTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Block_Default_Never_Refuses_The_Sessions_Own_Dns_Egress()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));

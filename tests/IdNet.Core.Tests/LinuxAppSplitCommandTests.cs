@@ -20,7 +20,7 @@ public class LinuxAppSplitCommandTests
     private const string Scope = "user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-org.mozilla.firefox-4242.scope";
     private const string LocalScope = "user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-org.gnome.Terminal-17.scope";
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Constants_Take_Their_Own_Mark_And_The_Slot_Between_Lan_Bypass_And_Direct_Carve_Outs()
     {
         Assert.Equal(0x4945, Rt.AppMark);
@@ -31,7 +31,7 @@ public class LinuxAppSplitCommandTests
         Assert.True(Rt.PrioAppTunnel < Rt.PrioTunnel);    // …and is independent of the prio-100 catch-all
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Slot_Marks_Share_The_Low_Half_And_Never_Touch_Idnets_Own_Or_The_Local_Mark()
     {
         Assert.Equal(0x4946, Rt.AppLocalMark);
@@ -49,7 +49,7 @@ public class LinuxAppSplitCommandTests
         Assert.Throws<ArgumentOutOfRangeException>(() => Rt.AppPortRange(-1));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Port_Ranges_Split_1024_To_65535_Into_Sixteen_Equal_Slots_And_Back()
     {
         Assert.Equal(1024, Rt.AppPortBase);
@@ -71,7 +71,7 @@ public class LinuxAppSplitCommandTests
         Assert.Equal(-1, Rt.AppPortSlot(65536));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Setup_Builds_The_Chains_In_The_Spike_Proven_Order_With_Per_Value_Restores_And_The_Static_Snat_Slots()
     {
         var expected = new NetCommand[]
@@ -153,7 +153,7 @@ public class LinuxAppSplitCommandTests
         Assert.Equal(expected, NetConfig.AppModeSetupCommands("idnet0", Overlay));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Setup_Never_Restores_A_Mark_Blindly_And_The_Catch_All_Spares_The_Mesh()
     {
         var setup = NetConfig.AppModeSetupCommands("idnet0", Overlay);
@@ -165,7 +165,7 @@ public class LinuxAppSplitCommandTests
         Assert.DoesNotContain(setup, c => c.Arguments.Contains("--mark 0x4946 -j SNAT", StringComparison.Ordinal)); // "this device" never takes a port slot
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Setup_Flushes_The_Per_Scope_Chains_Before_Any_Other_Edit() // iptables-legacy rejects every edit of a table holding a stale cgroup rule (spike 2b)
     {
         var setup = NetConfig.AppModeSetupCommands("idnet0", Overlay);
@@ -174,7 +174,7 @@ public class LinuxAppSplitCommandTests
         Assert.True(firstOtherMangleEdit > 0);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Setup_Hooks_Are_Check_Then_Insert_So_A_Rerun_Never_Duplicates_Jumps()
     {
         var hooks = NetConfig.AppModeSetupCommands("idnet0", Overlay).Where(c => c.Check is not null).ToList();
@@ -183,7 +183,7 @@ public class LinuxAppSplitCommandTests
         Assert.All(NetConfig.AppModeSetupCommands("idnet0", Overlay), c => Assert.DoesNotContain(" -A OUTPUT", c.Arguments)); // no unconditional jump anywhere
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Scope_Restore_Rewrites_The_Whole_Mangle_Sub_Chain_With_Each_Scopes_Own_Mark()
     {
         Assert.Equal(
@@ -196,7 +196,7 @@ public class LinuxAppSplitCommandTests
             NetConfig.AppScopeRestoreInput(Marks((Scope, Rt.AppTunnelMark(2)), ("user.slice/b.scope", Rt.AppMark), (LocalScope, Rt.AppLocalMark))));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Scope_Restore_Rejects_Only_The_Tunnel_Apps_Ipv6_With_A_Tcp_Reset_Then_A_Plain_Reject()
     {
         Assert.Equal(
@@ -209,7 +209,7 @@ public class LinuxAppSplitCommandTests
             NetConfig.AppScopeRestoreInput6(Marks((Scope, Rt.AppTunnelMark(5)), (LocalScope, Rt.AppLocalMark)))); // the "this device" app's IPv6 is MARKed 0x4946 for the leak guard (issue #418), never REJECTED
     }
 
-    [Fact] // issue #418: without this MARK the "this device" apps' IPv6 packets carry no mark at all (IDNETAPP is
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // issue #418: without this MARK the "this device" apps' IPv6 packets carry no mark at all (IDNETAPP is
     // v4-only) and IDNETGUARD6 drops them — IDNETAPP6 marks them 0x4946, the exact value the guard's v6 exemption
     // matches. `--mark 0` never re-marks an already-marked packet (IDNETAPP's never-re-mark rule), the MARK is
     // non-terminating (the guard still judges the packet), and a scope's lines follow the dictionary's order.
@@ -233,7 +233,7 @@ public class LinuxAppSplitCommandTests
             NetConfig.AppScopeRestoreInput6(Marks((LocalScope, Rt.AppLocalMark))));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Empty_Scope_Set_Is_Just_The_Flush()
     {
         Assert.Equal("*mangle\n-F IDNETAPPS\nCOMMIT\n", NetConfig.AppScopeRestoreInput(Marks()));
@@ -245,7 +245,7 @@ public class LinuxAppSplitCommandTests
             NetConfig.AppScopeRestoreInput6(Marks((LocalScope, Rt.AppLocalMark)))); // only "this device" scopes: marked for the leak guard (issue #418), nothing rejected
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Scope_Paths_Keep_Systemd_Escapes_Literally_And_Never_Inject_Lines()
     {
         var escaped = @"user.slice/app.slice/app-idnet-my\x2dapp-1.scope";
@@ -254,7 +254,7 @@ public class LinuxAppSplitCommandTests
         Assert.Equal("*mangle\n-F IDNETAPPS\nCOMMIT\n", NetConfig.AppScopeRestoreInput(Marks(("evil.scope\n-A IDNETAPPS -j ACCEPT", Rt.AppMark), ("", Rt.AppLocalMark)))); // a user-creatable cgroup name must not smuggle lines into a root restore
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Scope_Restore_Commands_Feed_Both_Payloads_On_Stdin_Without_Flushing_Other_Chains()
     {
         var marks = Marks((Scope, Rt.AppTunnelMark(1)), (LocalScope, Rt.AppLocalMark));
@@ -265,7 +265,7 @@ public class LinuxAppSplitCommandTests
         Assert.All(cmds, c => Assert.False(c.Quiet)); // a failed restore (scope vanished meanwhile) must surface so the caller rescans and retries
     }
 
-    [Fact] // issue #451: a host without a usable ip6tables gets the IPv4 half whole — the setup list minus exactly its three
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // issue #451: a host without a usable ip6tables gets the IPv4 half whole — the setup list minus exactly its three
     // ip6tables commands, the scope restore exactly one command (f4a65376: both builders emitted the IPv6 half unconditionally)
     public void Without_Ip6tables_App_Mode_Emits_No_Ipv6_Command()
     {
@@ -283,7 +283,7 @@ public class LinuxAppSplitCommandTests
             NetConfig.AppScopeRestoreCommands(marks, ipv6: false)); // the ip6tables-restore twin is skipped whole
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void App_Rule_At_97_Routes_Every_Tunnel_Slot_And_Its_Delete_Removes_The_Masked_Form()
     {
         Assert.Equal("rule add fwmark 0x4945/0xffff priority 97 lookup 200", NetConfig.AppTunnelDefaultCommand());
@@ -294,7 +294,7 @@ public class LinuxAppSplitCommandTests
         Assert.All(NetConfig.AppTunnelDefaultDeleteCommands(), c => Assert.Contains("fwmark", c.Arguments)); // never selector-less
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void This_Device_Apps_Have_Their_Rule_At_98_And_The_Drain_Clears_Every_This_Device_Rule()
     {
         Assert.Equal("rule add fwmark 0x4946/0xffff priority 98 lookup main", NetConfig.AppLocalRuleCommand());
@@ -306,14 +306,14 @@ public class LinuxAppSplitCommandTests
         ], NetConfig.AppLocalDrainCommands());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tunnel_Route_Delete_Matches_Its_Add()
     {
         Assert.Equal("rule del to 198.51.100.7/32 priority 100 lookup 200", NetConfig.TunnelRouteDeleteCommand(Dest));
         Assert.Equal(NetConfig.TunnelRouteDeleteCommand(Dest).Replace("rule del ", ""), NetConfig.TunnelRouteCommand(Dest).Replace("rule add ", ""));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Teardown_Flushes_Per_Scope_Chains_First_Then_Removes_Everything_Best_Effort()
     {
         var expected = new NetCommand[]
@@ -336,7 +336,7 @@ public class LinuxAppSplitCommandTests
         Assert.Equal(expected, NetConfig.AppModeTeardownCommands());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Cleanup_Routing_Removes_Every_Idnet_Slot() // crash recovery (`cleanup-routing` after kill -9) leaves no IDNETAPP* chain, no app rule, no "this device" rule, no LAN bypass, no direct carve-out
     {
         var cleanup = NetConfig.CleanupRoutingCommands();
@@ -356,18 +356,18 @@ public class LinuxAppSplitCommandTests
         Assert.All(cleanup, c => Assert.True(c.Quiet)); // cleanup never throws on a host that never ran app mode
     }
 
-    [Fact]
-    public void A_Drain_Stops_At_The_First_Failure_And_Never_Throws() =>
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void A_Drain_Stops_At_The_First_Failure_And_Never_Throws() => // meaningfulness: the assertion is the absence of a throw — a drain stops at the first failure and never throws
         NetConfig.RunAll([new NetCommand("idnet-no-such-tool", "rule del priority 96", Quiet: true, UntilFails: true)]); // the tool cannot run → one failed attempt, no loop, no throw
 
-    [Fact]
-    public void Running_A_Teardown_Without_The_Tools_Never_Throws() => NetConfig.RunAll(NetConfig.AppModeTeardownCommands()); // all Quiet: the tools are missing on the test host
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void Running_A_Teardown_Without_The_Tools_Never_Throws() => NetConfig.RunAll(NetConfig.AppModeTeardownCommands()); // all Quiet: the tools are missing on the test host // meaningfulness: the assertion is the absence of a throw — teardown without the tools never throws
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Running_A_Required_Command_That_Cannot_Run_Throws_With_The_Command() =>
         Assert.Contains("idnet-no-such-tool --x", Assert.Throws<Exception>(() => NetConfig.RunAll([new NetCommand("idnet-no-such-tool", "--x")])).Message);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void App_Mode_Off_Builders_Emit_Exactly_Todays_Commands() // nothing a session without app groups runs mentions the app marks
     {
         Assert.Equal("rule add to 198.51.100.7/32 priority 98 lookup main", NetConfig.DirectRouteCommand(Dest));

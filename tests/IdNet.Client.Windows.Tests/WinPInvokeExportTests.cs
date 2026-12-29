@@ -11,7 +11,7 @@ namespace IdNet.Tests;
 /// <c>WinNetConfigTests</c> — spec #624 moved the Core-code tests to where the code lives.</summary>
 public class WinPInvokeExportTests
 {
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(typeof(ServiceRuntime))] // plan windows-client-real-service: the SCM trio (StartServiceCtrlDispatcherW / RegisterServiceCtrlHandlerExW / SetServiceStatus)
     [InlineData(typeof(WinNetworkMonitor))] // #407: NotifyRouteChange2 / CancelMibChangeNotify2 (the old NotifyRouteChangeCancel import was never an export)
     public void Every_System_PInvoke_Resolves_To_A_Real_Export(Type owner)

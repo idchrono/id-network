@@ -11,7 +11,7 @@ namespace IdNet.Tests;
 /// test. The client-side CliUsage texts have their own home in CliUsageTests and are not touched here.</summary>
 public sealed class ServerUsageTextTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Help_Lists_Exactly_The_Kept_Options_And_The_Boot_Env()
     {
         var (exit, stdout, stderr) = await RunAsync("-h");
@@ -57,7 +57,7 @@ public sealed class ServerUsageTextTests
         Assert.DoesNotContain("NOT an internet exit", stdout);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Removed_Options_Exit_2_With_The_Usage()
     {
         // Spec #236: no backward-compat shims — each slimmed-away or renamed option is an unknown option at the CLI.

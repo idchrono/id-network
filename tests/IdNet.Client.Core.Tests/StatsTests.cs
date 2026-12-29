@@ -37,7 +37,7 @@ public class StatsTests : IDisposable
 
     // ---- speed window ----------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Speed_Is_Average_Over_Six_Seconds()
     {
         var now = 0L;
@@ -53,7 +53,7 @@ public class StatsTests : IDisposable
         Assert.Equal(2000, snap.RxBps); // (14000-2000) bytes over 6 s
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Speed_Uses_The_Available_Span_Before_The_Window_Fills()
     {
         var now = 0L;
@@ -69,7 +69,7 @@ public class StatsTests : IDisposable
         Assert.Equal(2000, store.Snapshot().TxBps); // 2000 bytes over 1 s
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Speed_Is_Zero_When_Idle_After_Session_Ends()
     {
         var now = 0L;
@@ -89,7 +89,7 @@ public class StatsTests : IDisposable
 
     // ---- cumulative accounting ---------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Cumulative_Adds_Each_Delta_Exactly_Once()
     {
         var now = 0L;
@@ -107,7 +107,7 @@ public class StatsTests : IDisposable
         Assert.Equal(2, c.Drops.NoPeer);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void EndSession_Picks_Up_The_Final_Delta_Since_The_Last_Tick()
     {
         var now = 0L;
@@ -131,7 +131,7 @@ public class StatsTests : IDisposable
 
     // ---- drops -------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void LinkLost_Then_Restored_Fills_The_Downtime_Of_The_Pending_Drop()
     {
         using var store = new StatsStore(PathIn(_dir, "s.json"), tickInterval: TimeSpan.Zero, nowMs: () => 0);
@@ -148,7 +148,7 @@ public class StatsTests : IDisposable
         Assert.Equal(1, store.Snapshot().Cumulative.ControlDrops);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Drop_List_Is_Capped_But_The_Cumulative_Count_Is_Not()
     {
         using var store = new StatsStore(PathIn(_dir, "s.json"), tickInterval: TimeSpan.Zero, nowMs: () => 0);
@@ -167,7 +167,7 @@ public class StatsTests : IDisposable
 
     // ---- clearing ------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Clear_Resets_The_Journal_And_Counting_Starts_Fresh_From_Now()
     {
         var now = 0L;
@@ -205,7 +205,7 @@ public class StatsTests : IDisposable
         Assert.Equal(3500, rec.TxBytes);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Clear_Persists_The_Reset_To_Disk()
     {
         var path = PathIn(_dir, "clear-persist.json");
@@ -229,7 +229,7 @@ public class StatsTests : IDisposable
 
     // ---- persistence --------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Stats_Survive_A_Restart_Via_The_File()
     {
         var path = PathIn(_dir, "persist.json");
@@ -259,7 +259,7 @@ public class StatsTests : IDisposable
 
     /// <summary>Regression: the sampler accumulates traffic between event-driven flushes (session end, drops) —
     /// the periodic flush must still write it, so the journal lags at most one flush interval, not one session.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Periodic_Flush_Writes_Traffic_Accumulated_Between_Events()
     {
         var now = 0L;
@@ -286,7 +286,7 @@ public class StatsTests : IDisposable
     /// <summary>A stats.json written before the inbound anti-spoofing counter existed has no "spoofedSource" in its
     /// drop breakdown: it must still load (the counter reads 0) with every other cumulative drop restored. #361: the
     /// file's "accessBlocked" key is inert the same way — the counter left with the per-peer access rules.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void An_Old_Stats_File_Without_SpoofedSource_Still_Loads()
     {
         var path = PathIn(_dir, "old.json");
@@ -304,7 +304,7 @@ public class StatsTests : IDisposable
         Assert.Equal(new StatsDrops(5, 6, 7, 8, 9, 10, SpoofedSource: 0), c.Drops); // the stale accessBlocked key is ignored, not restored
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void SpoofedSource_Drops_Accumulate_And_Survive_A_Restart()
     {
         var path = PathIn(_dir, "spoofed.json");
@@ -326,7 +326,7 @@ public class StatsTests : IDisposable
         Assert.Equal(3, file.GetProperty("cumulative").GetProperty("drops").GetProperty("spoofedSource").GetInt64()); // additive camelCase field on disk
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Corrupt_Stats_File_Reseeds_Fresh_Instead_Of_Throwing()
     {
         var path = PathIn(_dir, "corrupt.json");
@@ -338,7 +338,7 @@ public class StatsTests : IDisposable
         Assert.Empty(store.Snapshot().Sessions);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Updated_Fires_On_Sessions_Drops_And_Live_Ticks_Only()
     {
         var now = 0L;
@@ -356,7 +356,7 @@ public class StatsTests : IDisposable
         Assert.Equal(2, fired);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Snapshot_Carries_The_Dns_Observation_Status_From_Its_Source()
     {
         using var store = new StatsStore(PathIn(_dir, "s.json"), tickInterval: TimeSpan.Zero);
@@ -381,7 +381,7 @@ public class StatsTests : IDisposable
         Assert.Equal([5, 1], snap.Dns.ProviderForwards);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Snapshot_Carries_The_Ping_From_Its_Source()
     {
         using var store = new StatsStore(PathIn(_dir, "s.json"), tickInterval: TimeSpan.Zero);
@@ -400,13 +400,13 @@ public class StatsTests : IDisposable
         Assert.Equal(new DateTime(2026, 10, 16, 12, 0, 0, DateTimeKind.Utc), snap.Ping.AtUtc);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Engine_ControlRtt_Is_Null_While_Idle()
     {
         Assert.Null(TestClientApp.CreateEngine(NoClientPlatform.Instance).ControlRtt); // no session: nothing to measure, nothing to show
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Snapshot_Carries_The_Exit_Ping_From_Its_Source()
     {
         using var store = new StatsStore(PathIn(_dir, "s.json"), tickInterval: TimeSpan.Zero);
@@ -426,13 +426,13 @@ public class StatsTests : IDisposable
         Assert.Equal("aabbccddeeff00112233445566778899", snap.ExitPing.NodeId); // the UI names the measured node from it
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Engine_ExitRtt_Is_Null_While_Idle()
     {
         Assert.Null(TestClientApp.CreateEngine(NoClientPlatform.Instance).ExitRtt); // no session: nothing to measure, nothing to show
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Stats_File_Is_Born_0600()
     {
         if (OperatingSystem.IsWindows())

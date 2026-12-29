@@ -9,7 +9,7 @@ namespace IdNet.Tests;
 /// <see cref="TimingBudget"/> budgets (the old per-class magic-seconds copies are gone).</summary>
 public class BackupServiceSchedulerTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Scheduler_Runs_Only_When_Enabled_And_Then_At_The_Interval()
     {
         using var td = new BackupServiceTestSupport.TempDataDir();
@@ -88,7 +88,7 @@ public class BackupServiceSchedulerTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Scheduler_BacksOff_Failed_Runs_Instead_Of_Hot_Looping()
     {
         // Before spec #278: with no archive ever made, NextRunLocked returned `now` — every pass was due with
@@ -137,7 +137,7 @@ public class BackupServiceSchedulerTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Scheduler_Resumes_The_Plain_Schedule_After_The_First_Success()
     {
         using var td = new BackupServiceTestSupport.TempDataDir();

@@ -17,7 +17,7 @@ public class PlainDnsClientTests
     private static byte[] Answer(string ip, ushort id = 1, string name = "example.com") =>
         DnsWire.BuildResponse(id, name, DnsWire.TypeA, DnsWire.RcodeNoError, true, 60, IPAddress.Parse(ip));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Answers_Over_Udp_Single_Exchange_No_Tcp()
     {
         using var server = new FakePlainDnsServer();
@@ -33,7 +33,7 @@ public class PlainDnsClientTests
         Assert.Null(client.Stats.LastErrorMessage); // a clean run records nothing
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Silence_Times_Out_Retries_Exactly_Once_Then_Reports_Error_Once()
     {
         using var server = new FakePlainDnsServer(); // default: silence
@@ -47,7 +47,7 @@ public class PlainDnsClientTests
         Assert.Contains("timed out", events[0].LastErrorMessage);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Truncated_Udp_Answer_Is_Re_Sent_Over_Tcp_To_The_Same_Endpoint()
     {
         using var server = new FakePlainDnsServer();
@@ -65,7 +65,7 @@ public class PlainDnsClientTests
         Assert.Equal(1, server.TcpExchanges); // once — no retry storm around the TCP leg
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Tcp_Leg_Failure_Fails_The_Call_A_Fragment_Is_Never_Served()
     {
         using var server = new FakePlainDnsServer();
@@ -80,7 +80,7 @@ public class PlainDnsClientTests
         Assert.Contains("truncated", client.Stats.LastErrorMessage);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Protect_Hook_Runs_On_Every_Socket_And_Source_Range_Bind_Lands_Inside_It() // task 10/12 seams
     {
         using var server = new FakePlainDnsServer();
@@ -96,13 +96,13 @@ public class PlainDnsClientTests
         Assert.InRange(querier!.Port, 54000, 54000 + PlainDnsClient.SourceRangeWidth - 1); // bound INSIDE the excluded range
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Default_Source_Port_Range_Is_Null_On_Any_Runner() // #341: the macOS fixed-window default is retired — a default-built client dials with ephemeral source ports off every OS; the pin asserts the decision directly, so it holds off-macOS CI
     {
         Assert.Null(PlainDnsClient.DefaultSourcePortRange);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Concurrent_Default_Builds_Answer_Without_Source_Port_Collisions() // #341 regression: pre-fix the macOS default bound every dial into one 16-port window, so parallel lookups collided in bind() before reaching the network (EADDRINUSE → breaker churn)
     {
         using var server = new FakePlainDnsServer();
@@ -119,7 +119,7 @@ public class PlainDnsClientTests
         Assert.DoesNotContain("in use", client.Stats.LastErrorMessage ?? ""); // …and no EADDRINUSE recorded
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Default_Factory_Binds_Plain_Slots_To_PlainDnsClient_With_The_Linux_Mark_Flag() // seam proof, mirrors the DoH mark-flag test
     {
         var plain = new DnsForwarder.Provider("192.0.2.7:5353", null, new IPEndPoint(IPAddress.Parse("192.0.2.7"), 5353));
@@ -132,7 +132,7 @@ public class PlainDnsClientTests
         Assert.Null(fwd.ProviderClient("192.0.2.7:5353")); // and plain slots have no DoH handle to re-pin through
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Udp_Answer_From_A_Foreign_Source_Endpoint_Is_Dropped()
     {
         // spec #278: the upstream socket stays silent; a DIFFERENT local port answers the query with a perfectly

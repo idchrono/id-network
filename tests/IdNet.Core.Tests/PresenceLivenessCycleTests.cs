@@ -16,7 +16,7 @@ namespace IdNet.Tests;
 /// regardless of inbound traffic, keeping dead-link detection, the heartbeat RTT ring (#244/#294) and reconnect untouched.</summary>
 public class PresenceLivenessCycleTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Inbound_Broadcast_Storm_Never_Silences_The_Heartbeat_Or_The_Membership()
     {
         var ping = TimeSpan.FromMilliseconds(500); // Options.PingInterval test knob — production cadence is 15 s

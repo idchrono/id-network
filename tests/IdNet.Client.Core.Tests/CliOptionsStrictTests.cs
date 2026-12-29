@@ -23,7 +23,7 @@ public class CliOptionsStrictTests
 
     // ---- criterion 1: `--web abc` is an honest usage error -----------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Web_With_A_Non_Port_Value_Is_A_Usage_Error()
     {
         var (opts, error) = CliOptions.Parse(["--web", "abc"], Usage, _ => null);
@@ -32,7 +32,7 @@ public class CliOptionsStrictTests
         Assert.Contains("bad --web port 'abc'", error);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Web_With_A_Non_Port_Value_Exits_Two_At_The_Host()
     {
         var (output, error, code) = await RunHostAsync("--web", "abc");
@@ -44,7 +44,7 @@ public class CliOptionsStrictTests
 
     // ---- criterion 2: unknown options carry the error: prefix ----------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Unknown_Option_Error_Starts_With_The_Error_Prefix_And_Keeps_Usage()
     {
         var (opts, error) = CliOptions.Parse(["--nope"], Usage, _ => null);
@@ -54,7 +54,7 @@ public class CliOptionsStrictTests
         Assert.Contains(Usage, error); // the per-binary usage stays appended — the flag list is how an operator recovers
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Unknown_Option_Exits_Two_Printing_The_Prefixed_Message_At_The_Host()
     {
         var (_, error, code) = await RunHostAsync("--nope");
@@ -65,7 +65,7 @@ public class CliOptionsStrictTests
 
     // ---- criterion 3: the honest --web spellings and positional parsing are unchanged -----------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Bare_Web_Keeps_The_Default_Port()
     {
         var (opts, error) = CliOptions.Parse(["--web"], Usage, _ => null);
@@ -75,7 +75,7 @@ public class CliOptionsStrictTests
         Assert.False(opts.WebOff);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Web_Port_Value_Is_Consumed_As_The_Port()
     {
         var (opts, error) = CliOptions.Parse(["--web", "9000"], Usage, _ => null);
@@ -85,7 +85,7 @@ public class CliOptionsStrictTests
         Assert.False(opts.WebOff);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Web_Off_Is_Accepted_And_Consumed()
     {
         var (opts, error) = CliOptions.Parse(["--web", "off"], Usage, _ => null);
@@ -94,7 +94,7 @@ public class CliOptionsStrictTests
         Assert.True(opts!.WebOff);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Web_FollowedBy_Another_Flag_Keeps_The_Bare_Web_Semantics()
     {
         var (opts, error) = CliOptions.Parse(["--web", "--exit-node"], Usage, _ => null);
@@ -105,7 +105,7 @@ public class CliOptionsStrictTests
         Assert.True(opts.ExitNode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Web_Port_Then_A_Bare_Config_Path_Still_Parses()
     {
         var (opts, error) = CliOptions.Parse(["--web", "9000", "node.json"], Usage, _ => null);
@@ -116,7 +116,7 @@ public class CliOptionsStrictTests
         Assert.False(opts.ConfigFromDeepLink);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Bare_Deep_Link_Still_Rewrites_And_Is_Marked_As_Deep_Link()
     {
         var (opts, error) = CliOptions.Parse(["idnet://join?url=http%3A%2F%2F10.0.2.9%3A8888%2Fjoin%2FT0ken%2Fconfig"], Usage, _ => null);
@@ -128,7 +128,7 @@ public class CliOptionsStrictTests
 
     // ---- #220: --allow-insecure-config-url / IDNET_ALLOW_INSECURE_CONFIG_URL, the transport guard's escape hatch ----
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Allow_Insecure_Flag_Sets_The_Override()
     {
         var (opts, error) = CliOptions.Parse(["--config", "http://h:8787/join/t", "--allow-insecure-config-url"], Usage, _ => null);
@@ -137,7 +137,7 @@ public class CliOptionsStrictTests
         Assert.True(opts!.AllowInsecureConfigUrl);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("1", true)]
     [InlineData("on", true)]
     [InlineData("0", false)]
@@ -151,16 +151,16 @@ public class CliOptionsStrictTests
         Assert.Equal(expected, opts!.AllowInsecureConfigUrl);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Neither_Flag_Nor_Env_Keeps_The_Guard_Armored()
         => Assert.False(CliOptions.Parse(["--config", "http://h:8787/join/t"], Usage, _ => null).Options!.AllowInsecureConfigUrl);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Flag_Wins_Over_A_Disallowing_Env()
         => Assert.True(CliOptions.Parse(["--config", "http://h:8787/join/t", "--allow-insecure-config-url"],
             Usage, name => name == "IDNET_ALLOW_INSECURE_CONFIG_URL" ? "0" : null).Options!.AllowInsecureConfigUrl);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Insecure_Fetch_Warns_Only_Where_The_Guard_Would_Have_Refused()
     {
         StartOptions WithHatch(bool open) => new("cfg", CliOptions.DefaultWebPort, false, "127.0.0.1", null, false, AllowInsecureConfigUrl: open);
@@ -177,7 +177,7 @@ public class CliOptionsStrictTests
         Assert.Null(ClientHost.InsecureConfigFetchWarning(WithHatch(true), "/etc/idnet/config.json")); // the file door never fetches
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Public_Plain_Http_Config_Url_Exits_Two_With_The_Rejection_And_Never_Talks()
     {
         // AC1, the CLI door: --config http://<public> exits non-zero with the rejection sentence — and the sentence IS

@@ -17,7 +17,7 @@ public class MacNetConfigRefreshEscapeTests
     private const string DefaultViaUtun = "route to: default\ndestination: default\n         mask: default\n      interface: utun5\n";
     private const string DefaultNoIpv4Gateway = "route to: default\ndestination: default\n         mask: default\n        gateway: link#8\n      interface: en0\n"; // route(8) prints a scrape like this when the default has no IPv4 gateway to name
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Refresh_Converges_The_Escape_Onto_The_Current_Physical_Gateway_Delete_Then_Add()
     {
         var server = IPAddress.Parse("203.0.113.10");
@@ -28,7 +28,7 @@ public class MacNetConfigRefreshEscapeTests
             cmds); // delete BEFORE add: converge over any stale line, same idiom as AddDirectRoute
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Refresh_Leaves_The_Escape_Alone_When_The_Default_Route_Is_Not_A_Usable_Physical_Line()
     {
         var server = IPAddress.Parse("203.0.113.10");

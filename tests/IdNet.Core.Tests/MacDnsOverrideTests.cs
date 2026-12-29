@@ -15,13 +15,13 @@ public class MacDnsOverrideTests : IDisposable
 
     public void Dispose() { try { Directory.Delete(_dir, true); } catch { /* best effort */ } }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Override_Targets_Port_Fifty_Three_Because_A_Service_Dns_List_Has_No_Ports() =>
         Assert.Equal(53, MacDnsOverride.OverridePort); // apps always ask <server>:53 — a service's DNS list has no port field
 
     // ---- the default-route + service-order reads (pure) ---------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Default_Route_Interface_Is_Read_From_Its_Own_Line()
     {
         Assert.Equal("en0", MacDnsOverride.ParseDefaultRouteInterface(
@@ -39,7 +39,7 @@ public class MacDnsOverrideTests : IDisposable
         Assert.Null(MacDnsOverride.ParseDefaultRouteInterface("interface:   "));                                    // a line without a device names nothing
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Service_Order_Pairs_Names_With_Devices_And_Marks_Disabled_Services()
     {
         var entries = MacDnsOverride.ParseServiceOrder(
@@ -66,7 +66,7 @@ public class MacDnsOverrideTests : IDisposable
         Assert.Null(MacDnsOverride.SelectServiceForDevice(entries, null));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Service_Without_A_Hardware_Line_Is_Dropped()
     {
         var entries = MacDnsOverride.ParseServiceOrder("(1) Wi-Fi\n(2) Ethernet\n(Hardware Port: Ethernet, Device: en1)\n");
@@ -74,7 +74,7 @@ public class MacDnsOverrideTests : IDisposable
         Assert.Equal([new MacDnsOverride.ServiceEntry("Ethernet", "en1", true)], entries); // the unpaired name can never be matched to a device
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Dns_Server_Answer_Parses_The_No_Servers_Sentence_As_An_Empty_List()
     {
         Assert.True(MacDnsOverride.TryParseDnsServers("There aren't any DNS Servers set on Wi-Fi.\n", out var empty));
@@ -92,7 +92,7 @@ public class MacDnsOverrideTests : IDisposable
 
     // ---- the command lines: pinned data -------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Tool_Command_Lines_Are_Pinned()
     {
         Assert.Equal("-n get default", MacDnsOverride.DefaultRouteArguments);                 // numeric output: a dead gateway must not trigger a reverse lookup
@@ -106,7 +106,7 @@ public class MacDnsOverrideTests : IDisposable
         Assert.Equal([("dscacheutil", "-flushcache"), ("killall", "-HUP mDNSResponder")], MacDnsOverride.FlushCommands); // both best effort: a host without them must never fail an install
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Quoted_Service_Name_Survives_The_Runner_Tokenizer()
     {
         Assert.Equal(["-setdnsservers", "USB 10/100/1000 LAN", "127.0.0.1"], MacDnsOverride.SplitCommandLine(MacDnsOverride.SetDnsArguments("USB 10/100/1000 LAN", ["127.0.0.1"])));
@@ -115,7 +115,7 @@ public class MacDnsOverrideTests : IDisposable
 
     // ---- the state file (crash-recovery memory) -----------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_State_File_Round_Trips_The_Pinned_Json_Shape()
     {
         var json = MacDnsOverride.SerializeState(new MacDnsOverride.State(
@@ -133,7 +133,7 @@ public class MacDnsOverrideTests : IDisposable
         Assert.Empty(loaded.Services[1].Previous); // an empty list IS "restore Empty" — it must survive the round trip as empty, not disappear
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void LoadState_Returns_Null_When_Missing_Corrupt_Or_Unusable()
     {
         Directory.CreateDirectory(_dir);
@@ -152,7 +152,7 @@ public class MacDnsOverrideTests : IDisposable
         Assert.Null(MacDnsOverride.LoadState(withoutPrevious)); // "an unknown original" is not restorable — refuse the record rather than guess
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void IsOurMarker_Recognizes_Only_The_Bind_Ladders_Own_Loopback_Addresses()
     {
         Assert.True(MacDnsOverride.IsOurMarker(["127.0.0.1"]));  // the crash + lost-state-file shape: our own dead resolver
@@ -167,7 +167,7 @@ public class MacDnsOverrideTests : IDisposable
 
     // ---- install -----------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Install_Snapshots_The_Active_Service_Writes_The_State_File_First_And_Flushes()
     {
         Directory.CreateDirectory(_dir);
@@ -204,7 +204,7 @@ public class MacDnsOverrideTests : IDisposable
         });
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Install_Refuses_A_Wrong_Port_And_Does_Nothing_At_All()
     {
         Directory.CreateDirectory(_dir);
@@ -221,7 +221,7 @@ public class MacDnsOverrideTests : IDisposable
         Assert.False(File.Exists(statePath));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Install_Without_An_Active_Service_Is_A_No_Op()
     {
         Directory.CreateDirectory(_dir);
@@ -238,7 +238,7 @@ public class MacDnsOverrideTests : IDisposable
         Assert.False(File.Exists(statePath));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Second_Install_Keeps_The_Recorded_Previous_List_And_The_Other_Services()
     {
         Directory.CreateDirectory(_dir);
@@ -257,7 +257,7 @@ public class MacDnsOverrideTests : IDisposable
         Assert.Empty(state.Services.Single(s => s.Name == "Ethernet").Previous); // and a still-overridden service is not forgotten — teardown must restore it
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Stale_Marker_Without_A_Record_Snapshots_As_Automatic_Dns()
     {
         Directory.CreateDirectory(_dir);
@@ -270,7 +270,7 @@ public class MacDnsOverrideTests : IDisposable
         Assert.Empty(MacDnsOverride.LoadState(statePath)!.Services.Single().Previous); // restore falls back to automatic DNS — beats pointing DNS at our dead resolver forever
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Failed_Set_Restores_The_Service_Keeps_The_State_And_Rethrows_The_Tool_Error()
     {
         Directory.CreateDirectory(_dir);
@@ -293,7 +293,7 @@ public class MacDnsOverrideTests : IDisposable
         Assert.True(File.Exists(statePath)); // deliberately kept: a failed rollback must leave cleanup-routing its recovery memory
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Failed_Service_Order_Read_Throws_Instead_Of_Silently_Doing_Nothing()
     {
         Directory.CreateDirectory(_dir);
@@ -311,7 +311,7 @@ public class MacDnsOverrideTests : IDisposable
 
     // ---- reapply (network change) ------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Reapply_On_The_Same_Service_Only_Reapplies_The_Bound_Address()
     {
         Directory.CreateDirectory(_dir);
@@ -330,7 +330,7 @@ public class MacDnsOverrideTests : IDisposable
         Assert.Equal(["8.8.8.8"], MacDnsOverride.LoadState(statePath)!.Services.Single().Previous);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Reapply_Moves_To_The_New_Active_Service_And_Restores_The_Old_One()
     {
         Directory.CreateDirectory(_dir);
@@ -360,7 +360,7 @@ public class MacDnsOverrideTests : IDisposable
         Assert.Equal(["9.9.9.9"], snapshot.Previous);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Reapply_Offline_Restores_Every_Saved_Service_And_Forgets_Them()
     {
         Directory.CreateDirectory(_dir);
@@ -381,7 +381,7 @@ public class MacDnsOverrideTests : IDisposable
 
     // ---- remove (teardown / cleanup-routing) --------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Remove_Restores_Every_Saved_Service_By_Name_Flushes_And_Deletes_The_Record()
     {
         Directory.CreateDirectory(_dir);
@@ -398,7 +398,7 @@ public class MacDnsOverrideTests : IDisposable
         Assert.False(File.Exists(statePath));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Remove_Without_A_Record_Deletes_The_File_And_Touches_No_Service()
     {
         Directory.CreateDirectory(_dir);
@@ -412,7 +412,7 @@ public class MacDnsOverrideTests : IDisposable
         Assert.False(File.Exists(statePath)); // the record is deleted either way: it must never point at a dead resolver
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Remove_Is_Best_Effort_A_Throwing_Tool_Never_Escapes()
     {
         Directory.CreateDirectory(_dir);
@@ -431,7 +431,7 @@ public class MacDnsOverrideTests : IDisposable
 
     // ---- the spec's §4 boundary: no pf DNS redirect on the macOS path --------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void No_Pf_Command_Is_Ever_Produced()
     {
         Directory.CreateDirectory(_dir);

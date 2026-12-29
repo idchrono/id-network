@@ -22,7 +22,7 @@ public class HandshakeTests
         return (a, b);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Both_Sides_Derive_Matching_Transport_Keys()
     {
         var (a, b) = DoHandshake(out _, out _);
@@ -36,7 +36,7 @@ public class HandshakeTests
         Assert.Equal(a.TranscriptHash, b.TranscriptHash);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Peer_Static_Is_Authenticated_On_Both_Sides()
     {
         var (a, b) = DoHandshake(out var sApriv, out var sRpriv);
@@ -44,7 +44,7 @@ public class HandshakeTests
         Assert.Equal(Crypto.PublicKeyFromPrivate(sApriv), b.PeerStaticPub); // B authenticated A
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Transport_Frames_Roundtrip()
     {
         var (a, b) = DoHandshake(out _, out _);
@@ -54,7 +54,7 @@ public class HandshakeTests
         Assert.Equal("hello mesh", System.Text.Encoding.UTF8.GetString(rx.Open(tx.Seal("hello mesh"u8))!));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tampered_M2_Is_Rejected()
     {
         var sA = NewPriv(); var sR = NewPriv(); var pubR = Crypto.PublicKeyFromPrivate(sR); // consistent responder
@@ -65,7 +65,7 @@ public class HandshakeTests
         Assert.Throws<CryptographicFailure>(() => pending.Complete(m2));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Wrong_Responder_Cannot_Decrypt_M1()
     {
         var sA = NewPriv(); var pubR = Crypto.PublicKeyFromPrivate(NewPriv());
@@ -73,7 +73,7 @@ public class HandshakeTests
         Assert.Throws<CryptographicFailure>(() => Handshake.Respond(m1, NewPriv())); // not the sealed-to responder
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Oversized_And_Undersized_Frames_Are_Rejected()
     {
         // #270 strict frame lengths: PROTOCOL.md pins m1 = eA||sealed static = 80 B, m2 = eB||tag = 48 B.
@@ -91,7 +91,7 @@ public class HandshakeTests
         Assert.Throws<CryptographicFailure>(() => Handshake.Respond(Array.Empty<byte>(), sR));                       // the pre-#270 floor of ">= 48" is gone: any wrong length is refused
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Replay_Window_Rejects_Duplicates_And_Too_Old()
     {
         var key = new byte[32]; RandomNumberGenerator.Fill(key);
@@ -106,7 +106,7 @@ public class HandshakeTests
         Assert.Null(rx.Open(f0));      // replay of an already-accepted frame -> rejected
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Restarted_Peer_Counters_Are_Rejected_By_The_Old_Window()
     {
         // Why a stale session must be TORN DOWN, not reused: after a peer restarts, its fresh CipherState counts from 0
@@ -127,7 +127,7 @@ public class HandshakeTests
         Assert.Equal("post-restart", System.Text.Encoding.UTF8.GetString(rxNew.Open(txNew.Seal("post-restart"u8))!));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void ActiveProbe_ForgedMessages_OnlyEverThrowCryptographicFailure()
     {
         // #212, mirroring NoiseIKTests' active-probe contract for the mesh XK handshake: the receive loops catch

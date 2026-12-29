@@ -23,7 +23,7 @@ public sealed class UnobservedTaskHookTests
 
     /// <summary>AC: a faulted unobserved task surfaces as exactly one Warn line via the hook (prefix `task:`, exception type +
     /// message), and the hook observed it — the probe, subscribed AFTER Install, must see e.Observed already true.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Faulted_Unobserved_Task_Logs_One_Warn_Line_And_Is_Observed()
     {
         var lines = new ConcurrentQueue<(LogLevel Level, string Message)>();
@@ -64,7 +64,7 @@ public sealed class UnobservedTaskHookTests
 
     /// <summary>AC: repeated installs subscribe once — the second Install is a no-op (the first sink stays), so one fault still
     /// yields exactly one line, through the first sink only.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Repeated_Install_Subscribes_Once_And_First_Sink_Wins()
     {
         var first = new ConcurrentQueue<string>();

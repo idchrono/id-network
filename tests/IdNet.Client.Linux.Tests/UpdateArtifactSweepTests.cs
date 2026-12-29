@@ -24,7 +24,7 @@ public class UpdateArtifactSweepTests
 
     // ---- the start sweep over the temp dir ------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Sweep_RemovesStaleArtifacts_KeepsFreshAndUnrelated()
     {
         var temp = Directory.CreateTempSubdirectory("idnet-sweep-").FullName;
@@ -51,7 +51,7 @@ public class UpdateArtifactSweepTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Sweep_HonoursTheOneHourFloor_ACallerShrinksNothing_AndWideningIsHonest()
     {
         var temp = Directory.CreateTempSubdirectory("idnet-sweep-floor-").FullName;
@@ -78,7 +78,7 @@ public class UpdateArtifactSweepTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Sweep_ReportsUndeletableEntries_InFailed_AndStillReclaimsTheRest()
     {
         if (OperatingSystem.IsWindows())
@@ -118,7 +118,7 @@ public class UpdateArtifactSweepTests
 
     // ---- the install path deletes (success) / keeps (failure) its artifact ----------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task SuccessfulInstall_LeavesNoDownloadedArtifact()
     {
         var payload = Payload();
@@ -137,7 +137,7 @@ public class UpdateArtifactSweepTests
         await ControlClient.WaitUntilAsync(() => Directory.GetFiles(fx.Dir, "idnet-update-*").Length == 0, cts.Token, 10_000);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task FailedInstall_KeepsTheArtifact_SoRetryNeedsNoRefetch()
     {
         const string boom = "cannot write /usr/bin/idnet: the install path is not writable by this user — run as root (or an administrator) and retry";

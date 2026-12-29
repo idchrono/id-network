@@ -23,7 +23,7 @@ public class MeshNodeConnectLeakTests
 {
     /// <summary>Issue AC1: N failed connect attempts against a refusing endpoint leave no live socket behind, and a node
     /// dialing the real server afterwards still registers.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Refused_Dials_Dispose_The_Control_Socket_And_A_Later_Registration_Still_Works()
     {
         await using var fx = MeshServerFixture.Create();
@@ -51,7 +51,7 @@ public class MeshNodeConnectLeakTests
 
     /// <summary>The refusal class the in-session revoke loop hits forever (issue Context): the server reads m1 and closes
     /// without m2 → HandshakeRejectedException — the socket must not survive it.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Refused_Handshake_Disposes_The_Control_Socket()
     {
         await using var fx = MeshServerFixture.Create();
@@ -88,7 +88,7 @@ public class MeshNodeConnectLeakTests
     /// <summary>The timeout leak path (issue Context: "m2 timeout"): a hanging endpoint that never answers m2 must end
     /// with TimeoutException AND a closed socket. This test carries the suite's one ~10 s wait — the handshake response
     /// timeout in ConnectAndRegisterAsync is hardcoded.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Hanging_Handshake_Times_Out_And_Disposes_The_Control_Socket()
     {
         await using var fx = MeshServerFixture.Create();
@@ -124,7 +124,7 @@ public class MeshNodeConnectLeakTests
     /// <summary>Issue AC2 on the caller path: a server that completes the real Noise handshake but answers a Registered
     /// the client cannot APPLY (no Subnet) — ApplyRegistration throws AFTER the plane swap. The exception must surface
     /// and the planes must be exactly the pre-attempt state (never a first connect "registered" on dead keys).</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Unappliable_Registration_Surfaces_And_Leaves_The_Planes_At_Their_Pre_Attempt_State()
     {
         await using var fx = MeshServerFixture.Create();
@@ -149,7 +149,7 @@ public class MeshNodeConnectLeakTests
     /// <summary>Issue AC2 where the half-swap actually bites: a reconnect whose handshake completes but whose registration
     /// fails must NOT leave the live node riding the failed session's datagram keys while its control channel is gone —
     /// the previous registration's plane instances stay installed (the supervisor narrates the failure and retries).</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Failed_ReRegistration_Restores_The_Pre_Attempt_Planes()
     {
         await using var fx = MeshServerFixture.Create();

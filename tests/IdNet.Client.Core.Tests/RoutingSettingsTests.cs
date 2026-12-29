@@ -27,7 +27,7 @@ public class RoutingSettingsTests
 
     // ---- the seed table ---------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Missing_File_Seeds_The_One_Lan_Row_And_Writes_Nothing()
     {
         var path = TempPath();
@@ -41,7 +41,7 @@ public class RoutingSettingsTests
         Assert.Equal(RoutingSettings.DefaultLan, Assert.Single(r.Policy.Plan().DirectCidrs)); // …and the kernel prefix is the seed row
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Corrupt_File_Reseeds_The_Seed_Row()
     {
         var path = TempPath();
@@ -58,7 +58,7 @@ public class RoutingSettingsTests
 
     // ---- roundtrip + file shape ---------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void MergeRules_Roundtrips_The_Whole_Table_In_File_Order()
     {
         var path = TempPath();
@@ -85,7 +85,7 @@ public class RoutingSettingsTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void MergeRules_Absent_Rules_Keep_Stored_Present_Replace_Wholesale_And_An_Empty_Table_Empties()
     {
         var path = TempPath();
@@ -106,7 +106,7 @@ public class RoutingSettingsTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_File_Without_A_Rules_Key_Reads_With_The_Seed_Row()
     {
         var path = TempPath();
@@ -124,7 +124,7 @@ public class RoutingSettingsTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void An_Explicit_Empty_Rules_Table_Loads_Empty_And_Is_Never_Re_Seeded()
     {
         var path = TempPath();
@@ -143,7 +143,7 @@ public class RoutingSettingsTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Ip_Match_Is_Canonicalized_Enabled_True_Is_Omitted_And_A_Missing_Id_Is_Minted()
     {
         var path = TempPath();
@@ -169,7 +169,7 @@ public class RoutingSettingsTests
 
     // ---- save-time validation — every rejection leaves the file byte-identical --------------------------------------
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("x", "y", "1.2.3.0/24", null, "kind must be app, domain or ip")] // unknown kind
     [InlineData("ip", "wash", "1.2.3.0/24", null, "action must be gateway, local or block")] // unknown action
     [InlineData("domain", "gateway", "^a\\.", null, "must name a node id")] // gateway without a node
@@ -201,7 +201,7 @@ public class RoutingSettingsTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void MergeRules_Accepts_An_Ip_Row_Naming_A_Node()
     {
         // issue #622: ip → gateway is a legal row shape now — stored, compiled into the shared policy, and
@@ -228,7 +228,7 @@ public class RoutingSettingsTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void An_Ip_Gateway_Row_Is_A_Flow_Row_For_The_Order_Law()
     {
         // issue #622: ip→gateway is a flow row — a "local" row behind it still 400s (the order law is unchanged)
@@ -249,7 +249,7 @@ public class RoutingSettingsTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void MergeRules_Rejects_Duplicate_Ids_And_Two_Rows_For_One_App()
     {
         var path = TempPath();
@@ -268,7 +268,7 @@ public class RoutingSettingsTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Local_Row_After_A_Flow_Row_Is_Rejected_Naming_Both_Indexes()
     {
         // "Off the tunnel" is applied by the OS BEFORE any of this runs — a local row behind a flow row is a lie the
@@ -291,7 +291,7 @@ public class RoutingSettingsTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Block_Row_Under_A_Local_Default_Is_Rejected_The_Refusal_Rides_The_Tunnel()
     {
         var path = TempPath();
@@ -306,7 +306,7 @@ public class RoutingSettingsTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Gateway_Words_And_Hex_Node_Ids_Are_Stored_In_Canonical_Case()
     {
         // #317: the policy and the router compare "local"/"block" ordinally and the peer directory looks node ids up as
@@ -341,7 +341,7 @@ public class RoutingSettingsTests
 
     // ---- lenient LOAD of hand edits -------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Hand_Edited_Table_Loads_Leniently_Bad_Rows_Drop_With_A_Warning()
     {
         var path = TempPath();
@@ -374,7 +374,7 @@ public class RoutingSettingsTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Loaded_Misordered_Table_Keeps_Every_Row_But_Only_The_Leading_Local_Runs_Kernel_Prefix()
     {
         // The lenient load does NOT silently reorder reality: matches answer the rows as stored, while the kernel
@@ -404,7 +404,7 @@ public class RoutingSettingsTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Hand_Edited_Default_And_Node_Id_Load_In_Canonical_Case()
     {
         var path = TempPath();
@@ -419,7 +419,7 @@ public class RoutingSettingsTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Loaded_Block_Row_Under_A_Local_Default_Loads_Unchanged_With_One_Warning()
     {
         // Save refuses this combination; a hand edit can still produce it. The load stays lenient (like the local-after-flow
@@ -457,7 +457,7 @@ public class RoutingSettingsTests
 
     // ---- retired keys: silent on load, gone on the next save -----------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Retired_Keys_Seed_The_Table_And_The_Next_Save_Drops_Them_Silently()
     {
         var path = TempPath();
@@ -496,7 +496,7 @@ public class RoutingSettingsTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void DesktopApp_Starts_On_Old_Format_Profiles_And_Routing_Files_With_Defaults_For_The_Retired_Keys()
     {
         var profiles = TempPath("profiles");
@@ -535,7 +535,7 @@ public class RoutingSettingsTests
 
     // ---- hot reload of the shared policy --------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task External_File_Edit_Hot_Reloads_The_Shared_Policy()
     {
         var path = TempPath();
@@ -574,7 +574,7 @@ public class RoutingSettingsTests
 
     // ---- observation (#353 retired the flag — the domain rows carry the wish) ------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Legacy_ObserveDns_Key_Is_Ignored_On_Load_And_Dropped_On_Save()
     {
         var path = TempPath();
@@ -604,7 +604,7 @@ public class RoutingSettingsTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Domain_Row_Presence_Alone_Wants_Observation_A_Disabled_One_Does_Not()
     {
         // Decision 11 as #353 left it: observation runs when ANY enabled domain row exists; ip/app rows never ask for
@@ -630,7 +630,7 @@ public class RoutingSettingsTests
 
     // ---- DNS egress — fixed since #352 (the keys left the persisted shape) ------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Dns_Keys_Are_Ignored_On_Load_And_Never_Written_Again()
     {
         var path = TempPath();
@@ -669,7 +669,7 @@ public class RoutingSettingsTests
 
     // ---- transport (plan tcp-data-transport) ---------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Transport_Defaults_To_Udp_And_Persists_Only_An_Explicit_Tcp()
     {
         var path = TempPath();
@@ -700,7 +700,7 @@ public class RoutingSettingsTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Transport_Rejects_Unknown_Values_And_Keeps_The_Stored_Choice()
     {
         var path = TempPath();
@@ -726,7 +726,7 @@ public class RoutingSettingsTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Invalid_Transport_On_Disk_Reads_As_Udp_And_Keeps_The_Rest()
     {
         var path = TempPath();
@@ -746,7 +746,7 @@ public class RoutingSettingsTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Hand_Edited_Transport_Hot_Reloads_Memory()
     {
         var path = TempPath();
@@ -769,7 +769,7 @@ public class RoutingSettingsTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Stale_FullTunnel_Key_Is_Ignored_And_Dropped_On_Save()
     {
         var path = TempPath();
@@ -795,7 +795,7 @@ public class RoutingSettingsTests
 
     // ---- leak guard (issue #490) -------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void LeakGuard_Defaults_Off_And_Persists_Only_An_Explicit_True()
     {
         var path = TempPath();
@@ -826,7 +826,7 @@ public class RoutingSettingsTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void LeakGuard_Absent_Key_Reads_Off_And_Garbage_Does_Not_Enable()
     {
         var path = TempPath();
@@ -863,7 +863,7 @@ public class RoutingSettingsTests
 
     // ---- the Changed event (plan leak-guard-yields-this-device #172) ---------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Changed_Fires_On_The_Save_Thread_With_The_Applied_State()
     {
         var path = TempPath();
@@ -893,7 +893,7 @@ public class RoutingSettingsTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Changed_Fires_On_External_Reload_But_Not_At_Construction()
     {
         var path = TempPath();
@@ -937,7 +937,7 @@ public class RoutingSettingsTests
         return (dir, path);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Failed_Save_Keeps_The_Merged_Table_Live_Fires_Changed_And_Warns_Once()
     {
         var (dir, path) = UnwritableStore();
@@ -959,7 +959,7 @@ public class RoutingSettingsTests
         finally { Directory.Delete(dir, recursive: true); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Failed_Save_Still_Applies_Every_Setter()
     {
         var (dir, path) = UnwritableStore();
@@ -985,7 +985,7 @@ public class RoutingSettingsTests
         Assert.True(reloaded(), "the watcher did not reload the hand edit in time");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Saved_Routing_File_Is_Born_0600()
     {
         if (OperatingSystem.IsWindows())

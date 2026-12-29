@@ -22,7 +22,7 @@ public class SessionCipherTests
 
     // ---- SessionCipher: format and integrity ----------------------------------------------------
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(SessionReplayMode.Window)]
     [InlineData(SessionReplayMode.Strict)]
     public void Seal_Then_Open_Round_Trips_The_Payload(SessionReplayMode mode)
@@ -36,7 +36,7 @@ public class SessionCipherTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Open_Reports_The_Authenticated_Sequence_Numbers_In_Send_Order()
     {
         var (tx, rx) = Pair(SessionReplayMode.Window);
@@ -47,7 +47,7 @@ public class SessionCipherTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Flipping_Any_Byte_Of_Nonce_Ciphertext_Or_Tag_Fails_To_Open()
     {
         var key = NewKey();
@@ -62,7 +62,7 @@ public class SessionCipherTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Truncated_Or_Empty_Input_Fails_To_Open()
     {
         var (tx, rx) = Pair(SessionReplayMode.Window, maxPad: 0);
@@ -74,7 +74,7 @@ public class SessionCipherTests
         Assert.Empty(opened);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Different_Key_Fails_To_Open()
     {
         using var tx = new SessionCipher(NewKey(), 32, SessionReplayMode.Window);
@@ -82,7 +82,7 @@ public class SessionCipherTests
         Assert.False(rx.TryOpen(tx.Seal(Encoding.ASCII.GetBytes("secret")), out _));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Same_Payload_Seals_To_Different_Bytes_Every_Time()
     {
         var (tx, _) = Pair(SessionReplayMode.Window, maxPad: 0);
@@ -92,7 +92,7 @@ public class SessionCipherTests
         Assert.NotEqual(a, b);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(SessionCipher.UdpMaxPad)]
     [InlineData(SessionCipher.ControlMaxPad)]
     public void Padding_Stays_Within_MaxPad_And_Lengths_Vary(int maxPad)
@@ -116,14 +116,14 @@ public class SessionCipherTests
         Assert.True(lengths.Count > maxPad / 2, $"only {lengths.Count} distinct lengths for maxPad {maxPad}");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void MaxPad_Zero_Gives_A_Fixed_Length()
     {
         var (tx, _) = Pair(SessionReplayMode.Window, maxPad: 0);
         Assert.All(Enumerable.Range(0, 50), _ => Assert.Equal(SessionCipher.Overhead + 10, tx.Seal(new byte[10]).Length));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Constructor_Rejects_Bad_Key_Length_And_Out_Of_Range_MaxPad()
     {
         Assert.Throws<ArgumentException>(() => new SessionCipher(new byte[31], 0, SessionReplayMode.Window));
@@ -131,7 +131,7 @@ public class SessionCipherTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new SessionCipher(NewKey(), 256, SessionReplayMode.Window));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Factories_Apply_The_Plan_Policies()
     {
         using var udp = SessionCipher.ForDatagrams(NewKey());
@@ -142,7 +142,7 @@ public class SessionCipherTests
 
     // ---- SessionCipher: replay window (UDP / data-link) -----------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Window_Rejects_A_Repeated_Datagram()
     {
         var (tx, rx) = Pair(SessionReplayMode.Window);
@@ -151,7 +151,7 @@ public class SessionCipherTests
         Assert.False(rx.TryOpen(msg, out _));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Window_Accepts_Out_Of_Order_Inside_The_Window_Once_Each()
     {
         var (tx, rx) = Pair(SessionReplayMode.Window);
@@ -166,7 +166,7 @@ public class SessionCipherTests
         Assert.All(msgs, m => Assert.False(rx.TryOpen(m, out _)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Window_Accepts_Seq_63_Behind_And_Rejects_64_Behind_The_Highest()
     {
         var (tx, rx) = Pair(SessionReplayMode.Window);
@@ -177,7 +177,7 @@ public class SessionCipherTests
         Assert.True(rx.TryOpen(msgs[7], out _));   // 70 - 7 = 63: last tracked slot
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Window_Accepts_A_Large_Forward_Jump_And_Forgets_Everything_Before_It()
     {
         var (tx, rx) = Pair(SessionReplayMode.Window);
@@ -189,7 +189,7 @@ public class SessionCipherTests
         Assert.False(rx.TryOpen(msgs[150], out _));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Failed_Open_Does_Not_Burn_The_Sequence_Number()
     {
         var (tx, rx) = Pair(SessionReplayMode.Window);
@@ -202,7 +202,7 @@ public class SessionCipherTests
 
     // ---- SessionCipher: strict mode (control TCP) -----------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Strict_Accepts_Exactly_The_Sent_Sequence()
     {
         var (tx, rx) = Pair(SessionReplayMode.Strict, SessionCipher.ControlMaxPad);
@@ -212,7 +212,7 @@ public class SessionCipherTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Strict_Rejects_A_Gap()
     {
         var (tx, rx) = Pair(SessionReplayMode.Strict);
@@ -221,7 +221,7 @@ public class SessionCipherTests
         Assert.False(rx.TryOpen(msgs[2], out _));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Strict_Rejects_A_Repeat()
     {
         var (tx, rx) = Pair(SessionReplayMode.Strict);
@@ -232,7 +232,7 @@ public class SessionCipherTests
         Assert.False(rx.TryOpen(msgs[1], out _));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Strict_Rejects_A_First_Frame_Other_Than_Seq_Zero()
     {
         var (tx, rx) = Pair(SessionReplayMode.Strict);
@@ -243,7 +243,7 @@ public class SessionCipherTests
 
     // ---- SessionCipher: thread safety -------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Concurrent_Seals_Reserve_Distinct_Sequence_Numbers_And_All_Open()
     {
         var key = NewKey();
@@ -266,7 +266,7 @@ public class SessionCipherTests
         Assert.Equal(count, payloads.Count);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Concurrent_Opens_Of_The_Same_Datagram_Accept_It_Exactly_Once()
     {
         var (tx, rx) = Pair(SessionReplayMode.Window);
@@ -292,7 +292,7 @@ public class SessionCipherTests
 
     private static byte[][] All(SessionKeys k) => [k.TcpC2S, k.TcpS2C, k.UdpC2S, k.UdpS2C, k.LinkC2S, k.LinkS2C];
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Derive_Is_Deterministic_And_Matches_Hkdf_Over_K1_K2_With_The_Handshake_Hash_As_Salt()
     {
         var (k1, k2, h) = SplitMaterial();
@@ -305,7 +305,7 @@ public class SessionCipherTests
         Assert.Equal(expected, All(a));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Derive_Gives_Six_Distinct_Keys_Unequal_To_K1_And_K2()
     {
         var (k1, k2, h) = SplitMaterial();
@@ -315,7 +315,7 @@ public class SessionCipherTests
         Assert.DoesNotContain(keys, k => k.SequenceEqual(k1) || k.SequenceEqual(k2));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Derive_Changes_With_Any_Input()
     {
         var (k1, k2, h) = SplitMaterial();
@@ -327,7 +327,7 @@ public class SessionCipherTests
         Assert.NotEqual(baseKey, SessionKeys.Derive(k2, k1, h).UdpC2S); // order of the split halves matters
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Derive_Rejects_Malformed_Inputs()
     {
         var (k1, k2, h) = SplitMaterial();
@@ -335,7 +335,7 @@ public class SessionCipherTests
         Assert.Throws<ArgumentException>(() => SessionKeys.Derive(k1, k2, []));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Initiator_And_Responder_Views_Mirror_Each_Other_And_Interoperate()
     {
         var (k1, k2, h) = SplitMaterial();
@@ -369,7 +369,7 @@ public class SessionCipherTests
         Assert.False(clientUdpRxReflect.TryOpen(fromClient, out _));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Derive_Works_On_Real_Noise_IK_Split_Output()
     {
         var clientStatic = Crypto.GeneratePrivateKey();
@@ -400,7 +400,7 @@ public class SessionCipherTests
 
     // ---- Tai64N -----------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tai64N_Round_Trips_A_Given_Time_At_Tick_Precision()
     {
         foreach (var t in new[]
@@ -418,14 +418,14 @@ public class SessionCipherTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tai64N_Uses_The_WireGuard_Label_And_Big_Endian_Nanoseconds()
     {
         var stamp = Tai64N.Encode(DateTime.UnixEpoch.AddSeconds(1).AddTicks(5)); // +1 s, +500 ns
         Assert.Equal("400000000000000B000001F4", Convert.ToHexString(stamp));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tai64N_Now_Is_Strictly_Increasing_And_Near_The_Clock()
     {
         var before = DateTime.UtcNow.AddSeconds(-1);
@@ -439,7 +439,7 @@ public class SessionCipherTests
         Assert.InRange(last, before, DateTime.UtcNow.AddSeconds(1));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tai64N_Compare_Orders_Chronologically_Across_Second_Boundaries()
     {
         var t = new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc);
@@ -452,7 +452,7 @@ public class SessionCipherTests
         Assert.True(Tai64N.IsAfter(b, a));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tai64N_Windowed_Floor_Admits_The_Past_Window_And_Keeps_The_Edges_Refused()
     {
         // #269: the replay floor admits a stamp strictly inside (floor − window, floor) — a clock that stepped
@@ -469,7 +469,7 @@ public class SessionCipherTests
 
     private static byte[] At(int hour, int minute, int second = 0) => Tai64N.Encode(new DateTime(2026, 11, 19, hour, minute, second, DateTimeKind.Utc));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tai64N_Replay_Floor_Admits_Each_Newer_Or_Unseen_In_Window_Stamp_Once_And_Never_Rewinds()
     {
         // #313: the #269 window still lets a clock that stepped backwards recover with a fresh stamp, but a stamp the
@@ -491,7 +491,7 @@ public class SessionCipherTests
         Assert.Equal(At(12, 0, 1), table.Floor.ToArray());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tai64N_Replay_Floor_Prunes_Only_Stamps_That_Left_The_Window()
     {
         var window = Tai64N.MaxFutureSkew;
@@ -505,7 +505,7 @@ public class SessionCipherTests
         Assert.False(table.TryAdmit(At(11, 58), window)); // a kept stamp is still a replay
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tai64N_Replay_Floor_At_Its_Cap_Refuses_Older_Stamps_But_Admits_Newer_Ones()
     {
         // An honest node accepts a few handshakes per window; 64 remembered stamps is an abusive key holder. The table
@@ -531,7 +531,7 @@ public class SessionCipherTests
         Assert.True(table.TryAdmit(At(12, 4), window));    // room again: an unseen in-window stamp recovers
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tai64N_Rejects_Malformed_Stamps_And_Pre_Epoch_Times()
     {
         Assert.False(Tai64N.TryDecode(new byte[11], out _));

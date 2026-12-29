@@ -116,7 +116,7 @@ public sealed class DisconnectStateFrameTests
         return port;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Disconnect_From_The_Guard_Armed_No_Session_State_Delivers_The_Frame_With_The_Cleared_Truth()
     {
         // The reporter's state: guard armed, the refused dial settled at Idle with NO live session, the hero frozen —
@@ -139,7 +139,7 @@ public sealed class DisconnectStateFrameTests
         Assert.False(fx.LeakGuardFlag()); // the badge clears — the verified removal, never a silent success
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Disconnect_On_A_Never_Connected_App_Delivers_A_Frame()
     {
         using var fx = new Fixture();
@@ -152,7 +152,7 @@ public sealed class DisconnectStateFrameTests
         Assert.Equal("idle", fx.StateName());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Engine_No_Session_Branch_Fires_Its_Own_State_Frame()
     {
         // The branch-level pin on the ENGINE event itself (not the app's re-fire): DisconnectAsync with no session used

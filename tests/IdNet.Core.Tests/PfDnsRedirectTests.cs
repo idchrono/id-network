@@ -23,7 +23,7 @@ public class PfDnsRedirectTests : IDisposable
         "anchor \"com.apple/*\" all\n" +
         "load anchor \"com.apple\" from \"/etc/pf.anchors/com.apple\"\n";
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Rule_Captures_Only_Loopback_Destinations_On_Port_53()
     {
         // udp/tcp 53, destination in the loopback space (apps → stub). The local resolver answers from its own
@@ -33,7 +33,7 @@ public class PfDnsRedirectTests : IDisposable
         Assert.Equal("rdr pass on lo0 inet proto { udp, tcp } to 127.0.0.0/8 port 53 -> 127.0.0.1 port 15353", PfDnsRedirect.RuleLine(15353));
     }
 
-    [Fact] // plan dns-forwarding #135 / issue #295: the plain escape is an ordered no-rdr ahead of the rdr — Darwin pf has no port negation
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // plan dns-forwarding #135 / issue #295: the plain escape is an ordered no-rdr ahead of the rdr — Darwin pf has no port negation
     public void Block_With_PlainEscape_Emits_The_NoRdr_Escape_Before_The_Rdr()
     {
         Assert.Equal(
@@ -56,7 +56,7 @@ public class PfDnsRedirectTests : IDisposable
         Assert.Equal(new[] { "-> 127.0.0.1 port 15353", "127.0.0.0/8", "no rdr on lo0", "53500" }, signatures); // single tokens only: pf builds normalise the range differently
     }
 
-    [Fact] // issue #295: Darwin's pf rejects EVERY `port ! …` form (rdr and pass alike) and refuses the whole anchor file
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // issue #295: Darwin's pf rejects EVERY `port ! …` form (rdr and pass alike) and refuses the whole anchor file
     public void No_Generated_Block_Negates_A_Port()
     {
         Assert.DoesNotContain("port !", PfDnsRedirect.RuleLine(15353), StringComparison.Ordinal);
@@ -64,7 +64,7 @@ public class PfDnsRedirectTests : IDisposable
         Assert.DoesNotContain("port !", PfDnsRedirect.Block(15353, excludePlainSourcePorts: true), StringComparison.Ordinal);
     }
 
-    [Fact] // regression pin (spec AC): without plain entries the block is byte-identical to the pre-#135 shape
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // regression pin (spec AC): without plain entries the block is byte-identical to the pre-#135 shape
     public void Without_PlainEntries_The_Block_Is_Byte_Identical()
     {
         Assert.Equal(PfDnsRedirect.Block(15353), PfDnsRedirect.Block(15353, excludePlainSourcePorts: false));
@@ -75,7 +75,7 @@ public class PfDnsRedirectTests : IDisposable
             PfDnsRedirect.Block(15353)); // a DoH-only session's anchor does not move
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Block_Is_Marker_Delimited_Around_The_Rule()
     {
         var block = PfDnsRedirect.Block(15353);
@@ -84,7 +84,7 @@ public class PfDnsRedirectTests : IDisposable
         Assert.EndsWith(PfDnsRedirect.MarkerEnd + "\n", block);
     }
 
-    [Fact] // issue #254: the install path plans an anchor load — the host's /etc/pf.conf is never written or reloaded
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // issue #254: the install path plans an anchor load — the host's /etc/pf.conf is never written or reloaded
     public void Plan_ReturnsTheDnsAnchor_AndTheVerbatimRdrBlock()
     {
         var (anchor, rules, signatures) = PfDnsRedirect.Plan(15353);
@@ -94,7 +94,7 @@ public class PfDnsRedirectTests : IDisposable
         Assert.Equal(new[] { "-> 127.0.0.1 port 15353", "127.0.0.0/8" }, signatures); // the fragments that survive pfctl -sn
     }
 
-    [Fact] // issue #254: Remove flushes only the DNS anchor, then strips only its own legacy marker block, once
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // issue #254: Remove flushes only the DNS anchor, then strips only its own legacy marker block, once
     public void RemoveWith_FlushesTheDnsAnchor_AndStripsOnlyTheLegacyDnsBlock()
     {
         var path = Path.Combine(Path.GetTempPath(), "pf-legacy-dns-" + Guid.NewGuid().ToString("N"));
@@ -121,21 +121,21 @@ public class PfDnsRedirectTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Strip_Removes_Only_Our_Block_And_Touches_Nothing_Else()
     {
         var with = "set skip on lo0\n" + PfDnsRedirect.Block(15353) + "scrub in all\n";
         Assert.Equal("set skip on lo0\nscrub in all\n", PfDnsRedirect.StripBlock(with));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Strip_Is_A_No_Op_Without_Markers()
     {
         const string user = "set skip on lo0\nscrub in all\n";
         Assert.Equal(user, PfDnsRedirect.StripBlock(user));
     }
 
-    [Fact] // issue #254: pf reports its own state — never the removed ipfw sysctl OID
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // issue #254: pf reports its own state — never the removed ipfw sysctl OID
     public void PfStatusEnabled_ReadsPfsOwnStatus()
     {
         Assert.True(PfDnsRedirect.PfStatusEnabled("Status: Enabled for 0 days 00:00:05 (0x0)"));
@@ -145,7 +145,7 @@ public class PfDnsRedirectTests : IDisposable
         Assert.False(PfDnsRedirect.PfStatusEnabled(""));
     }
 
-    [Fact] // issue #254: exactly one pfctl -E, only when pf says it is off
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // issue #254: exactly one pfctl -E, only when pf says it is off
     public void EnsurePfEnabled_EnablesPfExactlyOnce_OnlyWhenTheProbeSaysDisabled()
     {
         var enableCalls = 0;
@@ -156,7 +156,7 @@ public class PfDnsRedirectTests : IDisposable
         Assert.Equal(1, enableCalls); // off: enabled exactly once
     }
 
-    [Fact] // issue #312: the proof is ordered and cheap on a healthy host — status, status again, main ruleset, one load
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // issue #312: the proof is ordered and cheap on a healthy host — status, status again, main ruleset, one load
     public void Install_ProvesThePfLayers_ThenLoadsTheBlockExactlyOnce()
     {
         var calls = new List<string>();
@@ -194,7 +194,7 @@ public class PfDnsRedirectTests : IDisposable
         Assert.Equal(PfDnsRedirect.Block(15353), loaded); // the rdr block goes in verbatim, not a re-derived approximation
     }
 
-    [Fact] // issue #312: layer 1 — pf off is its own failure, named, and no anchor is ever loaded
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // issue #312: layer 1 — pf off is its own failure, named, and no anchor is ever loaded
     public void Install_ThrowsPfDisabled_WithoutLoadingTheAnchor()
     {
         var captureCalls = new List<string>();
@@ -214,7 +214,7 @@ public class PfDnsRedirectTests : IDisposable
         Assert.Equal(["-E"], runCalls); // the enable was attempted, and that is the only command issued
     }
 
-    [Theory] // issue #312: layer 2 — a replaced main ruleset, a filter-only one and a translation-only one are all inert
+    [Theory(Timeout = TestTimeouts.DefaultMs)] // issue #312: layer 2 — a replaced main ruleset, a filter-only one and a translation-only one are all inert
     [InlineData("pass out all keep state\n")] // replaced: none of the stock anchor points survived
     [InlineData("anchor \"com.apple/*\" all\n")] // only the filter wildcard: our rdr is evaluated through rdr-anchor
     [InlineData("rdr-anchor \"com.apple/*\" all\n")] // only the translation wildcard: a partially loaded stock pair
@@ -239,7 +239,7 @@ public class PfDnsRedirectTests : IDisposable
         Assert.Empty(runCalls); // nothing loaded, and no -E: pf was already enabled
     }
 
-    [Fact] // issue #312: the stock attachment pair is required; pfctl's indentation and trailing `all` are not facts
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // issue #312: the stock attachment pair is required; pfctl's indentation and trailing `all` are not facts
     public void MissingAppleAnchorPoints_RequiresBothStockWildcards()
     {
         Assert.Empty(PfDnsRedirect.MissingAppleAnchorPoints(StockMainRuleset));
@@ -249,7 +249,7 @@ public class PfDnsRedirectTests : IDisposable
         Assert.Equal(2, PfDnsRedirect.MissingAppleAnchorPoints("pass out all keep state\n").Count); // a flush left only `all`/passes
     }
 
-    [Fact] // issue #312 AC: a dropped rdr in the read-back still fails closed with the #254 wording, and the anchor is flushed
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // issue #312 AC: a dropped rdr in the read-back still fails closed with the #254 wording, and the anchor is flushed
     public void Install_ThrowsTheUnverifiedAnchorFailure_WhenTheRdrIsMissing()
     {
         var runCalls = new List<string>();

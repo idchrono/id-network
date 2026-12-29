@@ -18,7 +18,7 @@ public sealed class WinNetworkMonitorCollection { }
 [Collection("win-network-monitor")]
 public class WinNetworkMonitorTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Armed_Monitor_Idles_Without_Burning_Cpu()
     {
         if (!OperatingSystem.IsWindows())
@@ -60,7 +60,7 @@ public class WinNetworkMonitorTests
         return self.TotalProcessorTime - before;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Dispose_Is_Idempotent()
     {
         if (!OperatingSystem.IsWindows())

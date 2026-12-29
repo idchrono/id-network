@@ -23,7 +23,7 @@ public class CliUsageTests
 
     // ---- criterion 1: the pinned command table ------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Usage_Names_No_Retired_Store_Command()
     {
         // #361: the access rules and the port forwards left end to end — the help table carries no row for either
@@ -34,7 +34,7 @@ public class CliUsageTests
         Assert.Null(CmdLine("port-forwards"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Usage_Keeps_The_One_Rules_Table_Self_Contained()
     {
         // Plan one-routing-table #283: ONE command owns the file — the old exit-rules/internet-filter rows are gone.
@@ -49,7 +49,7 @@ public class CliUsageTests
         Assert.DoesNotContain("internet-filter", Usage);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Usage_Lists_The_OneShot_Session_Commands()
     {
         // Task 03 implements them; the table already carries them — a command with no row is a command that does not exist.
@@ -58,7 +58,7 @@ public class CliUsageTests
         Assert.NotNull(CmdLine("disconnect"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Usage_Keeps_Status_A_Pure_Echo_And_Doctor_The_Active_Suite()
     {
         // The plan's risk note: status overlaps doctor — each line must tell echo from active checks.
@@ -68,7 +68,7 @@ public class CliUsageTests
         Assert.Contains("status only", Block("doctor")); // doctor says what status does NOT do
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Usage_Phrases_The_Web_Token_As_Flag_Env_Or_Token_File()
     {
         // Task 04 persists the generated token to <config dir>/web-token — "token printed at start" would go stale.
@@ -83,7 +83,7 @@ public class CliUsageTests
         Assert.DoesNotContain("token printed at start", Usage);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Usage_Names_The_One_Shot_Web_Host_Flag()
     {
         // #447: the one-shot target resolves --web-host > the token file's URL line > 127.0.0.1 — the table's
@@ -91,7 +91,7 @@ public class CliUsageTests
         Assert.Contains("peers [--web-port N] [--web-host IP] [--web-token T]", Usage);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Run_Row_Is_Toggled_Per_Platform_And_Rows_Carry_The_Binary_Name()
     {
         Assert.Contains("run <desktop-id> [-- cmd args]", Usage); // Linux dispatches `run` (Program.cs)
@@ -102,7 +102,7 @@ public class CliUsageTests
         Assert.Contains("  idnet-client-mac status", other); // every command row names the binary it belongs to
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Usage_Keeps_The_Options_Block_And_The_Privileges_Footer()
     {
         Assert.Contains("cleanup-routing", Usage);
@@ -120,7 +120,7 @@ public class CliUsageTests
 
     // ---- criteria 2+3: the binary prints that table for -h/--help -------------------------------------------------
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("-h")]
     [InlineData("--help")]
     public async Task Help_Prints_The_Command_Table_And_Exits_Zero(string flag)

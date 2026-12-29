@@ -50,7 +50,7 @@ public class SessionSoakTests
         }
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(DataTransport.Udp)]
     [InlineData(DataTransport.Tcp)]
     public async Task Relayed_Load_Survives_Repeated_Rekeys_Without_Loss(DataTransport transport)
@@ -63,10 +63,10 @@ public class SessionSoakTests
         // and the drain stalls short of 10000. The fixture's floodGuard seam exists to size the admission budget to the
         // test's cadence: admit the soak's rekeys with headroom so the rekey subject of this test actually runs — every
         // assertion (no loss, no reconnect, rekeys completed) stands, and the rekey budget has its own dedicated tests.
-        await using var fx = MeshServerFixture.Create(floodGuard: new FloodGuardOptions { RekeysPerMinutePerSession = 600, RekeysBurstPerSession = 60 }); // ephemeral ports — fixed ones collide with live instances/parallel runs
+        var diags = new List<string>(); // #631: BOTH sides' diag lines — a loss under storm must be nameable from the failure tail alone (client nodes + the server's relay stages)
+        await using var fx = MeshServerFixture.Create(floodGuard: new FloodGuardOptions { RekeysPerMinutePerSession = 600, RekeysBurstPerSession = 60 }, serverDiag: m => { lock (diags) { diags.Add($"{DateTime.Now:HH:mm:ss.fff} server: {m}"); } }); // ephemeral ports — fixed ones collide with live instances/parallel runs
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var (tunB, obsB) = LoopbackTun.CreatePair();
-        var diags = new List<string>();
         var reconnects = 0;
         MeshNode.Options Soak(MeshNode.Options o) => o with
         {

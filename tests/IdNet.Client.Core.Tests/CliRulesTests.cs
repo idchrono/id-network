@@ -68,7 +68,7 @@ public class CliRulesTests : IDisposable
 
     // ---- list / seed ---------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void List_On_A_Missing_Store_Prints_The_Seed_Row_And_Writes_Nothing()
     {
         var path = TempPath("seed");
@@ -84,7 +84,7 @@ public class CliRulesTests : IDisposable
 
     // ---- add / test ---------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Add_Domain_Block_Persists_And_Test_Answers_The_Winning_Row()
     {
         // AC6/#283: `rules add domain '^ads\.' block` persists; `rules test --domain ads.example.com` names the row.
@@ -106,7 +106,7 @@ public class CliRulesTests : IDisposable
         Assert.Contains("→ auto — the ordinary exit pick", o); // with no default set, a miss is the ordinary exit pick
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Add_App_Block_On_A_Gated_Host_Names_The_Reason_And_Writes_Nothing()
     {
         // plan refuse-app-block-on-linux #285: on a host whose platform gate refuses app→block, `rules add` fails with the
@@ -127,7 +127,7 @@ public class CliRulesTests : IDisposable
         Assert.Equal(0, RunGated(path, Reason, "add", "app", "firefox", "gateway:abcd1234").Code);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Add_Gateway_Names_Its_Node_And_Test_Prints_It_With_The_Row_Number()
     {
         var path = TempPath("addgw");
@@ -145,7 +145,7 @@ public class CliRulesTests : IDisposable
         Assert.Contains("→ local — off the tunnel (rule #1)", o);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Add_Ip_Gateway_RoundTrips_Through_List_And_Test()
     {
         // issue #622: the CLI inherits the lifted ban — `rules add ip … gateway:<id>` stores the row and
@@ -166,7 +166,7 @@ public class CliRulesTests : IDisposable
         Assert.Equal("7b508c3f3076b473cba99cfc0fda4c51", row.NodeId);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Add_Before_Places_The_Row_And_Unknown_Flags_Ids_And_Kinds_Fail_Loudly()
     {
         var path = TempPath("before");
@@ -196,7 +196,7 @@ public class CliRulesTests : IDisposable
 
     // ---- move / enable / disable / remove --------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Move_Changes_Which_Row_Wins_The_Test()
     {
         var path = TempPath("move");
@@ -217,7 +217,7 @@ public class CliRulesTests : IDisposable
         Assert.Contains("no rule id matches 'deadbeef'", e);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Disable_Keeps_The_Row_But_Off_And_The_List_Shows_It()
     {
         var path = TempPath("disable");
@@ -237,7 +237,7 @@ public class CliRulesTests : IDisposable
         Assert.Contains("→ block — refused (rule #2)", Run(path, "test", "--domain", "ads.example.com").Out); // back in force
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Remove_Takes_The_Row_Out_Of_The_Table()
     {
         var path = TempPath("remove");
@@ -261,7 +261,7 @@ public class CliRulesTests : IDisposable
 
     // ---- default ---------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Default_Local_Block_And_Clear_Roundtrip_And_The_Block_Law_Guards_From_The_CLI()
     {
         var path = TempPath("default");
@@ -290,7 +290,7 @@ public class CliRulesTests : IDisposable
         Assert.Contains("default must be a node id, local, block or clear", e);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Default_Node_Id_Answers_Unmatched_Probes_As_The_Default_Row()
     {
         var path = TempPath("defgw");
@@ -300,7 +300,7 @@ public class CliRulesTests : IDisposable
         Assert.Contains("→ gateway abcd1234 (the default)", o); // a miss answers the Default — named, not a row
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Default_Accepts_A_Real_32_Hex_Node_Id()
     {
         // Identity.Display is 32 hex chars — 128 bits, wider than any numeric parse can hold; the hex-digit check must
@@ -320,7 +320,7 @@ public class CliRulesTests : IDisposable
         Assert.Contains("default must be a node id", e);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Default_Uppercase_Hex_Folds_To_Lowercase_So_The_Stored_Value_Roundtrips()
     {
         // The pick compares the lowercase NodeIdHex — an uppercase hex id stored verbatim would never match it.
@@ -337,7 +337,7 @@ public class CliRulesTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Gateway_Local_Sets_A_Local_Row_Never_A_Gateway_Named_Local()
     {
         // "local" is the sentinel for this machine's own internet, not a node id — a gateway row carrying it would be a
@@ -363,7 +363,7 @@ public class CliRulesTests : IDisposable
 
     // ---- the ordering law -------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Local_Row_Appended_Behind_A_Flow_Row_Is_Refused_Naming_The_Row()
     {
         var path = TempPath("orderlaw");

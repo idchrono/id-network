@@ -11,7 +11,7 @@ namespace IdNet.Tests;
 /// processes, per the <c>ServiceInstallCoreTests</c> precedent.</summary>
 public class ProcessRunnerTimeoutTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Never_exiting_child_times_out_and_its_process_tree_is_killed()
     {
         if (!OperatingSystem.IsLinux())
@@ -42,7 +42,7 @@ public class ProcessRunnerTimeoutTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Reacquiring_the_killed_childs_lock_proves_the_tree_died()
     {
         if (!OperatingSystem.IsLinux())
@@ -81,7 +81,7 @@ public class ProcessRunnerTimeoutTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Chatty_child_with_over_64kb_on_both_streams_completes_without_deadlock()
     {
         if (OperatingSystem.IsWindows())

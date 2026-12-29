@@ -8,6 +8,10 @@
   </ItemGroup>
   <ItemGroup>
     <!-- Linked test infrastructure (tests/Testing) — plain sources compiled into this assembly, never an assembly reference. -->
+    <Compile Include="..\Testing\TestTimeoutGuardTests.cs" Link="Testing\TestTimeoutGuardTests.cs" />
+    <Compile Include="..\Testing\TestMeaningfulnessGuardTests.cs" Link="Testing\TestMeaningfulnessGuardTests.cs" />
+    <Compile Include="..\Testing\TestSourceScanner.cs" Link="Testing\TestSourceScanner.cs" />
+    <Compile Include="..\Testing\TestTimeouts.cs" Link="Testing\TestTimeouts.cs" />
     <Compile Include="..\Testing\TestClientApp.cs" Link="Testing\TestClientApp.cs" />
     <Compile Include="..\Testing\TestTempDir.cs" Link="Testing\TestTempDir.cs" />
     <Compile Include="..\Testing\TestManifests.cs" Link="Testing\TestManifests.cs" />

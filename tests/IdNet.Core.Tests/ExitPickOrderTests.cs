@@ -35,7 +35,7 @@ public sealed class ExitPickOrderTests
         new("dead-row-to-tail", 6, OtherPort, DeadDst, 443, Gw.Preferred, Gw.Preferred),   // a row whose gateway is gone falls through
     ];
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(true)]  // the app row above the domain row
     [InlineData(false)] // …and below it — the pick follows, there is no hidden precedence
     public async Task The_Walk_Answers_In_Table_Order_Then_Tails(bool appFirst)
@@ -90,7 +90,7 @@ public sealed class ExitPickOrderTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Disabled_Row_Never_Speaks_And_A_Local_Row_Falls_Through_The_Tail()
     {
         // The disabled app row is silent (traffic reaches the tail); the local row — with no reflection sink on a plain
@@ -131,7 +131,7 @@ public sealed class ExitPickOrderTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Policy_Default_Blocks_Nothing_Matches_And_The_Tail_Still_Rules_While_It_Is_Auto()
     {
         // No rows: the default projection rides the tail. "auto" keeps the old pick order untouched — the preferred
@@ -165,7 +165,7 @@ public sealed class ExitPickOrderTests
         Assert.False(sel.Has("auto-anchor"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task An_Ip_Row_Gateway_Rides_Its_Node_And_A_Dead_One_Falls_To_The_Tail()
     {
         // Issue #622, TUN base end-to-end (Default auto): table [ip 203.0.113.0/24 → gateway X] — a packet to

@@ -23,7 +23,7 @@ public class LinuxTunMtuTests : IDisposable
         return path;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryReadMtuFile_ParsesPlainSysfsContent()
     {
         // sysfs hands back the number with a trailing newline
@@ -34,7 +34,7 @@ public class LinuxTunMtuTests : IDisposable
         Assert.Equal(9000, mtu);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("")]
     [InlineData("abc")]
     [InlineData("1400 jumbo")]
@@ -46,14 +46,14 @@ public class LinuxTunMtuTests : IDisposable
         Assert.Equal(0, mtu);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryReadMtuFile_MissingFile_IsUnsuccessful()
     {
         Assert.False(LinuxTun.TryReadMtuFile(Path.Combine(_dir, "nope", "mtu"), out var mtu));
         Assert.Equal(0, mtu);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryReadInterfaceMtu_UnknownInterface_IsUnsuccessful()
     {
         // no root needed: /sys/class/net/<bogus>/mtu simply does not exist → the reader loop keeps its fallback buffer
@@ -61,7 +61,7 @@ public class LinuxTunMtuTests : IDisposable
         Assert.Equal(0, mtu);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(1400, 1404)]   // this project's tunnel MTU: +4 B headroom
     [InlineData(1500, 1504)]   // kernel default
     [InlineData(124, 128)]     // clamped up to the 128-byte floor

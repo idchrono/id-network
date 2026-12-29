@@ -17,7 +17,7 @@ public sealed class MacAppInventoryTests : IDisposable
         try { Directory.Delete(_root, recursive: true); } catch { /* best effort */ }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Lists_Xml_And_Binary_Bundles_With_Label_Fallbacks()
     {
         var root = Dir("Applications");
@@ -36,7 +36,7 @@ public sealed class MacAppInventoryTests : IDisposable
             apps);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Finds_Bundles_Two_Levels_Deep_But_Not_Deeper_And_Never_Inside_A_Bundle()
     {
         var root = Dir("Applications");
@@ -51,7 +51,7 @@ public sealed class MacAppInventoryTests : IDisposable
         Assert.Equal(["com.google.Chrome", "com.apple.Terminal"], ids);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Skips_Bundles_Without_An_Id_Or_A_Readable_Plist()
     {
         var root = Dir("Applications");
@@ -67,7 +67,7 @@ public sealed class MacAppInventoryTests : IDisposable
         Assert.Equal([new LaunchableApp("Good", "org.example.good")], apps);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Duplicate_Bundle_Ids_Are_Listed_Once_From_The_First_Root()
     {
         var system = Dir("Applications");
@@ -83,7 +83,7 @@ public sealed class MacAppInventoryTests : IDisposable
             apps);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Orders_By_Label_Case_Insensitively_Then_By_Id()
     {
         var root = Dir("Applications");
@@ -97,7 +97,7 @@ public sealed class MacAppInventoryTests : IDisposable
         Assert.Equal(["org.a1", "org.a2", "org.b", "org.c"], ids);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void ReadBundleId_Reads_Both_Formats_And_Answers_Null_Otherwise()
     {
         var root = Dir("Applications");

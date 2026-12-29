@@ -14,7 +14,7 @@ public sealed class TestPortsGuardTests
         "Testing/TestClientApp.cs",
     ];
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Test_Files_Do_Not_Bypass_The_Ephemeral_Port_Construction_Helper()
     {
         // Spec #621: the scan root is the whole tests/ tree (all ten projects + the shared Testing/ helpers), not the

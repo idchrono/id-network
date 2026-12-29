@@ -35,7 +35,7 @@ public class ControlSessionTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Handshake_Then_Framed_Messages_Flow_Both_Ways()
     {
         var k = Keys.Fresh();
@@ -87,7 +87,7 @@ public class ControlSessionTests
         Assert.Null(await ControlFraming.ReadAsync(server, cts.Token));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Handshake_Works_Over_Loopback_Tcp()
     {
         var k = Keys.Fresh();
@@ -125,7 +125,7 @@ public class ControlSessionTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Wrong_Server_Key_Fails_On_M1_And_The_Responder_Writes_Nothing()
     {
         var k = Keys.Fresh();
@@ -150,7 +150,7 @@ public class ControlSessionTests
         "negative-length",  // sign bit set
     };
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [MemberData(nameof(GarbageCases))]
     public async Task Garbage_M1_Fails_And_The_Responder_Writes_Nothing(string kind)
     {
@@ -169,7 +169,7 @@ public class ControlSessionTests
         Assert.Empty(tap.Written.ToArray());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Garbage_Random_M1_Bodies_Never_Authenticate()
     {
         var k = Keys.Fresh();
@@ -181,7 +181,7 @@ public class ControlSessionTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Plain_Json_Register_Frame_Fails()
     {
         var k = Keys.Fresh();
@@ -209,7 +209,7 @@ public class ControlSessionTests
         await Assert.ThrowsAsync<CryptographicFailure>(() => ControlSession.AcceptAsync(ping, k.ServerPriv, CancellationToken.None));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Abort_Closes_Without_Writing_And_The_Client_Sees_Eof()
     {
         var k = Keys.Fresh();
@@ -227,7 +227,7 @@ public class ControlSessionTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => incoming.CompleteAsync(RegisteredJson, cts.Token));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Tampered_M2_Fails_On_The_Initiator()
     {
         var k = Keys.Fresh();
@@ -242,7 +242,7 @@ public class ControlSessionTests
         await Assert.ThrowsAsync<CryptographicFailure>(() => clientTask);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Handshake_Is_Bounded_By_The_Callers_Token()
     {
         var k = Keys.Fresh();
@@ -252,7 +252,7 @@ public class ControlSessionTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ControlSession.AcceptAsync(serverStream, k.ServerPriv, cts.Token));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Thousands_Of_Handshakes_Look_Uniform_On_The_Wire_And_Vary_In_Length()
     {
         // ≥ 1000 handshakes, in memory: bytes 4..35 of m1 and m2 (the Elligator2 representatives right after the length
@@ -341,7 +341,7 @@ public class ControlSessionTests
         return frames;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Tampered_Transport_Frame_Makes_The_Read_Throw()
     {
         var (client, server, wire) = TransportPair();
@@ -359,7 +359,7 @@ public class ControlSessionTests
         Assert.IsType<ControlPing>(await ControlFraming.ReadAsync(intact, CancellationToken.None));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Transport_Rejects_Repeat_Gap_Reorder_And_Wrong_Direction()
     {
         var (client, server, wire) = TransportPair();
@@ -393,7 +393,7 @@ public class ControlSessionTests
         await Assert.ThrowsAsync<InvalidDataException>(() => ControlFraming.ReadAsync(self, CancellationToken.None));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Transport_Frames_Are_Padded_And_Rejects_Bad_Lengths()
     {
         var (client, _, wire) = TransportPair();
@@ -418,7 +418,7 @@ public class ControlSessionTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Concurrent_Writers_Keep_Wire_Order_Equal_To_Sequence_Order()
     {
         var (client, server, wire) = TransportPair();
@@ -433,7 +433,7 @@ public class ControlSessionTests
         Assert.Null(await ControlFraming.ReadAsync(reader, CancellationToken.None));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Switching_Tcp_Keys_Continues_The_Stream_Under_The_New_Keys()
     {
         var k = Keys.Fresh();
@@ -478,7 +478,7 @@ public class ControlSessionTests
 
     // ---- update fields in the registration (spec #210 → receive-only since spec #461) ---------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Registration_Carries_No_Update_Announcement_And_No_Update_Sign_Key()
     {
         // Spec #461: the server hosts no client downloads any more — it never stamps an announcement or an update-signing

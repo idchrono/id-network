@@ -34,7 +34,7 @@ public sealed class JoinImportCancellationTests
         return dir;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Cancelling_Mid_Fetch_Throws_And_Consumes_Nothing()
     {
         var dir = TempDir();
@@ -53,7 +53,7 @@ public sealed class JoinImportCancellationTests
         // with the same URL still gets the config (the burn happens on a successful /config response only).
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Ready_Answer_Through_The_Overload_Imports_And_Activates()
     {
         var dir = TempDir();

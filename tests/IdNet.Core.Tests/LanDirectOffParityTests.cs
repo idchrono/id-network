@@ -28,7 +28,7 @@ public class LanDirectOffParityTests
     private static Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 15_000)
         => Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Direct_Off_Declares_Nothing_And_Dials_Nothing()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));

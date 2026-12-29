@@ -15,7 +15,7 @@ public sealed class InternetFilterRefusalTests
     private static readonly IPAddress App = IPAddress.Parse("100.96.1.5");   // the session's overlay address (the TUN sees itself as the source)
     private static readonly IPAddress Public = IPAddress.Parse("93.184.216.34"); // the refused internet destination
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tcp_Syn_Is_Refused_By_A_Bit_Exact_Rst_On_Its_Own_Four_Tuple()
     {
         var syn = Packet(proto: 6, src: App, srcPort: 44567, dst: Public, dstPort: 443,
@@ -35,7 +35,7 @@ public sealed class InternetFilterRefusalTests
         Assert.Equal((ushort)0, ComputeChecksum(rst.AsSpan(0, 20)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tcp_Syn_Retransmission_Is_Refused_Acknowledging_Its_Current_Sequence()
     {
         // The refusal acks whatever sequence the arriving SYN carries — here at the wrap edge.
@@ -52,7 +52,7 @@ public sealed class InternetFilterRefusalTests
         Assert.Equal((ushort)0, ComputeChecksum(rst.AsSpan(0, 20)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tcp_Established_Packet_Rsts_With_Seq_From_Its_Ack_Number()
     {
         var data = Packet(proto: 6, src: App, srcPort: 51000, dst: Public, dstPort: 443,
@@ -64,7 +64,7 @@ public sealed class InternetFilterRefusalTests
         Assert.Equal(0x14, rst[33]);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Udp_Datagram_Is_Refused_By_Icmp_Admin_Prohibited_Quoting_Header_Plus_Eight_Bytes()
     {
         var payload = new byte[64]; // longer than the 8 quoted bytes: the quote must be clamped to header + 8
@@ -83,7 +83,7 @@ public sealed class InternetFilterRefusalTests
         Assert.Equal((ushort)0, ComputeChecksum(icmp.AsSpan(0, 20)));
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData((byte)1)]  // ICMP echo request — ping gets "Admin prohibited"
     [InlineData((byte)47)] // GRE — the rule-3 "every other protocol" leg
     [InlineData((byte)50)] // ESP
@@ -99,7 +99,7 @@ public sealed class InternetFilterRefusalTests
         Assert.Equal((ushort)0, ComputeChecksum(icmp.AsSpan(20)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Garbage_Is_Skipped_In_Silence()
     {
         var junkCases = new List<byte[]>
@@ -118,7 +118,7 @@ public sealed class InternetFilterRefusalTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Transport_Header_Truncated_Mid_Seq_Is_Skipped()
     {
         var syn = Packet(6, App, 1, Public, 2, transport: new byte[16], payload: []);
@@ -126,7 +126,7 @@ public sealed class InternetFilterRefusalTests
         Assert.False(EgressRefusal.TryBuild(syn.AsSpan(0, 20), out _)); // no transport bytes at all
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Fragments_Resets_And_Icmp_Errors_Are_Never_Answered()
     {
         var moreFrags = Packet(6, App, 1, Public, 2, transport: new byte[16], payload: []);
@@ -144,7 +144,7 @@ public sealed class InternetFilterRefusalTests
         Assert.False(EgressRefusal.TryBuild(unreachable, out _)); // RFC 792: never answer an error with an error
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void ReplyTo_Writes_The_Built_Packet_Once()
     {
         var syn = Packet(6, App, 44567, Public, 443, transport: [.. Seq(1), .. Ack(0), .. TcpTail(0x02)], payload: []);

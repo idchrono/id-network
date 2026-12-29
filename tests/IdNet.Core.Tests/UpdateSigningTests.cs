@@ -34,7 +34,7 @@ public class UpdateSigningTests
 
     // ---- the canonical payload (golden) -------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Canonical_Payload_Is_The_Wire_Document_Without_Signature_Pinned_Byte_Exact()
     {
         var golden = "{\"latest\":\"2026.11.01.120000\",\"versions\":["
@@ -47,7 +47,7 @@ public class UpdateSigningTests
         Assert.Equal(golden, Encoding.UTF8.GetString(UpdateSigning.CanonicalPayload(Fixture())));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Canonical_Payload_Ignores_The_Existing_Signature_Field()
     {
         var signed = UpdateSigning.Sign(Fixture(), Seed);
@@ -55,7 +55,7 @@ public class UpdateSigningTests
         Assert.Equal(Encoding.UTF8.GetString(UpdateSigning.CanonicalPayload(Fixture())), Encoding.UTF8.GetString(UpdateSigning.CanonicalPayload(signed)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Url_Carrying_Artifact_Emits_The_Absolute_Url_After_Size_And_Sign_Verifiably()
     {
         // Spec #378's additive wire field, golden-pinned: "url" rides AFTER "size" (record declaration order) and is
@@ -78,7 +78,7 @@ public class UpdateSigningTests
 
     // ---- sign → verify ------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Signed_Manifest_Verifies_Against_Its_Key_And_Round_Trips_Through_Json()
     {
         var signed = UpdateSigning.Sign(Fixture(), Seed);
@@ -90,7 +90,7 @@ public class UpdateSigningTests
         Assert.True(UpdateSigning.TryVerify(reparsed, PubHex));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Signature_Is_Emitted_Last_And_Unsigned_Documents_Keep_The_Old_Wire_Shape()
     {
         var unsigned = Fixture();
@@ -110,7 +110,7 @@ public class UpdateSigningTests
         yield return new object[] { "artifact size", (Func<DownloadsManifest, DownloadsManifest>)(m => m with { Versions = m.Versions.Select((v, i) => i == 0 ? v with { Artifacts = v.Artifacts.Select((a, j) => j == 1 ? a with { Size = 222 } : a).ToList() } : v).ToList() }) };
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [MemberData(nameof(Tampered))]
     public void Any_Byte_Flip_Inside_The_Signed_Content_Fails_Verification(string what, Func<DownloadsManifest, DownloadsManifest> tamper)
     {
@@ -120,7 +120,7 @@ public class UpdateSigningTests
         Assert.False(UpdateSigning.TryVerify(tamper(signed), PubHex), what);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Byte_Flip_In_The_Serialized_Document_Fails_Verification_End_To_End()
     {
         var json = UpdateSigning.Sign(Fixture(), Seed).ToJson();
@@ -130,7 +130,7 @@ public class UpdateSigningTests
         Assert.False(UpdateSigning.TryVerify(DownloadsManifest.Parse(flipped), PubHex));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Different_Key_And_A_Tampered_Signature_Field_Fail_Verification()
     {
         var signed = UpdateSigning.Sign(Fixture(), Seed);
@@ -141,7 +141,7 @@ public class UpdateSigningTests
         Assert.False(UpdateSigning.TryVerify(signed, null));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryVerify_Fails_Closed_On_Malformed_Inputs_Never_Throws()
     {
         Assert.False(UpdateSigning.TryVerify(Fixture(), PubHex));                                            // unsigned document

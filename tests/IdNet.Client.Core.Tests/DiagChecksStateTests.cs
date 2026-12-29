@@ -15,7 +15,7 @@ public class DiagChecksStateTests
 {
     // ---- server-tcp ----------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task ServerTcp_Pass_AgainstLoopbackListener()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -34,7 +34,7 @@ public class DiagChecksStateTests
         Assert.Null(result.Hint);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task ServerTcp_Fail_OnRefusedConnection_WithActionableHint()
     {
         int refusedPort;
@@ -53,7 +53,7 @@ public class DiagChecksStateTests
         Assert.Contains("refused", result.Hint);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task ServerTcp_Skip_WithoutProfileEndpoint()
     {
         var result = await new ServerTcpCheck().RunAsync(DiagContext.Empty, CancellationToken.None);
@@ -61,7 +61,7 @@ public class DiagChecksStateTests
         Assert.Equal(DiagStatus.Skip, result.Status);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task ServerTcp_UsesInjectedProbe_AndRethrowsRunnerCancellation()
     {
         double? probedTls = null;
@@ -97,7 +97,7 @@ public class DiagChecksStateTests
         bool acked = true, bool fullTunnel = false)
         => new(connected, connected ? "connected" : "idle", linkUp, lastRx ?? DateTime.UtcNow.AddSeconds(-3), acked, fullTunnel, 42);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task ControlSession_Skip_WithoutLiveState()
     {
         var result = await new ControlSessionCheck().RunAsync(DiagContext.Empty, CancellationToken.None);
@@ -105,7 +105,7 @@ public class DiagChecksStateTests
         Assert.Equal(DiagStatus.Skip, result.Status);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task ControlSession_Pass_OnFreshAcknowledgedLink()
     {
         var ctx = new DiagContext { ControlStatusProvider = () => Status() };
@@ -115,7 +115,7 @@ public class DiagChecksStateTests
         Assert.Contains("RTT", result.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task ControlSession_Fail_WhenNotConnected()
     {
         var ctx = new DiagContext { ControlStatusProvider = () => Status(connected: false) };
@@ -125,7 +125,7 @@ public class DiagChecksStateTests
         Assert.Contains("idle", result.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task ControlSession_Fail_LinkDown_CallsOutFm2UnderFullTunnel()
     {
         var plain = await new ControlSessionCheck().RunAsync(
@@ -139,7 +139,7 @@ public class DiagChecksStateTests
         Assert.Contains("FM2", selfDoS.Hint); // the escape-route/fwmark check is the one worth running first
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task ControlSession_Fail_OnUnacknowledgedRegistration()
     {
         var ctx = new DiagContext { ControlStatusProvider = () => Status(acked: false) };
@@ -149,7 +149,7 @@ public class DiagChecksStateTests
         Assert.Contains("registration", result.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task ControlSession_Warn_OnQuietLink()
     {
         var quiet = DateTime.UtcNow - TimeSpan.FromSeconds(60); // past the 45 s default threshold
@@ -183,7 +183,7 @@ public class DiagChecksStateTests
         };
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task DataPlaneHealth_Skip_WithoutStatsOrSession()
     {
         Assert.Equal(DiagStatus.Skip, (await new DataPlaneHealthCheck().RunAsync(DiagContext.Empty, CancellationToken.None)).Status);
@@ -193,7 +193,7 @@ public class DiagChecksStateTests
         Assert.Equal(DiagStatus.Skip, (await new DataPlaneHealthCheck().RunAsync(ctx, CancellationToken.None)).Status);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task DataPlaneHealth_Pass_YoungSession_WithoutSampling()
     {
         var ctx = StatsCtx(Snap(uptimeSec: 10, txBytes: 500, rxBytes: 0)); // frozen rx — but the session is too young to judge
@@ -203,7 +203,7 @@ public class DiagChecksStateTests
         Assert.Contains("window", result.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task DataPlaneHealth_Pass_OnGrowingRx()
     {
         var ctx = StatsCtx(Snap(120, txBytes: 1000, rxBytes: 800), Snap(122, txBytes: 4000, rxBytes: 3200));
@@ -213,7 +213,7 @@ public class DiagChecksStateTests
         Assert.Null(result.Hint);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task DataPlaneHealth_Warn_OnFrozenRxWhileTxGrows()
     {
         var ctx = StatsCtx(Snap(120, txBytes: 1000, rxBytes: 800), Snap(122, txBytes: 9000, rxBytes: 800));
@@ -223,7 +223,7 @@ public class DiagChecksStateTests
         Assert.Contains("FM1", result.Hint);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task DataPlaneHealth_Pass_Idle_WhenBothCountersFlat()
     {
         var ctx = StatsCtx(Snap(120, txBytes: 5000, rxBytes: 4000), Snap(122, txBytes: 5000, rxBytes: 4000));
@@ -233,7 +233,7 @@ public class DiagChecksStateTests
         Assert.Contains("idle", result.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task DataPlaneHealth_Skip_WhenSessionRestartsWhileSampling()
     {
         var restarted = Snap(5, txBytes: 9000, rxBytes: 800, startedUtc: BaseStart.AddSeconds(60));
@@ -245,7 +245,7 @@ public class DiagChecksStateTests
 
     // ---- suite assembly --------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void DiagSuite_AssemblesRegisteredChecksInLayerOrder()
     {
         var checks = DiagSuite.Create(DiagContext.Empty);

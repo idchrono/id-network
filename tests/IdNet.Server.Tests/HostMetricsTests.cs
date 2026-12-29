@@ -17,7 +17,7 @@ public class HostMetricsSamplerTests
         SwapTotal:             0 kB
         """;
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void First_Sample_Seeds_Baseline_With_Null_Cpu_And_Second_Ticks_Delta()
     {
         // tick1 total = 1097 jiffies, idle+iowait = 900. The bogus fat cpu0 line must be ignored — only the aggregate
@@ -37,7 +37,7 @@ public class HostMetricsSamplerTests
         Assert.Equal(100.0 * (450 - 250) / 450, second.CpuPct!.Value, precision: 9);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Cpu_Delta_All_Idle_Is_Zero_Percent_And_No_Progress_Omits_Pct()
     {
         var ticks = new Queue<string>(new[]
@@ -53,7 +53,7 @@ public class HostMetricsSamplerTests
         Assert.Null(sampler.Sample().CpuPct);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Cpu_Counter_Regression_Rebases_With_Null_Then_Resumes_From_New_Baseline()
     {
         // Host rebooted between ticks: cumulative counters went backwards → this tick omits CpuPct and re-bases; the
@@ -71,7 +71,7 @@ public class HostMetricsSamplerTests
         Assert.Equal(100.0 * (190 - 90) / 190, sampler.Sample().CpuPct!.Value, precision: 9);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void MemInfo_Yields_Total_And_Used_Minus_MemAvailable_In_Bytes()
     {
         var sample = Sampler(mem: MemFixture).Sample();
@@ -79,7 +79,7 @@ public class HostMetricsSamplerTests
         Assert.Equal((16384256L - 8192128L) * 1024, sample.RamUsedBytes);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void MemInfo_Missing_MemAvailable_Keeps_Total_But_Omits_Used()
     {
         var sample = Sampler(mem: "MemTotal:   16384256 kB\nMemFree:     123456 kB\n").Sample();
@@ -87,7 +87,7 @@ public class HostMetricsSamplerTests
         Assert.Null(sample.RamUsedBytes); // used is defined as total − available only
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void MemInfo_Swap_Yields_Total_And_Used_Minus_SwapFree_In_Bytes()
     {
         var sample = Sampler(mem: "MemTotal:   16384256 kB\nMemAvailable: 8192128 kB\nSwapCached:     1024 kB\nSwapTotal:   4194300 kB\nSwapFree:    3145724 kB\n").Sample();
@@ -95,7 +95,7 @@ public class HostMetricsSamplerTests
         Assert.Equal((4194300L - 3145724L) * 1024, sample.SwapUsedBytes); // SwapCached must not be mistaken for a swap key
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void MemInfo_Zero_Swap_Is_Zero_Over_Zero_Not_Null()
     {
         var sample = Sampler(mem: MemFixture + "\nSwapFree:              0 kB\n").Sample();
@@ -103,7 +103,7 @@ public class HostMetricsSamplerTests
         Assert.Equal(0L, sample.SwapUsedBytes); // no swap configured is a real 0/0, distinct from "unreadable"
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("SwapFree:    3145724 kB\n")]  // SwapTotal missing
     [InlineData("SwapTotal:   4194300 kB\n")]  // SwapFree missing
     public void MemInfo_Missing_Swap_Key_Omits_Swap_But_Keeps_Ram(string swapLines)
@@ -122,7 +122,7 @@ public class HostMetricsSamplerTests
         }
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("SwapTotal:   lots kB\nSwapFree:    3145724 kB\n", true)]  // malformed total → both null
     [InlineData("SwapTotal:   4194300 MB\nSwapFree:    3145724 kB\n", true)] // unexpected unit → both null
     [InlineData("SwapTotal:   4194300 kB\nSwapFree:    -12 kB\n", false)]   // malformed free → used null, total kept
@@ -143,7 +143,7 @@ public class HostMetricsSamplerTests
         Assert.Equal((16384256L - 8192128L) * 1024, sample.RamUsedBytes);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void MemInfo_SwapFree_Above_SwapTotal_Omits_Used_Keeps_Total()
     {
         var sample = Sampler(mem: "SwapTotal:   1000 kB\nSwapFree:    2000 kB\n").Sample();
@@ -151,7 +151,7 @@ public class HostMetricsSamplerTests
         Assert.Null(sample.SwapUsedBytes); // never report a negative used figure
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void LoadAvg_Parses_First_Three_Columns()
     {
         var sample = Sampler(load: "0.52 0.58 0.79 1/1583 12345\n").Sample();
@@ -162,7 +162,7 @@ public class HostMetricsSamplerTests
         Assert.Equal(0.79, sample.LoadAvg[2], precision: 9);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("")]                                   // empty file
     [InlineData("garbage goes here ok\n")]              // right column count, unparseable numbers
     [InlineData("0.5 0.6\n")]                           // too few columns
@@ -172,7 +172,7 @@ public class HostMetricsSamplerTests
         Assert.Null(Sampler(load: text).Sample().LoadAvg);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(null)]           // unreadable (provider returned null)
     [InlineData("\n\n")]         // blank content — no cpu line at all
     [InlineData("cpu abc def ghi jkl mno\n")] // non-numeric counters
@@ -184,7 +184,7 @@ public class HostMetricsSamplerTests
         Assert.Null(sampler.Sample().CpuPct); // still null on a second tick — malformed reads never fabricate a delta
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Throwing_Providers_And_Bad_Meminfo_Degrade_To_Nulls_Not_Exceptions()
     {
         var boom = new Func<string?>(() => throw new IOException("proc vanished"));
@@ -199,7 +199,7 @@ public class HostMetricsSamplerTests
         Assert.Null(s.LoadAvg);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Non_Linux_Path_Returns_Empty_Sample_Object_Even_With_Data_Available()
     {
         var sampler = new HostMetricsSampler(TestTempDir.Create("hostmetrics"), () => MemFixture, () => MemFixture, () => "0.1 0.2 0.3 1/1 1", osIsLinux: false);
@@ -215,7 +215,7 @@ public class HostMetricsSamplerTests
         Assert.Null(s.SwapTotalBytes);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Disk_Fields_Come_From_The_Mount_Covering_The_Data_Dir()
     {
         // Real DriveInfo resolution on this box (proc sources stay fixture-null): the data dir's mount reports sane
@@ -246,7 +246,7 @@ public class HostMetricsSamplerTests
 /// plausible ranges rather than fixture math — cpu within [0,100], ramUsed ≤ ramTotal, disk free &lt; total.</summary>
 public class HostMetricsRealBoxTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Real_Sampler_Tick_Produces_Sane_Ranges()
     {
         if (!OperatingSystem.IsLinux())
@@ -353,7 +353,7 @@ public class HostSampleStoreTests : IDisposable
 
     private HostSampleStore OpenStore(Func<DateTime>? clock = null) => new(Path.Combine(_dir, "idnet.db"), clock ?? (() => FrozenNow));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Prune_Boundary_Is_Exactly_Seven_Days_And_Reopen_Keeps_Fresh_Rows()
     {
         var path = Path.Combine(_dir, "idnet.db");
@@ -374,7 +374,7 @@ public class HostSampleStoreTests : IDisposable
         Assert.Equal(new[] { FrozenNow.AddDays(-7), FrozenNow.AddDays(-6).AddHours(-23), FrozenNow }, kept.Select(r => r.TimestampUtc).ToArray());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Null_Metric_Columns_Round_Trip_As_Nulls()
     {
         var store = OpenStore();
@@ -392,7 +392,7 @@ public class HostSampleStoreTests : IDisposable
         Assert.Equal(88L, rows[1].DiskTotalBytes);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Coexists_With_Log_And_Traffic_Stores_On_One_Database_File() // Program opens all three on <data>/idnet.db
     {
         var path = Path.Combine(_dir, "idnet.db");
@@ -409,7 +409,7 @@ public class HostSampleStoreTests : IDisposable
         Assert.Single(HostSampleRows.All(path));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Buckets_Group_Two_Minutes_With_Avg_Max_Cpu_And_Avg_Ram_Oldest_To_Newest()
     {
         var store = OpenStore();
@@ -434,7 +434,7 @@ public class HostSampleStoreTests : IDisposable
         Assert.Equal(4000.0, buckets[1].RamUsedAvgBytes!.Value, precision: 9);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Buckets_All_Null_Cpu_Rows_Yield_Null_Avg_And_Max_Not_Zero()
     {
         var store = OpenStore();
@@ -449,7 +449,7 @@ public class HostSampleStoreTests : IDisposable
         Assert.Equal(2000.0, bucket.RamUsedAvgBytes!.Value, precision: 9);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Buckets_Floor_Mid_Minute_From_To_The_Minute_Start()
     {
         var store = OpenStore();
@@ -465,7 +465,7 @@ public class HostSampleStoreTests : IDisposable
         Assert.Equal(30.0, bucket.CpuMaxPct!.Value, precision: 9);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Latest_Returns_Newest_Row_And_Null_On_Empty_Table()
     {
         var store = OpenStore();
@@ -481,7 +481,7 @@ public class HostSampleStoreTests : IDisposable
         Assert.Equal(new HostSampleStore.Sample(FrozenNow, 42.5, 1000, 2000, null, 4000), latest.Value);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Insert_And_Latest_Round_Trip_Swap_Values_And_Nulls()
     {
         var store = OpenStore();
@@ -503,7 +503,7 @@ public class HostSampleStoreTests : IDisposable
         Assert.Null(rows[1].SwapTotalBytes);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Buckets_Average_Swap_Used_Over_Non_Null_Rows_And_Null_When_All_Swap_Rows_Are_Null()
     {
         var store = OpenStore();
@@ -523,7 +523,7 @@ public class HostSampleStoreTests : IDisposable
         Assert.Equal(1000.0, buckets[1].RamUsedAvgBytes!.Value, precision: 9);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Open_Drops_And_Recreates_An_Old_Schema_Table_Without_Swap_Columns()
     {
         var path = Path.Combine(_dir, "idnet.db");
@@ -550,7 +550,7 @@ public class HostSampleStoreTests : IDisposable
         Assert.Empty(HostSampleRows.All(path)); // old row went with the dropped table
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Fresh_Db_Gets_Swap_Columns_And_Reopening_A_Current_Db_Keeps_Its_Rows()
     {
         var path = Path.Combine(_dir, "idnet.db");
@@ -629,7 +629,7 @@ public class HostMetricsReporterTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tick_Persists_Clock_Stamped_Row_And_Prunes_Rows_Older_Than_Seven_Days()
     {
         var path = Path.Combine(_dir, "idnet.db");
@@ -656,7 +656,7 @@ public class HostMetricsReporterTests : IDisposable
         Assert.Equal(25.0, rows[1].CpuPct!.Value, precision: 9);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tick_Persists_Swap_Used_And_Total_From_The_Meminfo_Fixture()
     {
         var path = Path.Combine(_dir, "idnet.db");
@@ -673,7 +673,7 @@ public class HostMetricsReporterTests : IDisposable
         Assert.Equal(16384256L * 1024, row.RamTotalBytes); // swap rides alongside RAM, not instead of it
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Default_Cadence_Is_Five_Seconds_With_Minute_Prune_Throttle_And_Seven_Day_Retention()
     {
         Assert.Equal(TimeSpan.FromSeconds(5), HostMetricsReporter.DefaultCadence);
@@ -681,7 +681,7 @@ public class HostMetricsReporterTests : IDisposable
         Assert.Equal(TimeSpan.FromDays(7), HostMetricsReporter.Retention);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Prune_Runs_On_First_Tick_Then_Only_Once_Sixty_Seconds_Have_Passed()
     {
         // Store clock is frozen, so the retention cutoff stays FrozenNow − 7 d; the reporter clock alone drives the
@@ -712,7 +712,7 @@ public class HostMetricsReporterTests : IDisposable
         Assert.Equal(7, HostSampleRows.All(path).Count(r => r.TimestampUtc >= FrozenNow.AddDays(-1))); // every tick still inserted its own fresh row
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tick_With_All_Null_Sample_Still_Lands_As_A_Heartbeat_Row_And_Never_Throws()
     {
         var path = Path.Combine(_dir, "idnet.db");
@@ -729,7 +729,7 @@ public class HostMetricsReporterTests : IDisposable
         Assert.Empty(warnings);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Start_Runs_On_Cadence_And_Stops_With_The_Lifetime_Token()
     {
         var path = Path.Combine(_dir, "idnet.db");

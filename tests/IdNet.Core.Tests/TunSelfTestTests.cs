@@ -11,7 +11,7 @@ public class TunSelfTestTests
 {
     private static readonly IPAddress Local = new(new byte[] { 100, 64, 0, 5 });
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void EchoRequest_IsValidIpv4Icmp_WithMagicIdSeq()
     {
         var pkt = IcmpProbe.BuildEchoRequest(Local).AsSpan();
@@ -22,7 +22,7 @@ public class TunSelfTestTests
         Assert.False(IcmpProbe.IsEchoReply(pkt)); // a request is not its own reply
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void KernelReply_IsRecognized_AndOnlyByMagicIdSeq()
     {
         var reply = IcmpProbe.BuildKernelReply(Local).AsSpan();
@@ -35,7 +35,7 @@ public class TunSelfTestTests
         Assert.False(IcmpProbe.IsEchoReply(other.AsSpan()));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void NonIcmp_AndShort_Packets_AreNotReplies()
     {
         var udp = UdpOverIpv4.Build(new IPAddress([100, 64, 0, 3]), Local, 53, 53, [1, 2, 3]).AsSpan();
@@ -44,7 +44,7 @@ public class TunSelfTestTests
         Assert.False(IcmpProbe.IsEchoReply(new byte[] { 0x45, 0, 0 })); // too short for both headers
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Probe_Succeeds_WhenReaderIsLive_AndTheReplyNeverLeaksIntoMeshTraffic()
     {
         var (a, b) = LoopbackTun.CreatePair();
@@ -70,7 +70,7 @@ public class TunSelfTestTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Probe_Fails_WhenReaderIsAliveButTheStackNeverAnswers()
     {
         // The emulator regression itself: the reader task runs, but nothing ever comes back out of the fd.
@@ -83,7 +83,7 @@ public class TunSelfTestTests
         Assert.False(await sut.ProbeAsync(Local, TimeSpan.FromMilliseconds(300), CancellationToken.None));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Probe_Fails_WhenNothingReadsAtAll()
     {
         var (a, _) = LoopbackTun.CreatePair();

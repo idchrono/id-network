@@ -31,7 +31,7 @@ public class UdpFloodTests
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return null; }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Spray_From_Fresh_Ports_Of_One_Source_Is_Guarded_Before_The_Trial_Honest_Member_Keeps_Working()
     {
         await using var fx = MeshServerFixture.Create(floodGuard: TrialsBurstFive());

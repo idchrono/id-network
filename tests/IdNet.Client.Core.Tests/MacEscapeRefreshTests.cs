@@ -11,7 +11,7 @@ namespace IdNet.Tests;
 /// and live in IdNet.Core.Tests' <c>MacNetConfigRefreshEscapeTests</c> — spec #624's ownership-by-where-the-code-lives move.</summary>
 public class MacEscapeRefreshTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Burst_Of_Network_Events_Fires_One_Notification_After_The_Quiet_Window()
     {
         var gates = new List<(CancellationToken Window, TaskCompletionSource<bool> Gate)>();
@@ -50,7 +50,7 @@ public class MacEscapeRefreshTests
         Assert.Equal(1, Volatile.Read(ref fired)); // exactly one — the superseded windows stay silent forever
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Disposed_Debounce_Swallows_Late_Events()
     {
         var fired = 0;
@@ -61,7 +61,7 @@ public class MacEscapeRefreshTests
         Assert.Equal(0, Volatile.Read(ref fired)); // teardown: platform callbacks still arriving must stay inert
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Host_Wiring_Turns_An_Os_Event_Burst_Into_One_Control_Redial()
     {
         Action? publish = null;

@@ -120,7 +120,7 @@ public class TcpTransportNodeTests
         verify?.Invoke(a, b);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Tcp_To_Tcp_Traffic_Flows_And_Neither_Node_Sends_A_Udp_Datagram()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -141,7 +141,7 @@ public class TcpTransportNodeTests
         });
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(false)] // the tcp node initiates
     [InlineData(true)]  // the udp node initiates
     public async Task Tcp_And_Udp_Nodes_Interoperate_In_Both_Directions(bool udpInitiates)
@@ -160,7 +160,7 @@ public class TcpTransportNodeTests
         });
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(true)]   // tcp <-> tcp
     [InlineData(false)]  // tcp <-> udp: the server re-seals each frame under the other member's session across transports
     public async Task Session_Sealed_Datagrams_Work_Over_The_Data_Link(bool bTcp)
@@ -178,7 +178,7 @@ public class TcpTransportNodeTests
             });
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Data_Link_Is_Reestablished_After_A_Server_Restart()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
@@ -213,7 +213,7 @@ public class TcpTransportNodeTests
         Assert.Equal(0, b.UdpFramesSent);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Control_Reconnect_Reopens_The_Data_Link_And_Traffic_Resumes()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -239,7 +239,7 @@ public class TcpTransportNodeTests
         Assert.Equal(0, a.UdpFramesSent);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Full_Tunnel_Exit_Through_A_Tcp_Gateway_With_A_Tcp_Client()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));

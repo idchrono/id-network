@@ -9,7 +9,7 @@ namespace IdNet.Tests;
 /// DiagChecksLeakGuardTests (ownership by where the code lives) — the doctor's verdict-table coverage stays there.</summary>
 public class LeakGuardInstallCommandsTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Guard_Commands_Expose_Exactly_One_Accept_Per_Provider_Address()
     {
         var union = new[] { "192.0.2.1", "192.0.2.8", "198.51.100.9" }; // provider A's two pins + provider B's re-pinned one

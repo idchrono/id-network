@@ -36,17 +36,17 @@ public class LogCleanArchiveWebApiTests : IAsyncLifetime
         ServerLog.MinimumLevel = LogLevel.Debug; // spec #236 moved the default floor to warn — these fixtures log at Info.
     }
 
-    public Task InitializeAsync()
+    public ValueTask InitializeAsync()
     {
         _dataDir = Path.Combine(Path.GetTempPath(), $"idnet-clnarc-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_dataDir);
         _web = new WebServer(new WebOptions(0, Token, _registry, _clients));
         _web.Start();
         _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(30) };
-        return Task.CompletedTask;
+        return ValueTask.CompletedTask;
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         _http.Dispose();
         await _web.DisposeAsync();
@@ -92,7 +92,7 @@ public class LogCleanArchiveWebApiTests : IAsyncLifetime
 
     // ---- POST /api/logs/clean ------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Clean_Requires_Auth_Like_Every_Route()
     {
         using var anon = await _http.PostAsync("/api/logs/clean", content: null);
@@ -105,7 +105,7 @@ public class LogCleanArchiveWebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, bad.StatusCode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Clean_Removes_Only_Rows_Older_Than_Seven_Days_And_Reports_Deleted_Range()
     {
         ServerLog.Initialize(_dataDir); // store attached first — the seeded old rows below must survive its open-time prune.
@@ -149,7 +149,7 @@ public class LogCleanArchiveWebApiTests : IAsyncLifetime
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Clean_Without_A_Store_Answers_Zero_Not_Error()
     {
         // No ServerLog.Initialize in this test: Store is null (ring-only host) — clean must still answer its shape over the ring-only truth.
@@ -172,7 +172,7 @@ public class LogCleanArchiveWebApiTests : IAsyncLifetime
         return sr.ReadToEnd();
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Archive_Requires_Auth_Like_Every_Route()
     {
         using var anon = await _http.GetAsync("/api/logs/archive");
@@ -182,7 +182,7 @@ public class LogCleanArchiveWebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, badToken.StatusCode); // filters never bypass auth — it runs first.
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Archive_Gunzips_To_Canonical_Lines_Matching_Window_And_Filters()
     {
         ServerLog.Initialize(_dataDir);
@@ -230,7 +230,7 @@ public class LogCleanArchiveWebApiTests : IAsyncLifetime
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Archive_Honors_Inclusive_Window_Boundaries_And_Text_Filters()
     {
         ServerLog.Initialize(_dataDir);
@@ -264,7 +264,7 @@ public class LogCleanArchiveWebApiTests : IAsyncLifetime
         Assert.EndsWith("] [warn] w-from", ci[0], StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Archive_Empty_Range_Yields_Valid_Empty_Gzip()
     {
         ServerLog.Initialize(_dataDir);
@@ -282,7 +282,7 @@ public class LogCleanArchiveWebApiTests : IAsyncLifetime
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Archive_Bad_Filter_Params_Are_400s_With_Established_Wordings()
     {
         ServerLog.Initialize(_dataDir);

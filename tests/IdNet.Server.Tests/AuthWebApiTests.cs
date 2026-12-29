@@ -28,7 +28,7 @@ public sealed class AuthWebApiTests : AuthWebApiTestBase
 {
     // ---- 2FA disabled: today's behavior, byte-for-byte -----------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Disabled_Security_Every_Preexisting_Flow_Works_With_Bare_Token()
     {
         var (svc, _, http) = StartServer();
@@ -49,7 +49,7 @@ public sealed class AuthWebApiTests : AuthWebApiTestBase
         await OpenSseStreamAsync(http, "?token=" + Token); // SSE ?token= fallback keeps working while disabled
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Without_Security_Service_Login_Is_503_Status_False_And_Legacy_Works()
     {
         var (_, _, http) = StartServer(wireSecurity: false);
@@ -67,7 +67,7 @@ public sealed class AuthWebApiTests : AuthWebApiTestBase
         Assert.Equal(HttpStatusCode.OK, cs);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Status_Exposes_Version_And_Uptime_Alongside_TotpRequired()
     {
         var (_, _, http) = StartServer();
@@ -80,7 +80,7 @@ public sealed class AuthWebApiTests : AuthWebApiTestBase
         Assert.True(json.GetProperty("uptimeSeconds").GetInt64() >= 0); // whole seconds since the process started
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Status_Uptime_Comes_From_The_Wired_Process_Clock()
     {
         var (_, _, http) = StartServer(uptime: () => TimeSpan.FromSeconds(42)); // #437: the wired clock is THE source
@@ -89,7 +89,7 @@ public sealed class AuthWebApiTests : AuthWebApiTestBase
         Assert.Equal(42, json.GetProperty("uptimeSeconds").GetInt64()); // the clock's whole seconds — not the host's uptime (Environment.TickCount64)
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Status_Uptime_Without_A_Wired_Clock_Counts_From_Web_Host_Construction()
     {
         var t0 = Stopwatch.GetTimestamp(); // #437: no clock wired (tests, embedders) — the host's fallback counts from its own construction
@@ -102,7 +102,7 @@ public sealed class AuthWebApiTests : AuthWebApiTestBase
 
     // ---- enabled: the gate ----------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Enabled_Status_Stays_Public_But_Admin_Token_Gets_Gate_401()
     {
         var now = DateTimeOffset.UtcNow;
@@ -135,7 +135,7 @@ public sealed class AuthWebApiTests : AuthWebApiTestBase
         Assert.Equal(HttpStatusCode.Unauthorized, sseRes.StatusCode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Login_Wrong_Code_Or_Wrong_Token_Answer_Identical_Uniform_401()
     {
         var now = DateTimeOffset.UtcNow;
@@ -153,7 +153,7 @@ public sealed class AuthWebApiTests : AuthWebApiTestBase
         Assert.DoesNotContain(Token, raw1); // the admin token never echoes back
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Login_Correct_Pair_Issues_Session_Authorizing_Header_And_Query()
     {
         var now = DateTimeOffset.UtcNow;
@@ -177,7 +177,7 @@ public sealed class AuthWebApiTests : AuthWebApiTestBase
         Assert.Equal(HttpStatusCode.Unauthorized, as_);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Session_Expires_After_Idle_Ttl_And_Is_Rejected()
     {
         var t0 = DateTimeOffset.UtcNow;
@@ -199,7 +199,7 @@ public sealed class AuthWebApiTests : AuthWebApiTestBase
         Assert.Equal("unauthorized", dj.GetProperty("error").GetString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Five_Failed_Logins_Lock_The_Source_Out_Even_For_Correct_Credentials()
     {
         var now = DateTimeOffset.UtcNow;
@@ -220,7 +220,7 @@ public sealed class AuthWebApiTests : AuthWebApiTestBase
 
     // ---- structural guards ----------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Route_Enumeration_No_Api_Route_Bypasses_The_Gate()
     {
         var now = DateTimeOffset.UtcNow;
@@ -269,7 +269,7 @@ public sealed class AuthWebApiTests : AuthWebApiTestBase
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Enabled_Public_Surface_Stays_Public_Join_And_Static()
     {
         var now = DateTimeOffset.UtcNow;

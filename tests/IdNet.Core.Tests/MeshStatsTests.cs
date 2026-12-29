@@ -31,7 +31,7 @@ public class MeshStatsTests
     private static Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 5_000)
         => Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Tun_Counters_Track_Traffic_In_Both_Directions()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -67,7 +67,7 @@ public class MeshStatsTests
         Assert.Equal(0, tb.TunTxPackets); // B replies nothing — the counters are directional
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Dropped_Packets_Are_Counted_By_Reason()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -98,7 +98,7 @@ public class MeshStatsTests
     /// <summary>Plan log-levels-serilog (task 08): drops are counted, never logged per packet — a burst toward a vanished overlay IP
     /// and toward the internet with no exit node leaves no diag line naming the destination, and the minute `stats:` heartbeat
     /// carries the drop counters instead.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Drop_Burst_Logs_No_Per_Packet_Line_And_Shows_In_The_Stats_Heartbeat()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -137,7 +137,7 @@ public class MeshStatsTests
     /// <summary>Regression: an empty-Data keepalive probe must not be answered with another probe. An echo is itself
     /// a probe, so two answering nodes bounced empty frames at line rate forever (megabytes per second on a perfectly
     /// idle mesh). Liveness is maintained by each node's own sweep probing on its own cadence instead.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Idle_Peers_Do_Not_Echo_Keepalive_Probes()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90)); // #628: the three outcome waits below carry 22–37 s ceilings — a loaded run must be able to spend them without the ceiling cancelling the collection
@@ -178,7 +178,7 @@ public class MeshStatsTests
         await WaitUntilAsync(() => { lock (gate) { return got.Contains("still-alive"); } }, 35_000);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Control_Link_Lost_And_Restored_Fire_Around_A_Server_Eviction()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));

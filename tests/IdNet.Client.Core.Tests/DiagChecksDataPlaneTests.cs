@@ -42,7 +42,7 @@ public class DiagChecksDataPlaneTests
 
     // ---- peer-path -------------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task PeerPath_Skip_WithoutStateSource()
     {
         var result = await new PeerPathCheck().RunAsync(DiagContext.Empty, CancellationToken.None);
@@ -50,7 +50,7 @@ public class DiagChecksDataPlaneTests
         Assert.Equal(DiagStatus.Skip, result.Status);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task PeerPath_Skip_OnEmptyDirectory()
     {
         var result = await new PeerPathCheck().RunAsync(PeerCtx([]), CancellationToken.None);
@@ -59,7 +59,7 @@ public class DiagChecksDataPlaneTests
         Assert.Contains("empty mesh peer list", result.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task PeerPath_Pass_AllOnline_CountersStable()
     {
         var drops = new StatsDrops(5, 0, 0, 0, 0, 0, 0); // nonzero but FLAT across both samples → no growth signal
@@ -75,7 +75,7 @@ public class DiagChecksDataPlaneTests
         Assert.Null(result.Hint);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task PeerPath_Reports_Lan_And_Direct_Per_Peer()
     {
         // plan lan-direct #178: a same-subnet peer says lan; once an authenticated frame pinned the direct line, it says so.
@@ -88,7 +88,7 @@ public class DiagChecksDataPlaneTests
         Assert.Contains("laptop: online — lan, direct", result.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task PeerPath_Warn_OnOfflinePeer_HintsFm8()
     {
         var peers = new[]
@@ -104,7 +104,7 @@ public class DiagChecksDataPlaneTests
         Assert.Contains("FM8", result.Hint);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task PeerPath_Warn_OnGrowingDropCountersWithCounts()
     {
         var peers = new[] { Peer("alice"), Peer("bob") };
@@ -121,7 +121,7 @@ public class DiagChecksDataPlaneTests
         Assert.DoesNotContain("direct", result.Hint); // relay-only data plane: the hint names no per-peer path
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task PeerPath_Pass_EvaluatesOnlineStateOnly_WithoutStatsSource()
     {
         var peers = new[] { Peer("alice") };
@@ -162,7 +162,7 @@ public class DiagChecksDataPlaneTests
     private static DiagContext GatewayCtx(DiagGatewaySelection selection, HttpMessageHandler handler)
         => new() { GatewayProvider = () => selection, ProbeHandler = handler };
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task GatewayEgress_Skip_WithoutStateSource()
     {
         var result = await new GatewayEgressCheck().RunAsync(DiagContext.Empty, CancellationToken.None);
@@ -170,7 +170,7 @@ public class DiagChecksDataPlaneTests
         Assert.Equal(DiagStatus.Skip, result.Status);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task GatewayEgress_Skip_NoGatewaySelected()
     {
         var result = await new GatewayEgressCheck().RunAsync(
@@ -180,7 +180,7 @@ public class DiagChecksDataPlaneTests
         Assert.Contains("no gateway selected", result.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task GatewayEgress_Pass_EchoIpAttributedToActiveGateway()
     {
         var handler = new EchoHandler(_ => Echo("93.184.216.34"));
@@ -194,7 +194,7 @@ public class DiagChecksDataPlaneTests
         Assert.Equal(["https://ifconfig.me/ip"], handler.RequestedUrls); // first echo answered → no second attempt
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task GatewayEgress_Pass_FallsBackToSecondEchoUrl()
     {
         var handler = new EchoHandler(i => i == 0
@@ -209,7 +209,7 @@ public class DiagChecksDataPlaneTests
         Assert.Contains("'aabb'", result.Detail); // unknown display name falls back to the node id
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task GatewayEgress_Fail_OnHandlerThrow_BlackholedWithGatewayHint()
     {
         var handler = new EchoHandler(_ => throw new HttpRequestException("no route to host"));
@@ -222,7 +222,7 @@ public class DiagChecksDataPlaneTests
         Assert.Contains("NAT", result.Hint); // points at the gateway host's own uplink
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task GatewayEgress_Fail_OnEchoTimeout_Blackholed()
     {
         var handler = new EchoHandler(_ => throw new TaskCanceledException("echo timeout")); // HttpClient.Timeout signature, runner token untouched
@@ -234,7 +234,7 @@ public class DiagChecksDataPlaneTests
         Assert.Contains("blackhol", result.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task GatewayEgress_RethrowsRunnerCancellation()
     {
         using var cts = new CancellationTokenSource();

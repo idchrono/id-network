@@ -31,7 +31,7 @@ public class MacNetworkMonitorTests
     // Every P/Invoke library name in the Mac assembly — bare leaf names included — must be a rooted path or a
     // lib* leaf name dyld's default fallback serves. The bare "SystemConfiguration"/"CoreFoundation" names fail
     // this and fail at runtime with DllNotFoundException.
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Framework_Imports_Use_Absolute_Paths()
     {
         var imports = typeof(MacPlatform).Assembly.GetTypes()
@@ -56,7 +56,7 @@ public class MacNetworkMonitorTests
 
     // Off macOS the frameworks do not exist: TryStart answers null (never throws, by contract) and says WHY —
     // the silent catch pre-#421 left the 60 s dead-link fallback invisible in the log.
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryStart_Off_MacOs_Answers_Null_And_Logs_Why()
     {
         if (OperatingSystem.IsMacOS())
@@ -86,7 +86,7 @@ public class MacNetworkMonitorTests
     // On a Mac developer host every import must resolve the same way DllImport does: the absolute framework path
     // loads and the entry point is a real export. Off macOS the test returns early (house style, cf.
     // WinNetConfigTests.Every_System_PInvoke_Resolves_To_A_Real_Export).
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Every_Framework_Import_Resolves_On_MacOs()
     {
         if (!OperatingSystem.IsMacOS())

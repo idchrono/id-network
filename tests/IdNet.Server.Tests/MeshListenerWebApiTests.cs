@@ -43,7 +43,7 @@ public class MeshListenerWebApiTests
 
     /// <summary>SPIKE evidence for task 03: ASP.NET Core 10 rejects adding a listen address to a STARTED app — which is why WebServer
     /// carries its mesh bind on a dedicated second Kestrel host reusing the route table instead of _app.Urls.Add.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Runtime_Url_Add_After_Start_Is_Rejected_On_This_AspNet_Version()
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = [] });
@@ -62,7 +62,7 @@ public class MeshListenerWebApiTests
 
     // ---- mesh bind serves SPA + API with token parity vs loopback -------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Mesh_Bind_Serves_The_Spa_And_Api_With_Token_Parity()
     {
         if (!LoopAliasAvailable("127.0.0.2"))
@@ -110,7 +110,7 @@ public class MeshListenerWebApiTests
 
     // ---- /api/server/mesh reports the merged single-node view -----------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Mesh_Status_Endpoint_Reports_The_Merged_Exit_Node_View()
     {
         if (!LoopAliasAvailable("127.0.0.2"))
@@ -193,7 +193,7 @@ public class MeshListenerWebApiTests
         Assert.False(starting.RootElement.TryGetProperty("exitNat", out _)); // a (re)start clears the previous setup outcome
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Mesh_Status_Endpoint_Without_A_Wired_State_Is_Disabled()
     {
         await using var web = Serve(); // WebOptions.ServerNode unwired — the shape still answers, honestly disabled
@@ -209,7 +209,7 @@ public class MeshListenerWebApiTests
 
     // ---- rebind / stop semantics ------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Rebind_To_A_New_Address_Moves_The_Single_Listener()
     {
         if (!LoopAliasAvailable("127.0.0.2") || !LoopAliasAvailable("127.0.0.3"))
@@ -245,7 +245,7 @@ public class MeshListenerWebApiTests
         Assert.Contains("mesh control", await loop.GetStringAsync("/"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Stop_Mesh_Listener_Releases_The_Address_And_Is_Idempotent()
     {
         if (!LoopAliasAvailable("127.0.0.4"))
@@ -271,7 +271,7 @@ public class MeshListenerWebApiTests
         Assert.Contains("mesh control", await loop.GetStringAsync("/"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Wildcard_Bind_Is_Rejected_By_Design()
     {
         await using var web = Serve(); // the invariant "never bind a public or mesh interface" enforced in code, not just by convention
@@ -281,7 +281,7 @@ public class MeshListenerWebApiTests
 
     // ---- no wildcard listener for our ports (AC: ss -ltnp equivalent via /proc) --------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task No_Wildcard_Listener_Appears_For_Loopback_Or_Mesh_Ports()
     {
         if (!LoopAliasAvailable("127.0.0.5"))
@@ -313,7 +313,7 @@ public class MeshListenerWebApiTests
 
     /// <summary>An explicit primary host (what <c>--web-host</c> produces) serves the full admin surface there — the
     /// SSH-tunnel-shaped loopback assumption is no longer the only bind, and the token gate is unchanged.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task An_Explicit_Primary_Host_Serves_The_Admin_Surface()
     {
         if (!LoopAliasAvailable("127.0.0.6"))
@@ -333,7 +333,7 @@ public class MeshListenerWebApiTests
     /// bound a second time (two sockets on one endpoint would fight for the port). MeshUrl / /api/server/mesh keep their
     /// shape, a member can reach the overlay-style address, and stopping only forgets the record — the primary listener
     /// keeps serving.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Wildcard_Primary_Bind_Covers_The_Mesh_Endpoint_Without_A_Second_Listener()
     {
         if (!LoopAliasAvailable("127.0.0.2"))
@@ -361,7 +361,7 @@ public class MeshListenerWebApiTests
 
     /// <summary>The same explicit address on the primary port is coverage too: no second Kestrel may race the primary bind
     /// for its own endpoint. The recorded URL is the primary one, and it serves.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Same_Explicit_Primary_Host_Is_Covered()
     {
         if (!LoopAliasAvailable("127.0.0.6"))
@@ -381,7 +381,7 @@ public class MeshListenerWebApiTests
 
     /// <summary>Coverage is per endpoint: a different explicit address still gets its own second host, so the mesh
     /// listener feature is intact for the non-wildcard bind (the default loopback shape).</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Different_Mesh_Address_Still_Binds_A_Second_Listener()
     {
         if (!LoopAliasAvailable("127.0.0.6") || !LoopAliasAvailable("127.0.0.2"))

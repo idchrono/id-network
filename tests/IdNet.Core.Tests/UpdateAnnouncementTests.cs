@@ -41,7 +41,7 @@ public class UpdateAnnouncementTests
         return await ControlFraming.ReadAsync(ms, CancellationToken.None);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Registered_With_Update_RoundTrips_Verbatim()
     {
         var back = Assert.IsType<Registered>(await RoundTripAsync(WithUpdate));
@@ -57,7 +57,7 @@ public class UpdateAnnouncementTests
         Assert.Contains("linux-arm64", json);  // the per-platform map is inline (no Register change needed)
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Registered_Without_Update_Omits_The_Field_And_Parses_As_Null()
     {
         var msg = new Registered { AssignedIp = "100.65.2.7", Peers = [], ServerVersion = "2026.10.08.090000", Subnet = "100.65.2.0/24", DataToken = new string('0', 64) }; // no Update set

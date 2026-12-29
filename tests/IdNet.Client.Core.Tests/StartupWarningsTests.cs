@@ -66,7 +66,7 @@ public class StartupWarningsTests : IDisposable
 
     // ---- AC 1: the capability probe decision and the exact one line ----------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Capability_Decision_Follows_Root_Or_Effective_NetAdmin()
     {
         Assert.True(StartupWarnings.HasTunCapability(0, false)); // root without any capability still opens a TUN
@@ -74,7 +74,7 @@ public class StartupWarningsTests : IDisposable
         Assert.False(StartupWarnings.HasTunCapability(1000, false)); // the plain unprivileged user
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Capability_Line_Prints_Only_With_The_Web_Ui_Running_And_No_Capability()
     {
         var line = StartupWarnings.CapabilityWarningFor(canGetTun: false, webRunning: true);
@@ -87,7 +87,7 @@ public class StartupWarningsTests : IDisposable
 
     // ---- AC 2: the exposure decision -----------------------------------------------------------------------------
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("0.0.0.0")] // the AC's --web-host 0.0.0.0
     [InlineData("::")] // bind-any, IPv6
     [InlineData("10.0.0.5")] // a routable address
@@ -102,7 +102,7 @@ public class StartupWarningsTests : IDisposable
         Assert.DoesNotContain('\n', line!);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("127.0.0.1")]
     [InlineData("127.0.53.53")] // loopback beyond .1 stays quiet — any 127/8
     [InlineData("::1")]
@@ -113,7 +113,7 @@ public class StartupWarningsTests : IDisposable
 
     // ---- AC 3: the version surface through the real dispatch ------------------------------------------------------
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("-v")]
     [InlineData("--version")]
     public async Task Bare_Version_Stays_One_Line(string flag)
@@ -125,7 +125,7 @@ public class StartupWarningsTests : IDisposable
         Assert.Equal("", error);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Version_Verbose_Prints_Version_Config_Dir_Uid_Cgroup_And_Transport()
     {
         ConfigPaths.OverrideDirectory = _dir; // redirects BOTH reported config dir and the routing.json read
@@ -147,7 +147,7 @@ public class StartupWarningsTests : IDisposable
         Assert.Equal("", error);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Version_Verbose_Reads_Absent_Routing_As_Udp()
     {
         ConfigPaths.OverrideDirectory = _dir; // no routing.json at all — the same default the connect path sees

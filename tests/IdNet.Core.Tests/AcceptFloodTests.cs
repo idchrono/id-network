@@ -30,7 +30,7 @@ public class AcceptFloodTests
         return conn;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Flood_Beyond_The_Per_Source_Budget_Is_Silently_Closed_Other_Sources_Keep_Working()
     {
         await using var fx = MeshServerFixture.Create(floodGuard: BurstThreePerSource());
@@ -64,7 +64,7 @@ public class AcceptFloodTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Accept_Gate_Is_Unconditional_And_Refuses_Above_The_Default_Burst()
     {
         // Spec #236: the --flood-guard flag is gone — production defaults are the only posture. The default per-source

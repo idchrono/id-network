@@ -4,7 +4,7 @@ title: Incident log analysis (client ↔ server)
 description: 'Operator post-mortem workflow: find a warn/error in the client Logs console, note its UTC time window, search the same window on the server admin Logs page; the shared search console and where logs are stored.'
 tags: [logging, operations, diagnostics, guide]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T04:08:49+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-29T22:25:00+05:00 }
 ---
 
 # Incident log analysis (client ↔ server)
@@ -43,7 +43,7 @@ Open the admin UI (loopback on the host or `ssh -L`, and via the mesh overlay IP
 Diagnostics are the **`debug`** level (the old `[diag]` prefix is gone). While a node runs at the default level `debug` (trial operation, see [deploy-run](deploy-run.md#log-level)) they are in its database and Logs UI — **not in journald / stderr / stdout**, which start at info.
 
 - **Select them by level**, never by text: uncheck everything but `debug` in the console's level facet, or `GET /api/logs?levels=debug` (`levels=debug,warn,error` for diagnostics plus problems); `levels=info,warn,error` hides them. Raw in the DB: filter on `level = 0` (see the sqlite3 example below).
-- **Per-packet drop lines no longer exist.** Drops are counted, and the client's minute heartbeat shows them: `stats: udp tx=… rx=…[, link tx=… rx=… up|down], peers=…, control=…, transport=…, drops no-peer=N no-exit=N auth-failed=N spoofed=N data-link=N`. Compare two consecutive `stats:` lines (`q=stats:` with `levels=debug`) to see which counter moves. The server's minute diag keeps its `dropped=` relay counters.
+- **Per-packet drop lines no longer exist.** Drops are counted, and the client's minute heartbeat shows them: `stats: udp tx=… rx=…[, link tx=… rx=… q=… up|down], peers=…, control=…, transport=…, drops no-peer=N no-exit=N auth-failed=N spoofed=N data-link=N link-queue=N link-rx=N`. The data-link drops are attributed to stages: `data-link=` frames lost while the link was down, `link-queue=` frames evicted from its full send queue (drop-oldest), `link-rx=` frames that arrived but no live session key opened (a stale rekey generation, a replay or foreign bytes — each narrated on a throttled `tcp: data-link frame not openable …` line); `q=` is the live send-queue depth — a deep `q` with no drops is a stalled writer, not a loss. Compare two consecutive `stats:` lines (`q=stats:` with `levels=debug`) to see which counter moves. The server's minute diag keeps its `dropped=` relay counters, the data-link one attributed: `data-link: rx=… relayed=… dropped=… (open-failed=… spoofed=… queue=… relay-failed=…)` — `dropped=` is the sum of the four stages, which name where the relay path lost the frame (open-failed: no live session key opened it; spoofed: the anti-spoof check; queue: evicted from the member's relay send queue; relay-failed: no route / destination session closed / destination link down).
 - **Per-query DNS answer lines no longer exist** either; DNS failures still show, throttled.
 - **Throttled lines**: a repeating failure logs once per 30 s per kind; the next line of that kind ends with ` (+N suppressed)` — N is how many identical events were swallowed in between.
 - A node switched to `info` keeps none of this; flip it back to `debug` from the Logs UI (or restart it with `--log-level debug` / `IDNET_LOG_LEVEL=debug`) to collect diagnostics.

@@ -31,7 +31,7 @@ public class DnsServerTests
     private static (int Rcode, List<(ushort Type, int Ttl, IPAddress? A, string? CnameTarget)> Answers) Query(DnsServer dns, string name, ushort qtype = DnsWire.TypeA) =>
         ControlClient.DnsQuery(dns, name, qtype);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Query_Resolves_The_Member_Ip()
     {
         var (reg, dns) = StartFixture();
@@ -44,7 +44,7 @@ public class DnsServerTests
         Assert.Equal(DnsServer.TtlSeconds, a.Ttl);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Lookup_Is_Case_Insensitive_On_Device_And_Network()
     {
         var (reg, dns) = StartFixture();
@@ -54,7 +54,7 @@ public class DnsServerTests
         Assert.Equal(IPAddress.Parse("100.64.0.10"), Assert.Single(answers).A);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Dotted_Name_Part_Normalizes_To_The_Stored_Label()
     {
         var (reg, dns) = StartFixture();
@@ -66,7 +66,7 @@ public class DnsServerTests
         Assert.Equal(IPAddress.Parse("100.64.0.20"), Assert.Single(answers).A);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("ghost.work.idnet")]
     [InlineData("nosuchnet.idnet")] // bare unknown network label — no device name part
     [InlineData("work.idnet")]     // bare network label — no device name part
@@ -80,7 +80,7 @@ public class DnsServerTests
         Assert.Empty(answers);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Foreign_Zone_Is_Refused_Not_NxDomain()
     {
         var (reg, dns) = StartFixture();
@@ -90,7 +90,7 @@ public class DnsServerTests
         Assert.Equal(DnsWire.RcodeRefused, rcode);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("foo.rapidnet")] // ends in the zone's letters, but "rapidnet" is a foreign label
     [InlineData("corpidnet")]
     public async Task A_Name_Ending_In_The_Zone_Letters_Without_A_Dot_Is_Foreign(string name)
@@ -103,7 +103,7 @@ public class DnsServerTests
         Assert.Equal(DnsWire.RcodeRefused, Query(dns, name).Rcode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Zone_Match_Needs_A_Label_Boundary_Foreign_Lookalikes_Reach_The_Forwarder()
     {
         var reg = new InMemoryNetworkRegistry();
@@ -125,7 +125,7 @@ public class DnsServerTests
         Assert.Equal(1, dns.Counters.Forwarded);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Aaaa_In_Zone_Is_NoError_Without_Answer()
     {
         var (reg, dns) = StartFixture();
@@ -135,7 +135,7 @@ public class DnsServerTests
         Assert.Empty(answers); // the overlay is IPv4-only
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Evicted_Member_Stops_Resolving()
     {
         var (reg, dns) = StartFixture();
@@ -146,7 +146,7 @@ public class DnsServerTests
         Assert.Equal(DnsWire.RcodeNxDomain, Query(dns, "alice.work.idnet").Rcode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Counters_Separate_Local_Forwarded_And_Failed()
     {
         var (reg, dns) = StartFixture();
@@ -163,7 +163,7 @@ public class DnsServerTests
         Assert.Equal(0, c.Failed);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Receive_Fault_Is_Swallowed_And_The_Loop_Keeps_Answering()
     {
         // Plan #171: an unexpected receive fault — canonically the Windows SocketException 10054 raised on a socket
@@ -188,7 +188,7 @@ public class DnsServerTests
         Assert.Contains(diag, line => line.Contains("resolver receive error", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Receive_Loop_Runs_On_A_Dedicated_Thread_Not_The_Pool()
     {
         // Spec #619 item 1, the mechanism half: the drain loop is no longer a pool continuation — the seam runs on
@@ -215,7 +215,7 @@ public class DnsServerTests
         Assert.Equal(DnsWire.RcodeNoError, Query(dns, "alice.work.idnet").Rcode); // still answering on the real socket
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Pool_Load_Keeps_The_Resolver_Socket_Draining_And_Every_Datagram_Answered_Or_Dropped()
     {
         // Spec #619 item 1 acceptance: under simulated pool starvation, the resolver socket keeps draining —
@@ -267,7 +267,7 @@ public class DnsServerTests
         Assert.Equal(burst, dns.Received); // every datagram was read — the backlog never grew
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Bound_Socket_Reaches_The_Tuning_Seam_In_Both_Construction_Shapes()
     {
         // Plan #171: the Windows bind turns SIO_UDP_CONNRESET off on the listening socket (SIO_UDP_CONNRESET semantics
@@ -290,7 +290,7 @@ public class DnsServerTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Sio_Udp_ConnReset_Is_The_Windows_Control_Code()
     {
         // Spec #434: SIO_UDP_CONNRESET is _WSAIOW(IOC_VENDOR, 12) = IOC_IN | IOC_VENDOR | 12 = 0x9800000C. The
@@ -300,7 +300,7 @@ public class DnsServerTests
         Assert.Equal(unchecked((int)0x9800000C), DnsServer.SioUdpConnReset); // unchecked: the literal exceeds int.MaxValue
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Windows_Resolver_Socket_Ignores_Icmp_Port_Unreachable()
     {
         // Spec #434 regression: pre-fix (f4a65376) the resolver socket's send to a closed port made its NEXT receive
@@ -331,7 +331,7 @@ public class DnsServerTests
         Assert.Equal(System.Net.Sockets.SocketError.TimedOut, ex.SocketErrorCode); // ConnectionReset here == the tuning is still wrong
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Windows_Tuning_Failure_Is_Diagnosed_And_Never_Fails_The_Bind()
     {
         // Spec #434: the pre-fix shape swallowed a refused SIO_UDP_CONNRESET tuning behind an empty catch, so the
@@ -355,7 +355,7 @@ public class DnsServerTests
         Assert.Contains(diag, line => line.Contains("could not disable SIO_UDP_CONNRESET on the resolver socket", StringComparison.Ordinal));
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("Alice Laptop", "alice-laptop")]
     [InlineData("my_host!!", "my-host")]
     [InlineData("  spaced  out  ", "spaced-out")]
@@ -364,7 +364,7 @@ public class DnsServerTests
     public void NormalizeName_Maps_Raw_Names_To_Dns_Labels(string raw, string expected) =>
         Assert.Equal(expected, DnsServer.NormalizeName(raw));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void NormalizeName_Caps_At_One_Dns_Label()
     {
         var s = DnsServer.NormalizeName(new string('x', 64));
@@ -401,7 +401,7 @@ public class DnsServerTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Forwarded_A_Answers_Fire_The_Observer_Zone_Hits_Never_Do()
     {
         var (reg, _) = StartFixture();
@@ -439,7 +439,7 @@ public class DnsServerTests
         Assert.Equal(1, c.Forwarded); // the observation rides on successful forwards only
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Query_Burst_Logs_No_Per_Query_Lines_And_Malformed_Drops_Are_Throttled()
     {
         // plan log-levels-serilog (task 08): answers (zone hit, NXDOMAIN, forwarded) are never logged per query; a burst of
@@ -501,7 +501,7 @@ public class DnsServerTests
         "c031000100010000012c00044a7dcd65c031000100010000012c00044a7dcd64c031000100010000012c00044a7dcd8a" +
         "c031000100010000012c00044a7dcd66c031000100010000012c00044a7dcd8bc031000100010000012c00044a7dcd71";
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryParseResponse_Posthog_Pointer_Chain_Parses_Every_Answer()
     {
         Assert.True(DnsWire.TryParseResponse(Convert.FromHexString(PosthogFixtureHex), out var id, out var rcode, out var questionName, out var answers),
@@ -519,7 +519,7 @@ public class DnsServerTests
         Assert.Equal(new[] { "3.41.202.158", "3.41.202.145", "3.41.202.171", "3.41.202.154", "3.41.202.162", "3.41.202.172", "3.41.202.160", "3.41.202.159" }, ips);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryParseResponse_Mtalk_Chained_Owner_Name_Parses()
     {
         Assert.True(DnsWire.TryParseResponse(Convert.FromHexString(MtalkFixtureHex), out _, out var rcode, out var questionName, out var answers),
@@ -536,7 +536,7 @@ public class DnsServerTests
         Assert.Equal(IPAddress.Parse("209.85.233.188"), a.A);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryParseResponse_Clients1_Six_Chained_A_Record_Owners_Parse()
     {
         Assert.True(DnsWire.TryParseResponse(Convert.FromHexString(Clients1FixtureHex), out _, out var rcode, out var questionName, out var answers),
@@ -549,7 +549,7 @@ public class DnsServerTests
         Assert.Equal(new[] { "74.125.205.101", "74.125.205.100", "74.125.205.138", "74.125.205.102", "74.125.205.139", "74.125.205.113" }, ips);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryParseResponse_Double_Pointer_Owner_Keeps_Next_Record_Aligned()
     {
         // Synthetic: question example.com; answer[0]'s owner is a DOUBLE pointer (c03d -> the pair at 61 -> c00c -> labels @12),
@@ -568,7 +568,7 @@ public class DnsServerTests
         Assert.Equal(new[] { "192.0.2.7", "192.0.2.9" }, ips);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryParseResponse_Double_Pointer_Cname_Target_Decodes_Fully()
     {
         // Synthetic: CNAME whose target is written as two chained pointers (c02b -> pair at 43 -> c00c -> "example.com" @12).
@@ -585,7 +585,7 @@ public class DnsServerTests
         Assert.Equal("example.com", cname.CnameTarget);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryParseResponse_Pointer_Cycle_Returns_False_Without_Hanging()
     {
         // Synthetic: answer owner is pointer pair A -> B where B points back to A. The MaxPointerHops guard bounds the walk at a
@@ -610,7 +610,7 @@ public class DnsServerTests
         "036e7331c00c0001000100000e100004c0000235" +                   // @96 additional: ns1.<ptr> A 192.0.2.53
         "0000291000000000000000";                                      // @116 additional: OPT, 4096-byte buffer
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryParseResponse_Skips_The_Authority_Section_And_Labels_Before_A_Pointer()
     {
         // Pre-fix the authority section was never skipped and "ns1" + pointer was read as a 192-byte label, so this
@@ -625,7 +625,7 @@ public class DnsServerTests
         Assert.Equal(60, a.Ttl);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryParseResponse_Truncated_Or_Cyclic_Trailing_Sections_Return_False()
     {
         var pkt = Convert.FromHexString(AuthorityAndGlueHex);
@@ -637,7 +637,7 @@ public class DnsServerTests
         Assert.False(DnsWire.TryParseResponse(cyclic, out _, out _, out _, out _));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryParseResponse_Chain_Beyond_Max_Hops_Returns_False()
     {
         // Synthetic: six forward-pointing pointer pairs as the answer owner — past MaxPointerHops (4), so it must fail safely.

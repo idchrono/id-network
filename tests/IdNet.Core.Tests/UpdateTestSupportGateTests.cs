@@ -16,7 +16,7 @@ public sealed class UpdateTestSupportGateTests
     /// <summary>The emitted caller's assembly name — deliberately not a <c>*.Tests</c> name, so the gate must refuse it.</summary>
     private const string ProbeAssemblyName = "IdNet.RefuseProbe";
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Seam_Refuses_A_Caller_From_An_Assembly_Not_Named_Tests()
     {
         // The suite's module initializer has already installed both hooks; capture them so the refusal can be proven to

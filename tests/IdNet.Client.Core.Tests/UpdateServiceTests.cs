@@ -39,7 +39,7 @@ public class UpdateServiceTests
 
     // ---- RID → artifact contract (shared with the deploy layout — task 04 / scripts/build.sh) -------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Rid_To_File_Name_Matches_The_Deploy_Layout()
     {
         Assert.Equal("idnet-client-linux-x64", UpdateService.FileNameForRid("linux-x64"));
@@ -52,7 +52,7 @@ public class UpdateServiceTests
         Assert.Equal("http://203.0.113.7:8789/downloads/2026.10.09.143005/idnet-client-win.exe", UpdateService.BuildDownloadUrl("http://203.0.113.7:8789/downloads", "2026.10.09.143005", "win-x64"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void This_Machine_Rids_Are_Published_Platforms_Or_Null()
     {
         var rid = UpdateService.RidForThisMachine(); // null on machines with no published artifact (e.g. an Intel Mac) — silently up-to-date there
@@ -65,7 +65,7 @@ public class UpdateServiceTests
 
     // ---- spec #278: bounded manifest read + sized artifact download -------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task An_Over_Cap_Manifest_Body_Aborts_At_The_Limit_And_Errors_Naming_The_Cap()
     {
         // 3 MiB answering manifest.json against the 2 MiB cap — the production GET + shared bounded reader under test
@@ -80,7 +80,7 @@ public class UpdateServiceTests
         Assert.Contains("2048 KiB cap", svc.Error);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Landed_Offer_Carries_The_Manifest_Artifact_Size()
     {
         var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => "http://203.0.113.7:8789/downloads/" };
@@ -94,7 +94,7 @@ public class UpdateServiceTests
         Assert.Equal(9_876_543, svc.Update!.Size); // Size rides the offer into DownloadAsync's cap (spec #278)
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task An_Artifact_Stream_Beyond_Size_Plus_Margin_Aborts_And_Discards()
     {
         var file = UpdateService.FileNameForRid("linux-x64");
@@ -204,7 +204,7 @@ public class UpdateServiceTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Download_Correct_Hash_Stages_A_File_Whose_Bytes_Match()
     {
         var payload = Payload();
@@ -238,7 +238,7 @@ public class UpdateServiceTests
         finally { Directory.Delete(tempDir, true); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Download_Wrong_Hash_Aborts_Deletes_The_Temp_File_And_Sets_Error()
     {
         var payload = Payload();
@@ -262,7 +262,7 @@ public class UpdateServiceTests
         finally { Directory.Delete(tempDir, true); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Download_Missing_Artifact_Fails_With_The_Http_Error()
     {
         using var server = new DownloadServer(_ => (404, null)); // the version dir is gone — e.g. pruned beyond 3 by a re-deploy
@@ -294,7 +294,7 @@ public class UpdateServiceTests
         a is not null && a.Version == b.Version && a.BaseUrl == b.BaseUrl
         && a.Artifacts.Count == b.Artifacts.Count && b.Artifacts.All(kv => a.Artifacts.TryGetValue(kv.Key, out var v) && v == kv.Value);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task MeshNode_Applies_UpdateNotify_Pushes_With_Change_Only_Events()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -334,7 +334,7 @@ public class UpdateServiceTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task MeshNode_Without_Announcements_Stays_Null_And_Silent()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -354,7 +354,7 @@ public class UpdateServiceTests
 
     // ---- StateChanged (plan update-push-on-publish task 03): fires exactly on real snapshot transitions --------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task StateChanged_Fires_On_Offer_Landing_Reset_And_On_Each_Check()
     {
         var svc = new UpdateService(Current) { RidProvider = () => "linux-x64" };
@@ -380,7 +380,7 @@ public class UpdateServiceTests
         Assert.Equal(3, fired);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Reset_Clears_The_Recorded_Outcome_And_Only_A_Real_Clear_Notifies()
     {
         // Spec #301: the outcome is part of the snapshot — a reset drops it (it described the replaced source), and a
@@ -402,7 +402,7 @@ public class UpdateServiceTests
         Assert.Equal(2, fired);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task StateChanged_Fires_When_An_Error_Lands_And_A_Recovering_Download_Clears_It()
     {
         var payload = Payload();
@@ -446,7 +446,7 @@ public class UpdateServiceTests
 
     // ---- the spec #237 S1 two-step flow: single-flight download + the staged/downloading flips -------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Download_Twice_Serves_The_Staged_Artifact_Without_A_Second_Fetch()
     {
         var payload = Payload();
@@ -473,7 +473,7 @@ public class UpdateServiceTests
         finally { Directory.Delete(tempDir, true); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Concurrent_Downloads_Share_One_Fetch()
     {
         var payload = Payload();
@@ -510,7 +510,7 @@ public class UpdateServiceTests
         finally { Directory.Delete(tempDir, true); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Download_Flips_Downloading_Then_Staged_In_StateChanged()
     {
         var payload = Payload();
@@ -548,7 +548,7 @@ public class UpdateServiceTests
 
     private static string ArtifactPath(string version) => $"/downloads/{version}/{UpdateService.FileNameForRid("linux-x64")}";
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Re_Check_Of_The_Same_Offer_Keeps_The_Staged_File()
     {
         // The field case: Download pressed, then a reconnect/timer check re-lands the unchanged manifest before Install.
@@ -571,7 +571,7 @@ public class UpdateServiceTests
         finally { Directory.Delete(tempDir, true); }
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(true)]  // a newer version lands
     [InlineData(false)] // the same version re-published with another sha256
     public async Task A_Re_Check_Landing_A_Different_Artifact_Drops_The_Staged_File(bool newerVersion)
@@ -602,7 +602,7 @@ public class UpdateServiceTests
         finally { Directory.Delete(tempDir, true); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Download_Whose_Offer_Is_Rejected_Mid_Flight_Is_Discarded_And_The_Rejection_Stands()
     {
         var payload = Payload();
@@ -637,7 +637,7 @@ public class UpdateServiceTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Download_In_Flight_During_A_Reset_Is_Discarded()
     {
         var payload = Payload();
@@ -669,7 +669,7 @@ public class UpdateServiceTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Download_Overtaken_By_A_Newer_Offer_Is_Discarded_And_The_Next_Download_Fetches_The_New_One()
     {
         var v1Payload = Payload();

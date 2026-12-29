@@ -33,7 +33,7 @@ public class UpdateManifestOfferTests
 
     // ---- wire-shape round trip through the relocated model (client side) ----------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Manifest_Round_Trips_Through_CamelCase_Wire_Shape()
     {
         var manifest = Manifest(Newer, Entry(Newer, Artifact("linux-x64", "idnet-client-linux-x64"), Artifact("android", "idnet-client-android.apk")));
@@ -60,7 +60,7 @@ public class UpdateManifestOfferTests
 
     // ---- offer selection: newer/equal/older × platform present/missing (plan #132) --------------------------------
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(Newer, "linux-x64", true)]   // strictly newer + this platform published → an offer
     [InlineData(Current, "linux-x64", false)] // equal stamp: never reinstall the same build
     [InlineData(Older, "linux-x64", false)]   // older stamp: never downgrade
@@ -80,7 +80,7 @@ public class UpdateManifestOfferTests
         Assert.Equal($"{BaseUrl}/{version}/idnet-client-{platformKey}", offer.Url);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Newest_Entry_With_This_Platform_Wins_Regardless_Of_Order()
     {
         var manifest = Manifest(null, Entry(Older, Artifact("linux-x64", "old")), Entry(Newer, Artifact("linux-x64", "new"))); // deliberately out of order, no marker
@@ -91,7 +91,7 @@ public class UpdateManifestOfferTests
         Assert.Equal(HashFor("new"), offer.Sha256);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("")]           // empty marker
     [InlineData("1999.01.01-000000")] // marker naming NO existing entry
     [InlineData(Older)]        // marker naming an OLDER existing entry
@@ -105,7 +105,7 @@ public class UpdateManifestOfferTests
         Assert.Equal(Newer, offer.Version);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Platform_Skipped_By_The_Newest_Release_Is_Offered_From_The_Older_One()
     {
         // The plan #132 case: the newest release carries another platform, the retained older one still carries this client's → the older artifact IS the offer.
@@ -118,7 +118,7 @@ public class UpdateManifestOfferTests
         Assert.Equal($"{BaseUrl}/{Middle}/l", offer.Url);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Per_Platform_Matrix_Offers_Resolve_Independently_And_Stay_Strictly_Newer()
     {
         // The AC-5 matrix: latest = v2 carrying linux only, v1 retains android (the retention shape plan #132 produces).
@@ -141,7 +141,7 @@ public class UpdateManifestOfferTests
         Assert.Equal(Newer, linux.Version); // the linux client sees v2
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Server_Artifacts_Never_Shadow_The_Client_Offer()
     {
         // Spec #234: the server binaries ride the same version entry under server-* platform keys — selection is keyed by
@@ -161,7 +161,7 @@ public class UpdateManifestOfferTests
         Assert.Null(UpdateOffers.SelectOffer(manifest, BaseUrl, "win-x64", Current)); // a server artifact is not a client artifact: a platform with no client artifact gets nothing
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Blank_Hash_On_The_Newest_Artifact_Falls_To_The_Older_One()
     {
         // An artifact with nothing verifiable in it does not count for the platform pick — the newest USABLE copy is offered.
@@ -173,7 +173,7 @@ public class UpdateManifestOfferTests
         Assert.Equal(Middle, offer?.Version);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Empty_Hash_Or_Missing_DownloadsUrl_Is_No_Offer()
     {
         var noHash = Manifest(Newer, Entry(Newer, new DownloadArtifact { Platform = "linux-x64", File = "f", Sha256 = "", Size = 1 }));
@@ -191,7 +191,7 @@ public class UpdateManifestOfferTests
 
     // ---- spec #301: the newest per-platform artifact ignoring the stamp gate (the check's not-newer vs no-artifact) ------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void NewestForPlatform_Ignores_The_Stamp_Gate_That_SelectOffer_Enforces()
     {
         var manifest = Release(Newer, "linux-x64");
@@ -210,7 +210,7 @@ public class UpdateManifestOfferTests
         Assert.Null(UpdateOffers.NewestForPlatform(null, BaseUrl, "linux-x64"));                      // nothing published at all
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void NewestForPlatform_Resolves_The_Retained_Older_Entry_While_Selection_Keeps_Its_Gate()
     {
         // The plan #132 retention shape: the newest release skipped this platform, the retained older one carries it.
@@ -224,7 +224,7 @@ public class UpdateManifestOfferTests
 
     // ---- URL building ------------------------------------------------------------------------------------------
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("https://dl.example.com/downloads")]     // no trailing slash
     [InlineData("https://dl.example.com/downloads/")]    // trailing slash — must not double the separator
     public void Url_Normalizes_Trailing_Slash_On_Both_Sides_Of_The_Join(string downloadsUrl)
@@ -235,7 +235,7 @@ public class UpdateManifestOfferTests
         Assert.Equal($"https://dl.example.com/downloads/{Newer}/idnet-client-linux-x64", offer.Url);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Leading_Slash_In_File_Name_Is_Too()
     {
         var manifest = Manifest(Newer, Entry(Newer, new DownloadArtifact { Platform = "linux-x64", File = "/idnet-client-linux-x64", Sha256 = "aa", Size = 1 }));
@@ -247,7 +247,7 @@ public class UpdateManifestOfferTests
 
     // ---- spec #378: the artifact's own absolute Url wins over the join (the official GitHub-release feed) ------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void An_Artifact_Carrying_A_Url_Is_Offered_At_That_Url_Not_The_Join()
     {
         // The official feed's manifests carry absolute releases/download/<tag>/<file> URLs (GitHub serves no joinable
@@ -263,7 +263,7 @@ public class UpdateManifestOfferTests
         Assert.Equal(absUrl, newest?.Url);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Blank_Url_Falls_Back_To_The_Join_For_Old_Server_Manifests()
     {
         // AC6: a new client reading an old server manifest (no Url fields at all, or blank ones) offers exactly as
@@ -276,7 +276,7 @@ public class UpdateManifestOfferTests
         Assert.Equal($"{BaseUrl}/{Newer}/idnet-client-linux-x64", UpdateOffers.NewestForPlatform(noUrl, BaseUrl, "linux-x64")?.Url);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Carried_Url_Is_Trimmed_But_Never_Rewritten()
     {
         var padded = "  https://github.com/idchrono/id-network/releases/download/2099.12.31.235959/idnet-client-linux-x64  ";
@@ -287,7 +287,7 @@ public class UpdateManifestOfferTests
 
     // ---- malformed input: no offer, no throw --------------------------------------------------------------------
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(null)]
     [InlineData("")]
     [InlineData("   ")]
@@ -316,7 +316,7 @@ public class UpdateManifestOfferTests
 
     private static UpdateOffer Offer(string version, string sha) => new(version, sha, $"{BaseUrl}/{version}/idnet-client-linux-x64");
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Announcement_Binds_Its_Own_Root_Strictly_All_Arms()
     {
         const string realSha = "f00d";
@@ -330,7 +330,7 @@ public class UpdateManifestOfferTests
         Assert.Null(UpdateOffers.AnnouncedHashConflict(null, BaseUrl, "linux-x64", Offer(Middle, "deadbeef"))); // no announcement recorded: nothing to bind against
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void VerifyOffer_Layers_Announcement_Then_Signature_Then_Fail_Closed()
     {
         var manifest = Release(Newer, "linux-x64"); // the offer the manifest selects, hash = the artifact's own
@@ -378,7 +378,7 @@ public class UpdateManifestOfferTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task BoundedRead_Aborts_At_The_Cap_And_Materializes_Nothing_Above_It()
     {
         using var body = new EndlessStream();
@@ -391,7 +391,7 @@ public class UpdateManifestOfferTests
         Assert.True(body.Fed <= cap + 81_920, $"the reader pulled {body.Fed} bytes — the cap must stop it within one chunk of the limit");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task BoundedRead_Passes_Everything_At_Or_Under_The_Cap()
     {
         var text = new string('x', BoundedRead.ManifestCapBytes - 1);
@@ -399,7 +399,7 @@ public class UpdateManifestOfferTests
         Assert.Equal(text, await BoundedRead.ReadUtf8CappedAsync(body, BoundedRead.ManifestCapBytes));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void SelectOffer_Carries_The_Manifest_Artifact_Size_Onto_The_Offer()
     {
         var manifest = TestManifests.Build("2099.12.31.235959", ("linux-x64", "idnet-client-linux-x64", "aa"));
@@ -410,7 +410,7 @@ public class UpdateManifestOfferTests
         Assert.Equal(9_876_543, offer!.Size); // spec #278: the download cap has the manifest's own number to hold it to
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void SelectOffer_Size_Defaults_To_Zero_When_The_Manifest_Omits_It()
     {
         var manifest = TestManifests.Build("2099.12.31.235959", ("linux-x64", "idnet-client-linux-x64", "aa"));

@@ -7,7 +7,7 @@ namespace IdNet.Tests;
 /// public half) and (spec #461) the one key verification resolves — the release key, on every platform. Pure static calls — no disk, no HTTP.</summary>
 public class UpdateFeedsTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Official_Root_And_The_Release_Key_Are_The_Committed_Feed_Facts()
     {
         // The root GitHub serves the latest ordinary release's manifest.json asset at (releases/latest skips prereleases).
@@ -16,7 +16,7 @@ public class UpdateFeedsTests
         Assert.Matches("^[0-9a-f]{64}$", UpdateFeeds.OfficialReleasePublicKeyHex);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Verification_Resolves_Only_The_Release_Key()
     {
         // Spec #461: the official feed is the one update source, so there is no per-root pin resolution any more — the

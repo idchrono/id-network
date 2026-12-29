@@ -32,11 +32,11 @@ public class IpPacketTests
 
     // ---- IpV4.Destination ---------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Destination_Reads_The_Dst_Address_Of_A_V4_Packet()
         => Assert.Equal(IPAddress.Parse("10.0.0.9"), IpV4.Destination(UdpPacket(1, 9, 53, 40000, 28, new byte[8])));
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(6)] // IPv6 version nibble
     public void Destination_Rejects_Non_V4_Packets(int versionNibble)
     {
@@ -45,10 +45,10 @@ public class IpPacketTests
         Assert.Null(IpV4.Destination(pkt));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Destination_Rejects_A_Short_Packet() => Assert.Null(IpV4.Destination(new byte[19]));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Destination_Rejects_An_Ihl_Below_The_Minimum_Header()
     {
         var pkt = UdpPacket(1, 2, 53, 40000, 28, new byte[8]);
@@ -80,7 +80,7 @@ public class IpPacketTests
         return pkt;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryFlow_Reads_A_Tcp_Flow()
     {
         Assert.True(IpV4.TryFlow(FlowPacket(6, 51234, 443), out var flow));
@@ -89,7 +89,7 @@ public class IpPacketTests
         Assert.Equal(IPAddress.Parse("198.51.100.20"), Ipv4Cidr.FromUInt32(flow.DstIp)); // …and its inverse gives the address back
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(0)]  // IHL 5
     [InlineData(1)]  // IHL 6 — one option word
     [InlineData(10)] // IHL 15 — the 60-byte maximum
@@ -99,7 +99,7 @@ public class IpPacketTests
         Assert.Equal(new FlowKey(17, 0xC000020Au, 40000, 0xC6336414u, 53), flow); // the ports behind the options, not the 0x0101 filler
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryFlow_Reads_The_First_Fragment_Which_Still_Carries_The_Transport_Header()
     {
         var pkt = FlowPacket(17, 40000, 4500);
@@ -108,7 +108,7 @@ public class IpPacketTests
         Assert.Equal(40000, flow.SrcPort);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(1)]  // ICMP — no transport ports
     [InlineData(2)]  // IGMP
     [InlineData(47)] // GRE
@@ -118,7 +118,7 @@ public class IpPacketTests
         Assert.Equal(default, flow);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryFlow_Rejects_An_Ipv6_Packet()
     {
         var pkt = FlowPacket(6, 40000, 443);
@@ -126,14 +126,14 @@ public class IpPacketTests
         Assert.False(IpV4.TryFlow(pkt, out _));
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(0, 19)] // shorter than the base header
     [InlineData(0, 23)] // the dst port is cut off
     [InlineData(1, 26)] // the packet ends inside the options — the ports were never reached
     public void TryFlow_Rejects_A_Truncated_Packet(int optionWords, int length) =>
         Assert.False(IpV4.TryFlow(FlowPacket(6, 40000, 443, optionWords).AsSpan(0, length), out _));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryFlow_Rejects_An_Ihl_Below_The_Minimum_Header()
     {
         var pkt = FlowPacket(6, 40000, 443);
@@ -141,7 +141,7 @@ public class IpPacketTests
         Assert.False(IpV4.TryFlow(pkt, out _));
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(0x00, 0x01)] // offset 1 (8 bytes), no flags
     [InlineData(0x20, 0xB9)] // MF set, offset 185 — a middle fragment
     [InlineData(0x1F, 0xFF)] // the largest offset — the last bits of the field
@@ -154,20 +154,20 @@ public class IpPacketTests
 
     // ---- IpV4.IsUdpDnsQuery (plan gateway-doh-dns) -------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void IsUdpDnsQuery_Matches_A_Udp_Dest_Port_53_Packet() => Assert.True(IpV4.IsUdpDnsQuery(UdpPacket(1, 2, 40000, 53, 28, new byte[8])));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void IsUdpDnsQuery_Rejects_Tcp_Port_53() => Assert.False(IpV4.IsUdpDnsQuery(TcpPacket(53))); // TCP/53 steering is out of scope for now
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(1)]  // ICMP — no transport port at all
     public void IsUdpDnsQuery_Rejects_Non_Udp_Protocols(int proto) => Assert.False(IpV4.IsUdpDnsQuery(TcpPacket(53, proto)));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void IsUdpDnsQuery_Rejects_A_Different_Port() => Assert.False(IpV4.IsUdpDnsQuery(UdpPacket(1, 2, 40000, 54, 28, new byte[8])));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void IsUdpDnsQuery_Rejects_A_Fragmented_Packet() // a non-first fragment carries no transport ports — we cannot tell what it is
     {
         var pkt = UdpPacket(1, 2, 40000, 53, 28, new byte[8]);
@@ -175,12 +175,12 @@ public class IpPacketTests
         Assert.False(IpV4.IsUdpDnsQuery(pkt));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void IsUdpDnsQuery_Rejects_A_Short_Packet() => Assert.False(IpV4.IsUdpDnsQuery(new byte[20])); // no room for the transport header's ports
 
     // ---- IpV4.RewriteDestination (plan gateway-doh-dns) ---------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void RewriteDestination_Replaces_The_Dst_And_Keeps_Everything_Else()
     {
         var payload = new byte[] { 1, 2, 3 };
@@ -196,7 +196,7 @@ public class IpPacketTests
         Assert.Equal(payload, parsed.ToArray()); // payload byte-identical
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void RewriteDestination_Recomputes_A_Valid_Ip_Checksum()
     {
         var pkt = UdpOverIpv4.Build(IPAddress.Parse("10.64.9.9"), IPAddress.Parse("8.8.8.8"), 40000, 53, [9]);
@@ -216,7 +216,7 @@ public class IpPacketTests
         Assert.Equal(0xFFFF, (ushort)(sum & 0xFFFF));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void RewriteDestination_Zeros_The_Udp_Checksum_Field() // a valid "no checksum" value for IPv4 — the packet stays well-formed after the rewrite
     {
         var pkt = UdpOverIpv4.Build(IPAddress.Parse("10.64.9.9"), IPAddress.Parse("8.8.8.8"), 40000, 53, [9]);
@@ -227,7 +227,7 @@ public class IpPacketTests
         Assert.Equal(0x00, pkt[27]);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void RewriteDestination_Rejects_And_Touches_Nothing_On_A_Non_V4_Packet()
     {
         var pkt = UdpPacket(1, 2, 40000, 53, 28, new byte[8]);
@@ -238,7 +238,7 @@ public class IpPacketTests
         Assert.Equal(before, pkt);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(6)] // TCP: its checksum covers the pseudo-header, so a dst rewrite would leave it wrong
     [InlineData(1)] // ICMP — anything that is not UDP
     public void RewriteDestination_Rejects_And_Touches_Nothing_On_A_Non_Udp_Packet(byte protocol)
@@ -251,7 +251,7 @@ public class IpPacketTests
         Assert.Equal(before, pkt);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(0x00, 1)]    // fragment offset != 0 (flags/offset field at bytes 6-7)
     [InlineData(0x20, 0)]    // first fragment: offset 0 but More Fragments set — the later pieces keep the old dst
     public void RewriteDestination_Rejects_A_Fragmented_Packet(byte flags, byte offsetLow) // rewriting a fragment would produce an unparseable datagram
@@ -264,12 +264,12 @@ public class IpPacketTests
         Assert.Equal(before, pkt);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void RewriteDestination_Rejects_A_Short_Packet() => Assert.False(IpV4.RewriteDestination(new byte[27].AsSpan(), IPAddress.Parse("10.0.0.9"))); // no room for the UDP header
 
     // ---- IpV4.IsOverlaySpace ---------------------------------------------------------------
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("100.64.0.5", true)]     // the default network's range
     [InlineData("100.127.255.255", true)]// top of the /10 block (second octet 127)
     [InlineData("100.63.0.1", false)]    // just below the block
@@ -279,7 +279,7 @@ public class IpPacketTests
 
     // ---- UdpOverIpv4.Build -------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Build_Writes_A_Valid_V4_Udp_Header()
     {
         var payload = new byte[] { 1, 2, 3, 4 };
@@ -306,7 +306,7 @@ public class IpPacketTests
         Assert.Equal(payload, actual);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Build_Produces_A_Header_Whose_Checksum_Verifies()
     {
         var pkt = UdpOverIpv4.Build(IPAddress.Parse("10.64.0.7"), IPAddress.Parse("93.184.216.34"), 51000, 53, [9, 9]);
@@ -326,7 +326,7 @@ public class IpPacketTests
         Assert.Equal(0xFFFF, (ushort)(sum & 0xFFFF));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Build_Produces_A_Header_That_Fails_Verification_When_Tampered()
     {
         var pkt = UdpOverIpv4.Build(IPAddress.Parse("10.64.0.7"), IPAddress.Parse("93.184.216.34"), 51000, 53, [9, 9]);
@@ -346,7 +346,7 @@ public class IpPacketTests
         Assert.NotEqual(0xFFFF, (ushort)(sum & 0xFFFF));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Build_Then_TryParse_Roundtrips_Addresses_Ports_And_Payload()
     {
         var payload = new byte[] { 12, 34, 56 };
@@ -361,14 +361,14 @@ public class IpPacketTests
 
     // ---- UdpOverIpv4.TryParse ------------------------------------------------------------------
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(6)]  // TCP — not UDP
     public void TryParse_Rejects_Non_Udp_Protocols(int proto) => Assert.False(UdpOverIpv4.TryParse(TcpPacket(53, proto), out _, out _, out _, out _));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryParse_Rejects_A_Short_Packet() => Assert.False(UdpOverIpv4.TryParse(new byte[27], out _, out _, out _, out _));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryParse_Rejects_An_Ihl_Below_The_Minimum_Header()
     {
         var pkt = UdpPacket(1, 2, 53, 40000, 28, new byte[8]);
@@ -376,7 +376,7 @@ public class IpPacketTests
         Assert.False(UdpOverIpv4.TryParse(pkt, out _, out _, out _, out _));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryParse_A_Udp_Length_Shorter_Than_Its_Header_Yields_An_Empty_Payload_Rather_Than_Throwing()
     {
         // A lying/truncated length field must surface as an empty payload: MeshNode's reply matcher relies on this
@@ -387,7 +387,7 @@ public class IpPacketTests
         Assert.True(parsed.IsEmpty);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryParse_Clamps_A_Lying_Length_Field_To_What_Is_Present()
     {
         // The length field claims 100 bytes but only 8 are actually there — take what is present, never read past.

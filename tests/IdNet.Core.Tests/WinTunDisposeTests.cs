@@ -9,7 +9,7 @@ namespace IdNet.Tests;
 /// kills the process. Driven through a fake <see cref="IWintunSys"/>, so it runs on any OS with no driver.</summary>
 public sealed class WinTunDisposeTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Once_Dispose_Returns_No_Wintun_Call_Is_Running_And_None_Can_Start()
     {
         var packet = new byte[20];

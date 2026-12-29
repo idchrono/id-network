@@ -18,11 +18,11 @@ public class SelfUpdateInstallTests : IDisposable
 
     // ---- Linux: restart plan construction (pure — no systemctl in CI) -------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Service_Unit_Is_Derived_From_The_Binary_Name() =>
         Assert.Equal("idnet-client-linux.service", LinuxPlatform.ServiceUnitFor("/usr/local/bin/idnet-client-linux")); // the product installer's default desktop install; a custom --unit NAME simply fails is-active and takes the re-exec branch
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(true)]
     [InlineData(false)]
     public void Restart_Plan_Follows_The_Unit_Active_State(bool unitActive)
@@ -42,7 +42,7 @@ public class SelfUpdateInstallTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Install_Replaces_The_Binary_And_Restarts_Via_Systemd_When_Active() // real file ops on a throwaway dir; the restart is recorded through the seam — nothing actually runs in CI
     {
         var exe = Path.Combine(_dir, "idnet-client-linux");
@@ -73,7 +73,7 @@ public class SelfUpdateInstallTests : IDisposable
         Assert.Equal("idnet-client-linux.service", plan.ServiceName); // named after the binary — what the product installer installs by default
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Install_Reexecs_With_Own_Args_When_No_Unit_Is_Active()
     {
         var exe = Path.Combine(_dir, "idnet-client-linux");
@@ -97,7 +97,7 @@ public class SelfUpdateInstallTests : IDisposable
         Assert.Equal(SelfInstall.OwnArguments(), plan.Args); // exactly this process's args — the new binary comes back doing what we were told to do (env inherited)
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Non_Writable_Install_Path_Returns_An_Actionable_Error() // real file ops on a throwaway dir only — never the running binary; needs an unprivileged Unix process (a read-only temp dir), skips itself when elevated or off-Unix
     {
         if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS()) { return; } // read-only-dir simulation is Unix-only — the error contract itself is shared (SelfInstall.CannotWriteError) and exercised on Linux CI
@@ -131,7 +131,7 @@ public class SelfUpdateInstallTests : IDisposable
         Assert.False(File.Exists(exe + ".new")); // no partial artifact left behind
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Missing_Staged_Artifact_Is_An_Actionable_Error_Not_A_Crash()
     {
         var exe = Path.Combine(_dir, "idnet-client-linux");
@@ -147,7 +147,7 @@ public class SelfUpdateInstallTests : IDisposable
         Assert.Equal(new byte[] { 1 }, File.ReadAllBytes(exe)); // the installed binary is untouched
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Cancellation_Before_The_First_Destructive_Step_Propagates_And_Touches_Nothing()
     {
         var exe = Path.Combine(_dir, "idnet-client-linux");
@@ -159,7 +159,7 @@ public class SelfUpdateInstallTests : IDisposable
         Assert.Equal(new byte[] { 1 }, File.ReadAllBytes(exe)); // untouched — cancellation is honored before any destructive step (same contract as UpdateService.DownloadAsync)
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Unresolvable_Target_Path_Is_An_Actionable_Error_Before_Anything_Is_Touched() // the install target is this process's own exe; when it cannot be resolved (or no longer exists) the run must refuse with the manual-fallback pointer, not aim a rename at nothing
     {
         var missing = Path.Combine(_dir, "no-such-binary");

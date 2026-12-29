@@ -10,7 +10,7 @@ namespace IdNet.Tests;
 /// split plus a per-server escape route (macOS has no fwmark/SO_MARK for loop-avoidance).</summary>
 public class MacNetConfigTests
 {
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(0, "0.0.0.0")]
     [InlineData(1, "128.0.0.0")]
     [InlineData(8, "255.0.0.0")]
@@ -20,7 +20,7 @@ public class MacNetConfigTests
     public void Netmask_Maps_Prefix_To_DottedQuad(int prefix, string expected) =>
         Assert.Equal(expected, MacNetConfig.Netmask(prefix));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void ConfigureInterface_Address_Mtu_Up()
     {
         var cmds = MacNetConfig.ConfigureCommands("utun7", IPAddress.Parse("100.64.3.4"), "100.64.0.0/16");
@@ -30,7 +30,7 @@ public class MacNetConfigTests
         Assert.Equal(("ifconfig", "utun7 up"), cmds[2]);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void FullTunnel_Is_The_1_Split_Plus_A_Server_Escape_Route()
     {
         var overlayIp = IPAddress.Parse("100.64.3.4");
@@ -42,14 +42,14 @@ public class MacNetConfigTests
         Assert.Equal(("route", "add -net 128.0.0.0/1 100.64.3.4"), cmds[2]);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void FullTunnel_Without_A_Gateway_Skips_The_Escape_Route()
     {
         var cmds = MacNetConfig.FullTunnelCommands("utun7", IPAddress.Parse("203.0.113.10"), gw: null, IPAddress.Parse("100.64.3.4"));
         Assert.Equal(2, cmds.Count);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void FullTunnel_Skips_Lan_Bypass_For_A_DirectlyConnected_Subnet()
     {
         // macOS 27 regression: a gateway route for the on-link LAN subnet replaced the connected route and made the
@@ -64,7 +64,7 @@ public class MacNetConfigTests
         Assert.Equal(("route", "add -net 128.0.0.0/1 100.64.3.4"), cmds[3]);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void LanBypassTargets_Skip_Only_Cidrs_Covered_By_A_DirectlyConnected_Subnet()
     {
         Assert.Equal(
@@ -76,7 +76,7 @@ public class MacNetConfigTests
         Assert.Empty(MacNetConfig.LanBypassTargets(null, ["192.168.1.0/24"]));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Teardown_Skips_DirectlyConnected_Lan_Cidrs_And_Removes_Indirect_Bypasses()
     {
         var cmds = MacNetConfig.TeardownCommands(IPAddress.Parse("203.0.113.10"), ["192.168.1.0/24", "10.0.0.0/8"], ["192.168.1.0/24"]);
@@ -87,7 +87,7 @@ public class MacNetConfigTests
         Assert.Contains(("route", "delete -net 128.0.0.0/1"), cmds);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Physical_Lan_Interface_Filter_Excludes_Utun_And_Tunnels()
     {
         Assert.True(MacProbe.IsPhysicalLanInterface("en0", NetworkInterfaceType.Ethernet, OperationalStatus.Up));
@@ -99,7 +99,7 @@ public class MacNetConfigTests
         Assert.False(MacProbe.IsPhysicalLanInterface("en1", NetworkInterfaceType.Ethernet, OperationalStatus.Down));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Teardown_With_Server_Removes_The_Escape_Route_Too()
     {
         var cmds = MacNetConfig.TeardownCommands(IPAddress.Parse("203.0.113.10"));
@@ -109,7 +109,7 @@ public class MacNetConfigTests
         Assert.Equal(("route", "delete -net 128.0.0.0/1"), cmds[2]);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Teardown_Without_Server_Only_Flushes_The_1_Defaults()
     {
         var cmds = MacNetConfig.TeardownCommands(null);
@@ -118,21 +118,21 @@ public class MacNetConfigTests
 
     // ---- local exit node: per-destination host routes (plan local-exit-node) ------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Direct_Host_Route_Carves_Out_Via_The_Physical_Gateway() =>
         Assert.Equal("add -host 198.51.100.7 192.168.1.1", MacNetConfig.DirectHostRouteCommand(IPAddress.Parse("198.51.100.7"), IPAddress.Parse("192.168.1.1")));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tunnel_Host_Route_Goes_Through_The_Overlay_Address_Not_An_Interface_Name() =>
         Assert.Equal("add -host 198.51.100.7 100.64.3.4", MacNetConfig.TunnelHostRouteCommand(IPAddress.Parse("198.51.100.7"), IPAddress.Parse("100.64.3.4"))); // macOS 26 route(8): gateways are addresses
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tunnel_Prefix_Route_Sends_A_Whole_Cidr_Through_The_Overlay_Address() =>
         Assert.Equal("add -net 203.0.113.0/24 100.64.3.4", MacNetConfig.TunnelPrefixRouteCommand("203.0.113.0/24", IPAddress.Parse("100.64.3.4"))); // issue #622: the -net form of the /32 tunnel route — the CIDR's prefix length beats the /1 halves by longest-prefix alone
 
     // ---- exit node: the WAN interface behind the default route (plan desktop-platform-parity) ------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Parse_Interface_Reads_The_Route_Get_Output() =>
         Assert.Equal("en0", MacNetConfig.ParseInterface("""
             destination: default
@@ -144,7 +144,7 @@ public class MacNetConfigTests
              priority: 0
             """)); // route(8) indents its fields — the parser trims before matching
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Parse_Interface_Returns_Null_When_Absent()
     {
         Assert.Null(MacNetConfig.ParseInterface("")); // no output at all (route failed, offline host)

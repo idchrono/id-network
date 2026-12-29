@@ -11,7 +11,7 @@ namespace IdNet.Tests;
 /// message check, whose subject is the Client.Linux platform, stays there.</summary>
 public class LinuxTunDescribeTests
 {
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(2)]   // ENOENT — /dev/net/tun node absent: module (and with it the node) never loaded
     [InlineData(19)]  // ENODEV — module present once but not loaded
     public void MissingDeviceOrModule_PointsAtModprobeTun_NotRoot(int errno)
@@ -22,7 +22,7 @@ public class LinuxTunDescribeTests
         Assert.DoesNotContain("root", msg);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(1, "root")]         // EPERM — no privilege for the TUN ioctl
     [InlineData(13, "permission")]  // EACCES — device node mode denies access
     public void PermissionErrno_StillNamesItsCause(int errno, string expected)

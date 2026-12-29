@@ -42,7 +42,7 @@ public class ReleaseManifestToolTests
 
     private static string Sha(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Built_Manifest_Carries_Every_Canonical_Artifact_With_Its_Url_Hash_And_Size()
     {
         var dir = ArtifactDirWith(CanonicalFixtures);
@@ -74,7 +74,7 @@ public class ReleaseManifestToolTests
         finally { Directory.Delete(dir, true); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Signature_Verifies_Against_The_Release_Key_And_Fails_On_A_Flip()
     {
         var dir = ArtifactDirWith(CanonicalFixtures);
@@ -95,7 +95,7 @@ public class ReleaseManifestToolTests
         finally { Directory.Delete(dir, true); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Published_Document_Is_Pinned_Golden_Byte_Exact()
     {
         var dir = ArtifactDirWith(CanonicalFixtures);
@@ -126,7 +126,7 @@ public class ReleaseManifestToolTests
         {"latest":"2027.01.15.1200","versions":[{"version":"2027.01.15.1200","artifacts":[{"platform":"linux-x64","file":"idnet-client-linux-x64","sha256":"039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81","size":3,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-linux-x64"},{"platform":"osx-arm64","file":"idnet-client-mac","sha256":"2fa1b377bf67309f65e5e7bc9d924345ca648dec4e601a398a9cb497dcba3765","size":2,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-mac"},{"platform":"win-x64","file":"idnet-client-win.exe","sha256":"67586e98fad27da0b9968bc039a1ef34c939b9b8e523a8bef89d478608c5ecf6","size":1,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-win.exe"},{"platform":"android","file":"idnet-client-android.apk","sha256":"6ff2c765a84cd1cb50960c12d9c436bac1260375f05fa967e2903197f66c4220","size":4,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-android.apk"},{"platform":"openwrt-arm64","file":"idnet-client-openwrt-arm64","sha256":"e8d9fa6e3c0e842df1594d9d938fe91df999f179e899899448aff5de6284381c","size":5,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-client-openwrt-arm64"},{"platform":"server-linux-x64","file":"idnet-server-linux-x64","sha256":"287b4c9b0a0cbbf84d9e9759197b0c382a0e2223ac293a62e67b623930d2e670","size":6,"url":"https://github.com/idchrono/id-network/releases/download/2027.01.15.1200/idnet-server-linux-x64"}]}],"signature":"7b5364816a324d6330c02b48cf0cc67b1a56f77e0b392eba08d7c1e5c53fb87d1ad8616193091e2679769008585a78a42e7628b544efcff9018b25ed5c88540b"}
         """;
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Missing_Artifact_Is_Skipped_And_An_Empty_Dir_Is_A_Hard_Error()
     {
         var dir = ArtifactDirWith(CanonicalFixtures[0], CanonicalFixtures[3]); // linux + android only
@@ -155,7 +155,7 @@ public class ReleaseManifestToolTests
         Assert.Throws<DirectoryNotFoundException>(() => ReleaseManifestTool.BuildReleaseManifest(Path.Combine(Path.GetTempPath(), "idnet-no-such-dir-378"), Version, RepoBase, TestManifests.Seed));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_CLI_Writes_The_Signed_Manifest_And_Fails_Loudly_On_Bad_Input()
     {
         var dir = ArtifactDirWith(CanonicalFixtures);
@@ -192,7 +192,7 @@ public class ReleaseManifestToolTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Env_Var_Carries_The_Seed_End_To_End_And_An_Unset_Seed_Fails_Loudly()
     {
         var dir = ArtifactDirWith(CanonicalFixtures);

@@ -18,14 +18,14 @@ public class GatewayApprovalCheckTests
                 GatewayClaimed: claimed, GatewayApproved: approved),
         };
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Claim_Approved_Passes()
     {
         var res = await new GatewayApprovalCheck().RunAsync(Ctx(claimed: true, approved: true), CancellationToken.None);
         Assert.Equal(DiagStatus.Pass, res.Status);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Claim_Not_Approved_Warns_Naming_The_Missing_Approval()
     {
         var check = new GatewayApprovalCheck();
@@ -36,14 +36,14 @@ public class GatewayApprovalCheckTests
         Assert.Contains("web ui", res.Hint, StringComparison.OrdinalIgnoreCase);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Claim_Without_Echo_Also_Warns()
     {
         var res = await new GatewayApprovalCheck().RunAsync(Ctx(claimed: true, approved: null), CancellationToken.None);
         Assert.Equal(DiagStatus.Warn, res.Status); // a pre-#213 server answers nothing — the role is unknown, say so
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task No_Claim_Or_No_Session_Skips()
     {
         Assert.Equal(DiagStatus.Skip, (await new GatewayApprovalCheck().RunAsync(Ctx(claimed: false, approved: null), CancellationToken.None)).Status);

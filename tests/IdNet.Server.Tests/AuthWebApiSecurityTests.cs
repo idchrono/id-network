@@ -54,7 +54,7 @@ public sealed class AuthWebApiSecurityTests : AuthWebApiTestBase
         return j.GetProperty("session").GetString()!;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Security_Setup_Then_Confirm_Flips_Auth_Status_To_Totp_Required()
     {
         var now = DateTimeOffset.UtcNow;
@@ -96,7 +96,7 @@ public sealed class AuthWebApiSecurityTests : AuthWebApiTestBase
         Assert.False(j2.GetProperty("hasPendingSetup").GetBoolean());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Security_Confirm_Wrong_Code_Keeps_Disabled_And_Correct_Retry_Succeeds()
     {
         var now = DateTimeOffset.UtcNow;
@@ -124,7 +124,7 @@ public sealed class AuthWebApiSecurityTests : AuthWebApiTestBase
         Assert.True(aj2.GetProperty("totpRequired").GetBoolean());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Security_Setup_Is_Refused_While_Enabled()
     {
         var now = DateTimeOffset.UtcNow;
@@ -139,7 +139,7 @@ public sealed class AuthWebApiSecurityTests : AuthWebApiTestBase
         Assert.True(svc!.Enabled);                   // and the live factor is untouched
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Security_Disable_Requires_Valid_Code_And_Flips_Back()
     {
         var now = DateTimeOffset.UtcNow;
@@ -167,7 +167,7 @@ public sealed class AuthWebApiSecurityTests : AuthWebApiTestBase
         Assert.False(tj.GetProperty("hasPendingSetup").GetBoolean());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Security_Endpoints_Anonymous_401_Always_Bare_Token_Works_When_Off()
     {
         var routes = new (HttpMethod M, string Path)[]
@@ -237,7 +237,7 @@ public sealed class AuthWebApiSecurityTests : AuthWebApiTestBase
         return (res.StatusCode, json, raw);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Login_Without_Content_Type_Fails_Like_Any_Bad_Login_And_Counts_Toward_Lockout()
     {
         var now = DateTimeOffset.UtcNow;
@@ -258,7 +258,7 @@ public sealed class AuthWebApiSecurityTests : AuthWebApiTestBase
         Assert.True(lj.GetProperty("error").GetString()!.Length > 0);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Security_Confirm_And_Disable_Without_Content_Type_Answer_Their_400_Not_500()
     {
         var (_, _, http) = StartServer(); // 2FA off: bare admin token reaches both endpoints; null body → missing-code branch
@@ -270,7 +270,7 @@ public sealed class AuthWebApiSecurityTests : AuthWebApiTestBase
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Create_Client_Without_Content_Type_Is_The_Name_400_Not_500()
     {
         var (_, _, http) = StartServer(joinLinks: new JoinLinkStore()); // audited non-auth site: previously escaped as 500
@@ -303,7 +303,7 @@ public sealed class AuthWebApiSecurityTests : AuthWebApiTestBase
 
     private static string CodeAt(byte[] secret, DateTimeOffset at) => Totp.Code(secret, at.ToUnixTimeSeconds());
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Confirm_Kills_Sessions_Minted_While_Two_Factor_Was_Off()
     {
         var now = DateTimeOffset.UtcNow;
@@ -330,7 +330,7 @@ public sealed class AuthWebApiSecurityTests : AuthWebApiTestBase
         Assert.Equal(HttpStatusCode.OK, fresh);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Twelve_Concurrent_Wrong_Code_Logins_From_One_Source_Get_At_Most_Five_Evaluated()
     {
         var now = DateTimeOffset.UtcNow;
@@ -346,7 +346,7 @@ public sealed class AuthWebApiSecurityTests : AuthWebApiTestBase
         Assert.InRange(results.Count(r => r.Status == HttpStatusCode.Unauthorized), 1, SecurityService.LockoutFailures);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Ipv6_Sources_In_One_64_Share_A_Lockout_Bucket_And_The_Next_64_Does_Not()
     {
         var now = DateTimeOffset.UtcNow;
@@ -366,7 +366,7 @@ public sealed class AuthWebApiSecurityTests : AuthWebApiTestBase
         Assert.Equal(HttpStatusCode.OK, other); // the next /64 is its own bucket and is evaluated normally
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Ten_Wrong_Codes_With_The_Right_Token_Across_Sources_Suspend_Login_For_Fifteen_Minutes()
     {
         var now = DateTimeOffset.UtcNow;
@@ -392,7 +392,7 @@ public sealed class AuthWebApiSecurityTests : AuthWebApiTestBase
         Assert.Equal(HttpStatusCode.OK, released);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fifty_Wrong_Token_Logins_Never_Spend_The_Code_Budget()
     {
         var now = DateTimeOffset.UtcNow;
@@ -410,7 +410,7 @@ public sealed class AuthWebApiSecurityTests : AuthWebApiTestBase
         Assert.DoesNotContain(lines, l => l.StartsWith("Warn:", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Used_Login_Code_Is_Rejected_On_Replay_And_The_Next_Step_Logs_In()
     {
         var t = DateTimeOffset.UtcNow;
@@ -428,7 +428,7 @@ public sealed class AuthWebApiSecurityTests : AuthWebApiTestBase
         Assert.Equal(HttpStatusCode.OK, (await PostLoginAsync(http, Token, CodeAt(secret, now))).Status);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Wrong_Token_Never_Uses_Up_The_Code_It_Carried()
     {
         var now = DateTimeOffset.UtcNow;
@@ -440,7 +440,7 @@ public sealed class AuthWebApiSecurityTests : AuthWebApiTestBase
         Assert.Equal(HttpStatusCode.OK, (await PostLoginAsync(http, Token, code)).Status);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Confirm_Code_Logs_In_Once_Then_Counts_As_Used()
     {
         var now = DateTimeOffset.UtcNow;
@@ -452,7 +452,7 @@ public sealed class AuthWebApiSecurityTests : AuthWebApiTestBase
         Assert.Equal(HttpStatusCode.Unauthorized, (await PostLoginAsync(http, Token, code)).Status); // …and spends C
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Disable_Rejects_The_Code_A_Login_Already_Used()
     {
         var now = DateTimeOffset.UtcNow;
@@ -471,7 +471,7 @@ public sealed class AuthWebApiSecurityTests : AuthWebApiTestBase
         Assert.False(dj.GetProperty("enabled").GetBoolean());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Login_Body_Over_The_4KiB_Cap_Fails_After_The_Uniform_Delay_And_Counts_Toward_Lockout()
     {
         var now = DateTimeOffset.UtcNow;
@@ -494,7 +494,7 @@ public sealed class AuthWebApiSecurityTests : AuthWebApiTestBase
         Assert.Equal(HttpStatusCode.TooManyRequests, ls);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Login_Advertising_A_50MB_Body_Is_Refused_Without_Reading_It()
     {
         var now = DateTimeOffset.UtcNow;
@@ -516,7 +516,7 @@ public sealed class AuthWebApiSecurityTests : AuthWebApiTestBase
 
     // ---- #439: fail-closed on an unusable security.json -----------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Unreadable_Security_File_Keeps_The_Gate_Up_And_Answers_Login_503()
     {
         // Seed a corrupt security.json before the service is built — the fail-closed state (#439).

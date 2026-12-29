@@ -27,15 +27,15 @@ public class JoinLinkReissueWebApiTests : IAsyncLifetime
     private WebServer _web = null!;
     private HttpClient _http = null!;
 
-    public Task InitializeAsync()
+    public ValueTask InitializeAsync()
     {
         _web = new WebServer(new WebOptions(0, Token, _registry, _clients, _joinLinks, ServerNodeId: () => _serverNodeId));
         _web.Start();
         _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(5) };
-        return Task.CompletedTask;
+        return ValueTask.CompletedTask;
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         _http.Dispose();
         await _web.DisposeAsync();
@@ -84,7 +84,7 @@ public class JoinLinkReissueWebApiTests : IAsyncLifetime
         return ClientConfig.Parse(await res.Content.ReadAsStringAsync());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Reissue_Pending_Link_Returns_201_New_Working_Token_Burning_The_Old_One()
     {
         var (clientId, oldToken) = await AddDeviceAsync("pending-phone");
@@ -117,7 +117,7 @@ public class JoinLinkReissueWebApiTests : IAsyncLifetime
         Assert.Equal(nodeIdBefore, Identity.Display(KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex)).Id));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Reissue_After_Spent_Link_Rotates_The_Never_Used_Identity()
     {
         var (clientId, oldToken) = await AddDeviceAsync("spent-phone");
@@ -142,7 +142,7 @@ public class JoinLinkReissueWebApiTests : IAsyncLifetime
         Assert.Equal(nodeIdAfter, Identity.Display(KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex)).Id));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Reissue_With_Replace_Rotates_A_Connected_Client_And_Burns_Its_Links()
     {
         var (clientId, oldToken) = await AddDeviceAsync("joined-phone");
@@ -172,7 +172,7 @@ public class JoinLinkReissueWebApiTests : IAsyncLifetime
         Assert.Equal(record.NodeIdHex, Identity.Display(KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex)).Id));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Reissue_Without_Replace_Refuses_A_Connected_Client_And_Burns_Nothing()
     {
         // Online or offline, a joined client is refused until the replacement is confirmed — and the refusal changes
@@ -197,7 +197,7 @@ public class JoinLinkReissueWebApiTests : IAsyncLifetime
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Reissue_With_Replace_Accepts_A_Record_Whose_Assigned_Ip_Outlived_The_Registry()
     {
         // The device joined once and the server restarted: the presence mock is empty and the link was spent before the
@@ -215,7 +215,7 @@ public class JoinLinkReissueWebApiTests : IAsyncLifetime
         Assert.Equal("100.64.9.9", _clients.FindByNodeId(record.NodeIdHex)!.AssignedIp); // the address stays
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Reissue_With_Replace_Keeps_A_Never_Connected_Client_Non_Destructive()
     {
         // The flag only matters for a joined identity: a never-connected device still gets its pending link re-minted for
@@ -235,7 +235,7 @@ public class JoinLinkReissueWebApiTests : IAsyncLifetime
         Assert.Equal(oldNodeId, Identity.Display(KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex)).Id));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Reissue_Refuses_The_Embedded_Server_Node_By_Name_And_By_Node_Id()
     {
         // The server's own mesh identity is a client record; rotating it would orphan server-node-key.json's keypair.
@@ -263,7 +263,7 @@ public class JoinLinkReissueWebApiTests : IAsyncLifetime
         Assert.Equal(routerNode, NodeIdOf(routerId));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Clients_Rows_Carry_EverConnected()
     {
         // The SPA's row renders the destructive confirm from this bit — a never-connected row must not claim it.
@@ -279,7 +279,7 @@ public class JoinLinkReissueWebApiTests : IAsyncLifetime
         Assert.True(rows[joinedId]);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Reissue_Refused_For_Revoked_And_Revocation_After_Reissue_Still_Blocks_Redemption()
     {
         var (revokedId, _) = await AddDeviceAsync("doomed-phone");

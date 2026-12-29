@@ -23,7 +23,7 @@ public class OpenWrtGatewayTests
 
     // ---- MASQUERADE ----------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Masq_Flushes_Then_One_Masquerade_Per_Lan_Cidr_Then_Hooks_PostRouting()
     {
         var cmds = OpenWrtGateway.MasqCommands("idnet0", ["192.168.1.0/24", "10.0.0.0/24"]);
@@ -44,7 +44,7 @@ public class OpenWrtGatewayTests
         Assert.False(cmds[1].Quiet);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Masq_Ignores_V6_Cidrs()
     {
         var cmds = OpenWrtGateway.MasqCommands("idnet0", ["192.168.1.0/24", "fd00::/64"]);
@@ -52,7 +52,7 @@ public class OpenWrtGatewayTests
         Assert.DoesNotContain(Render(cmds), c => c.Contains("fd00::", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Masq_Remove_Unhooks_Flushes_Deletes_All_Best_Effort()
     {
         var cmds = OpenWrtGateway.MasqRemoveCommands();
@@ -67,7 +67,7 @@ public class OpenWrtGatewayTests
 
     // ---- FORWARD guard (v4) ---------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Guard_First_Install_Fills_The_Primary_Then_Hooks_Once()
     {
         // No guard jump in the dump → the first install keeps the fill-then-hook shape on the canonical chain.
@@ -95,7 +95,7 @@ public class OpenWrtGatewayTests
         Assert.Equal("-t filter -C FORWARD -j IDNETFWD", cmds[^1].Check);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Guard_Refresh_Rotates_The_Jump_In_Place_And_Never_Deletes_It()
     {
         // A live jump on the primary at rule 1 → the candidate is the rotation slot, filled COMPLETE off-jump, then ONE
@@ -133,7 +133,7 @@ public class OpenWrtGatewayTests
         Assert.Null(cmds[swap].Check); // a replacement, never a check-then-insert that could skip the swap
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Guard_Refresh_Swaps_Back_From_The_Rotation_Slot_And_Counts_The_Real_Rule_Position()
     {
         // The jump lives on the slot at rule 2 (another rule precedes it) → the candidate is the primary again, and the
@@ -157,7 +157,7 @@ public class OpenWrtGatewayTests
         Assert.DoesNotContain(Render(cmds), c => c.Contains("-D FORWARD", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Guard_Without_A_Tunnel_Interface_Still_Drops_Forwarded_Wan()
     {
         // Armed at the Connect desire before the TUN materializes: no interface ACCEPT yet, but the block stands.
@@ -167,7 +167,7 @@ public class OpenWrtGatewayTests
         Assert.Contains("iptables -t filter -A IDNETFWD -j DROP", rendered);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Forward_Jump_Parses_The_Live_Name_And_Rule_Position_Suffix_Exact()
     {
         // -A lines only, 1-based; the policy line never counts.
@@ -182,7 +182,7 @@ public class OpenWrtGatewayTests
 
     // ---- FORWARD guard (v6) ---------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Guard_V6_Keeps_Lan_Local_And_Drops_Wan()
     {
         var cmds = OpenWrtGateway.GuardCommandsV6(Policy("idnet0", "192.168.1.0/24", "fd00:1::/64"), "-P FORWARD ACCEPT");
@@ -205,7 +205,7 @@ public class OpenWrtGatewayTests
         Assert.Equal("-C FORWARD -j IDNETFWD6", cmds[^1].Check);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Guard_V6_Refresh_Rotates_The_Jump_In_Place_And_Never_Deletes_It()
     {
         var cmds = OpenWrtGateway.GuardCommandsV6(Policy("idnet0", "192.168.1.0/24", "fd00:1::/64"), "-P FORWARD ACCEPT\n-A FORWARD -j IDNETFWD6");
@@ -238,7 +238,7 @@ public class OpenWrtGatewayTests
         Assert.True(cmds[^2].Quiet);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Guard_Remove_Unhooks_Both_Rotation_Names_Of_Both_Families_All_Best_Effort()
     {
         var cmds = OpenWrtGateway.GuardRemoveCommands();
@@ -286,7 +286,7 @@ public class OpenWrtGatewayTests
 
     private static string? NoJumpDump(string tool, string table) => "-P FORWARD ACCEPT"; // first install on both families
 
-    [Fact] // #542 (AC1/AC3): a v6-half failure AFTER the v4 FORWARD jump was published is a PARTIAL install — the
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // #542 (AC1/AC3): a v6-half failure AFTER the v4 FORWARD jump was published is a PARTIAL install — the
     // PartialGuardInstallException names the failing ip6tables command and carries the raw failure, and the v4 half
     // really was issued first (the block stands, so the caller keeps the arm and the doctor reports the gap). On the
     // pre-fix code the same failure threw a plain exception that read as "nothing was installed".
@@ -309,7 +309,7 @@ public class OpenWrtGatewayTests
         Assert.True(failed > jump, "the v6 failure lands after the v4 publish");
     }
 
-    [Fact] // #542 (AC2): an IPv4 command failing is still the PLAIN exception — nothing stands, the caller drops the
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // #542 (AC2): an IPv4 command failing is still the PLAIN exception — nothing stands, the caller drops the
     // arm exactly as today; the partial type is reserved for the v6-half-after-v4-publish shape.
     public void InstallGuard_V4_Half_Failure_Stays_A_Plain_Exception()
     {
@@ -324,7 +324,7 @@ public class OpenWrtGatewayTests
 
     // ---- flow offload ---------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Offload_Disable_Sets_Both_Toggles_Commits_And_Reloads_Fw4()
     {
         Assert.Equal(new[]
@@ -336,7 +336,7 @@ public class OpenWrtGatewayTests
         }, Render(OpenWrtGateway.OffloadDisableCommands()));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Offload_Restore_Puts_Back_Captured_Values_And_Deletes_Unset_Ones()
     {
         Assert.Equal(new[]
@@ -392,7 +392,7 @@ public class OpenWrtGatewayTests
         firewall.@rule[1].target='ACCEPT'
         """;
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Firewall_Zone_Plan_On_Stock_Fw4_Creates_The_Idnet_Zone_And_The_Lan_Forwarding()
     {
         var plan = OpenWrtGateway.FirewallZonePlan(StockFw4UciShow);
@@ -418,7 +418,7 @@ public class OpenWrtGatewayTests
         Assert.DoesNotContain(Render(plan), c => c.Contains("masq", StringComparison.Ordinal) || c.Contains("mtu_fix", StringComparison.Ordinal) || c.Contains("src=idnet", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Firewall_Zone_Plan_Is_Empty_When_The_Zone_And_A_Lan_Forwarding_Stand()
     {
         // The operator renamed the forwarding, tightened the zone and added a guest forwarding — all kept.
@@ -452,7 +452,7 @@ public class OpenWrtGatewayTests
         }, Render(OpenWrtGateway.FirewallZonePlan(zoneOnly)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Firewall_Zone_Plan_Without_A_Lan_Zone_Throws_With_The_Uci_Recipe()
     {
         var show = StockFw4UciShow.Replace("firewall.@zone[0].network='lan'", "firewall.@zone[0].network='home'", StringComparison.Ordinal);
@@ -471,7 +471,7 @@ public class OpenWrtGatewayTests
         Assert.Equal(new[] { "uci commit firewall", "/etc/init.d/firewall reload" }, plan[^2..]);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Firewall_Zone_Remove_Deletes_Both_Sections_Commits_And_Reloads_Fw4()
     {
         var cmds = OpenWrtGateway.FirewallZoneRemoveCommands();
@@ -488,7 +488,7 @@ public class OpenWrtGatewayTests
 
     // ---- leftovers probe ------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Leftovers_Detects_Each_Gateway_Chain_And_Respects_Keep_Leak_Guard()
     {
         Assert.True(OpenWrtGateway.LeftoversPresent("-A POSTROUTING -j IDNETMASQ", null, null));
@@ -506,7 +506,7 @@ public class OpenWrtGatewayTests
         Assert.True(OpenWrtGateway.LeftoversPresent("-A POSTROUTING -j IDNETMASQ", "-A FORWARD -j IDNETFWD", null, includeLeakGuard: false));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Offload_Leftovers_Detect_The_Persisted_Snapshot()
     {
         var previous = ConfigPaths.OverrideDirectory;
@@ -528,7 +528,7 @@ public class OpenWrtGatewayTests
 
     // ---- #452: atomic snapshot writes and safe recovery of a broken one ---------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Truncated_Offload_Snapshot_Parses_As_Missing()
     {
         // A partial write (ENOSPC mid-write, a power cut) must never read as a snapshot — it reads as missing,
@@ -545,7 +545,7 @@ public class OpenWrtGatewayTests
         Assert.Null(parsed.FlowOffloadingHw);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Offload_Snapshot_Is_Saved_Through_The_Atomic_Writer()
     {
         // The save goes through ServiceFiles.WriteSecretFile (#452): the file is born complete — it parses, it is
@@ -576,7 +576,7 @@ public class OpenWrtGatewayTests
 
     // ---- LAN cidr merge -------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Merge_Lan_Cidrs_Unions_Dedupes_And_Drops_Blanks()
     {
         var merged = OpenWrtGateway.MergeLanCidrs(["192.168.1.0/24", "10.0.0.0/24"], ["10.0.0.0/24", "  ", "172.16.0.0/12"]);
@@ -592,7 +592,7 @@ public class OpenWrtGatewayTests
 
     private static string[] Ordered(IReadOnlySet<string> devices) => [.. devices.OrderBy(d => d, StringComparer.Ordinal)];
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Wan_Devices_Come_From_The_Main_Table_Default_Routes()
     {
         var v4 = "default via 203.0.113.1 dev wan proto static src 203.0.113.10\n";
@@ -607,7 +607,7 @@ public class OpenWrtGatewayTests
         Assert.Empty(OpenWrtGateway.WanDevices("", null));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Lan_Truth_Skips_Wan_Tunnel_Loopback_And_Down_Interfaces()
     {
         // A stock 24.10 router whose LAN is 192.168.2.0/24 (not the seed's), with a guest bridge, the WAN, the mesh
@@ -628,7 +628,7 @@ public class OpenWrtGatewayTests
         Assert.Equal(["192.168.2.0/24", "192.168.3.0/24", "192.168.1.0/24"], truth); // the router's LANs first, the configured rows merged in
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Bypass_Cidrs_Keep_Only_Ipv4_In_Order()
     {
         // The truth may hold v6 prefixes (a ULA on br-lan); table 200 and the prio-96 slot are IPv4-only.
@@ -638,7 +638,7 @@ public class OpenWrtGatewayTests
         Assert.Empty(OpenWrtGateway.BypassCidrs(["fd12::/64", "fe80::/10"]));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Bypass_Adds_The_Router_Lan_And_Skips_Wan_And_Tunnel()
     {
         // The #419 regression pin: a stock 24.10 router with the LAN changed to 192.168.2.1/24 and the seed
@@ -662,7 +662,7 @@ public class OpenWrtGatewayTests
     // ---- the failed-WAN-capture fallback through the injected-runner seam (the host-bound `ip` run is the only
     // thing it stands in for; the happy-path exclusion stays pinned by the pure tests above) -------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Capture_Lan_Truth_With_Both_Route_Listings_Failing_Carries_No_Wan_Exclusion()
     {
         // Both `ip … route show default` captures fail: the truth keeps today's behaviour — the WAN set stays EMPTY
@@ -687,7 +687,7 @@ public class OpenWrtGatewayTests
             && e.Message.Contains("the LAN truth carries no WAN exclusion this session", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Capture_Lan_Truth_With_One_Route_Listing_Failing_Is_All_Or_Nothing()
     {
         // A half-captured WAN set never stands: the successful v4 listing's `dev wan` token excludes NOTHING —
@@ -705,7 +705,7 @@ public class OpenWrtGatewayTests
             && e.Message.StartsWith("openwrt gateway: `ip -6 route show default` failed (v6 down)", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Capture_Lan_Truth_With_Both_Route_Listings_Succeeding_Excludes_The_Named_Wan_Devices()
     {
         // Both listings succeed and name EVERY host interface as a WAN device: the exclusion stands, so the

@@ -40,15 +40,15 @@ public class DesktopWebApiTests : IAsyncLifetime
         _app = TestClientApp.Create(_profilesPath, statsPath: _statsPath, routingPath: _routingPath, updateSettingsPath: Path.Combine(_dir, "update-settings.json"));
     }
 
-    public Task InitializeAsync()
+    public ValueTask InitializeAsync()
     {
         _web = new ClientWebServer(new WebOptions("127.0.0.1", 0, Token, _app));
         _web.Start();
         _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(5) };
-        return Task.CompletedTask;
+        return ValueTask.CompletedTask;
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         _http.Dispose();
         await _web.DisposeAsync();
@@ -82,7 +82,7 @@ public class DesktopWebApiTests : IAsyncLifetime
 
     // ---- auth ---------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Missing_Token_Gets_401_Json()
     {
         var res = await UnauthAsync(HttpMethod.Get, "/api/state");
@@ -91,7 +91,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.False(string.IsNullOrEmpty(doc.RootElement.GetProperty("error").GetString()));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Domains_Endpoint_Is_Gone_After_The_Capture_Retirement()
     {
         // #353: the captured-domains surface is retired — the path is no longer registered, so it answers 404
@@ -111,7 +111,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.MethodNotAllowed, (await UnauthAsync(HttpMethod.Post, "/api/domains/clear")).StatusCode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Wrong_Token_Gets_401()
     {
         var req = new HttpRequestMessage(HttpMethod.Get, "/api/profiles")
@@ -121,7 +121,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, (await _http.SendAsync(req)).StatusCode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Query_Token_Works_For_Sse_Which_Cannot_Set_Headers()
     {
         var res = await _http.GetAsync("/api/state?token=" + Token);
@@ -130,7 +130,7 @@ public class DesktopWebApiTests : IAsyncLifetime
 
     // ---- state ---------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task State_Idle_Has_The_Documented_Shape()
     {
         var res = await SendAsync(HttpMethod.Get, "/api/state");
@@ -147,7 +147,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.False(root.GetProperty("platform").TryGetProperty("appsReason", out _)); // no specific apps-unsupported reason on this host
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task State_Frames_Carry_A_Monotonic_StateSeq()
     {
         // Plan android-notification-tap-shows-disconnected task 03: every producer of the /api/state shape (GET handler AND the
@@ -159,7 +159,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.True(second > first, $"second /api/state must carry a higher stateSeq ({first} → {second})");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Logs_Endpoint_Returns_The_Ring()
     {
         AppLog.Info("desktop test line " + Guid.NewGuid().ToString("N")[..8]);
@@ -170,7 +170,7 @@ public class DesktopWebApiTests : IAsyncLifetime
 
     // ---- stats -------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Stats_Idle_Has_The_Documented_Shape()
     {
         var res = await SendAsync(HttpMethod.Get, "/api/stats");
@@ -215,13 +215,13 @@ public class DesktopWebApiTests : IAsyncLifetime
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Stats_Without_A_Token_Gets_401()
     {
         Assert.Equal(HttpStatusCode.Unauthorized, (await UnauthAsync(HttpMethod.Get, "/api/stats")).StatusCode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Stats_Events_Arrive_Over_Sse_With_A_Stats_Frame()
     {
         // the SSE stream must open with an initial stats snapshot (the UI renders it before any 1 Hz push)
@@ -242,7 +242,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Contains("event: stats", text);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Update_State_Changes_Push_An_Update_Frame_Carrying_The_Api_Update_Snapshot()
     {
         // plan update-push-on-publish task 03: the Updates card must learn about an offer without waiting for its poll — every
@@ -325,7 +325,7 @@ public class DesktopWebApiTests : IAsyncLifetime
     private string AddProfile(string name, string? serverPubHex = null) =>
         _app.AddProfile(new Profile { Name = name, Host = "192.0.2.10", ServerPubHex = serverPubHex ?? new string('e', 64), NodeKeyHex = NodeKeyHex }).Id;
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Old_Dns_And_Doh_Fields_In_An_Import_Never_Echoed()
     {
         // Old UIs and old configs still carry dns + doh.* (and, from the 24f9267 era, dnsMode/dohProvider) — the server is
@@ -363,7 +363,7 @@ public class DesktopWebApiTests : IAsyncLifetime
 
     // ---- profiles (#351: list + import only) ----------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fresh_Store_Has_No_Profiles_And_No_Selection()
     {
         // Plan #20 (import-only profiles): no blank seed — the store stays empty until a config is imported.
@@ -375,7 +375,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.False(doc.RootElement.TryGetProperty("mode", out _)); // the selectable mode no longer exists — every connection is full tunnel
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Connect_With_No_Profiles_Is_400_Asking_For_An_Import()
     {
         var res = await SendAsync(HttpMethod.Post, "/api/connect", new { }); // no profile id → the (empty) store
@@ -386,7 +386,7 @@ public class DesktopWebApiTests : IAsyncLifetime
 
     // ---- #351: the retired routes — selection, profile edit, profile delete — answer the host's unknown-route answer ----
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("POST", "/api/selection")]
     [InlineData("PUT", "/api/profiles/some-id")]
     [InlineData("DELETE", "/api/profiles/some-id")]
@@ -399,7 +399,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.MethodNotAllowed, res.StatusCode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Import_Of_A_Different_Device_Replaces_The_Stored_Profile()
     {
         // #351 AC2: one device, one profile — a different identity's import REPLACES the stored profile (the routes
@@ -432,7 +432,7 @@ public class DesktopWebApiTests : IAsyncLifetime
             nodeKeyHex = nodeKeyHex ?? NodeKeyHex,
         });
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Import_Creates_A_Profile_With_Identity_And_Makes_It_Active()
     {
         var res = await SendAsync(HttpMethod.Post, "/api/import", rawBody: ConfigJson("office-pc", "client-1"));
@@ -466,7 +466,7 @@ public class DesktopWebApiTests : IAsyncLifetime
 
     private Profile StoredProfile(string id) => ProfileStore.Load(_profilesPath).Profiles.Single(p => p.Id == id);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Get_Profiles_Returns_No_Secrets()
     {
         // Plan per-client-keys: an imported profile holds the device's private node key, but GET /api/profiles never hands it
@@ -485,7 +485,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal("client-1", p.GetProperty("clientId").GetString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Reimport_The_Same_Device_Updates_Instead_Of_Duplicating()
     {
         Assert.Equal(HttpStatusCode.Created, (await SendAsync(HttpMethod.Post, "/api/import", rawBody: ConfigJson("office-pc", "client-1"))).StatusCode);
@@ -498,7 +498,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal("office-pc-rename", profiles.Single(x => x.GetProperty("clientId").GetString() == "client-1").GetProperty("name").GetString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Import_Rejects_Garbage_With_400()
     {
         var res = await SendAsync(HttpMethod.Post, "/api/import", rawBody: "{ not json");
@@ -553,7 +553,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Import_Link_Fetches_The_Config_And_Creates_A_Profile()
     {
         // the stub serves the config at the /config endpoint (what the server's redemption endpoint would do)
@@ -580,7 +580,7 @@ public class DesktopWebApiTests : IAsyncLifetime
 
     private const string JoinToken = "AbCdef1234567890123456";
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Import_Link_404_Maps_To_The_Expired_Or_Used_Error()
     {
         using var s = new LoopbackServer(_ => (404, """{"error":"the join link has expired"}"""));
@@ -591,14 +591,14 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Contains("generate a new one", body);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Import_Link_Requires_A_Url()
     {
         var res = await SendAsync(HttpMethod.Post, "/api/import-link", new { url = "" });
         Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Import_Link_Public_Plain_Http_Url_Is_400_With_The_Transport_Rejection()
     {
         // #220 transport guard on the web UI door: no override exists here, and the public literal proves the refusal
@@ -614,7 +614,7 @@ public class DesktopWebApiTests : IAsyncLifetime
 
     // ---- connect validation (no TUN needed for these paths) --------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Connect_With_Bad_Server_Key_Is_409_Before_Touching_The_Kernel()
     {
         var id = AddProfile("nokey", "not-hex");
@@ -624,7 +624,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Contains("missing or malformed server key", await res.Content.ReadAsStringAsync());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Connect_With_A_Stale_Profile_Id_Resolves_To_The_One_Profile()
     {
         // #351: profileId is a compatibility seam — an unknown id resolves to the ONE stored profile; the refusal
@@ -637,7 +637,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Contains("profile 'nokey'", await res.Content.ReadAsStringAsync()); // the resolved profile's name
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Connect_With_Proxy_Mode_Is_Accepted_And_Validates_Before_The_Kernel()
     {
         var id = AddProfile("proxynokey", "");
@@ -649,7 +649,7 @@ public class DesktopWebApiTests : IAsyncLifetime
 
     // ---- mesh peers + the retired rule routes (#361) ------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Peers_Endpoint_Is_Empty_While_Idle()
     {
         var res = await SendAsync(HttpMethod.Get, "/api/peers");
@@ -665,7 +665,7 @@ public class DesktopWebApiTests : IAsyncLifetime
     // answer (the GET-only SPA catch-all: 404 on a GET, 405 empty-body on a non-GET — the same established
     // answer the retired profile routes got in #351), and an old access-rules.json / port-forwards.json on
     // disk is inert: never read, never applied, never relayed (LegacyRuleFilesTests pins that half).
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("GET", "/api/access-rules")]
     [InlineData("POST", "/api/access-rules")]
     [InlineData("PUT", "/api/access-rules")]
@@ -694,7 +694,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Retired_Rule_Routes_Answer_The_Unknown_Route_Without_A_Token_Either()
     {
         // The routes are gone for everyone: no auth check runs on a path that has no endpoint — the unauthenticated
@@ -707,7 +707,7 @@ public class DesktopWebApiTests : IAsyncLifetime
 
     // ---- /api/routing: the one ordered table (plan one-routing-table #283) -------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_Rules_Roundtrip_Over_Http()
     {
         // the full UI-shaped save: rows in the order they apply + a default for everything they miss ("default" rides
@@ -735,7 +735,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.False(routing.TryGetProperty("default", out _)); // auto is the ABSENCE of the key (the web serializer drops nulls)
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("""{"localSubnets":["10.0.0.0/8"]}""", "localSubnets is retired", "ip → local")]
     [InlineData("""{"exitNodes":{"default":"gw-1"}}""", "exitNodes is retired", "rules table")]
     [InlineData("""{"internetFilter":{"mode":"off"}}""", "internetFilter is retired", "block")]
@@ -757,7 +757,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal("192.168.1.0/24", row.GetProperty("match").GetString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_Local_Row_After_A_Flow_Row_Is_400_Naming_Its_Index()
     {
         // AC2/#283: the OS carves local routes BEFORE the table ever runs — a local row behind a flow row is a lie,
@@ -771,7 +771,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Single(routing.GetProperty("rules").EnumerateArray()); // the seed stands — the rejection saved nothing
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_Block_Row_Under_A_Local_Default_Is_400_The_Refusal_Rides_The_Tunnel()
     {
         // AC2/#283: "block" is a refusal the tunnel delivers — with "local" as the default there is no tunnel to ride.
@@ -782,7 +782,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.False(routing.TryGetProperty("default", out _)); // the default slot was not half-written either
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_Put_Is_200_And_Live_When_The_File_Cannot_Be_Written()
     {
         // #317: routing.json is a mirror — a disk failure never turns an applied change into a 400. A DIRECTORY squatting
@@ -801,7 +801,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         finally { Directory.Delete(_routingPath, recursive: true); }
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("Local", "local")]
     [InlineData("BLOCK", "block")]
     [InlineData("AUTO", null)] // auto is the absence of the key
@@ -817,7 +817,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal(stored, routing.TryGetProperty("default", out var def) ? def.GetString() : null);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_Put_Folds_A_Row_Node_Id_And_Refuses_LOCAL_Over_A_Block_Row_Like_local()
     {
         // #317: an uppercase hex node id pasted into a row is stored lowercase…
@@ -836,7 +836,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.False((await GetJsonAsync("/api/routing")).TryGetProperty("default", out _));
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("""{"rules":[{"kind":"domain","match":"^a\\.","action":"gateway"}]}""", "must name a node id")] // gateway without a node
     [InlineData("""{"rules":[{"kind":"protocol","match":"x","action":"block"}]}""", "kind must be app, domain or ip")] // unknown kind
     [InlineData("""{"rules":[{"kind":"domain","match":"^a\\.","action":"local","nodeId":"gw-1"}]}""", "only a gateway row carries a node id")] // local carrying a node
@@ -848,7 +848,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Contains(fragment, await ErrorAsync(put));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_Put_Accepts_An_Ip_Row_Naming_A_Node_And_It_RoundTrips()
     {
         // issue #622: ip → gateway saves (200), comes back from GET, and lands in routing.json
@@ -867,7 +867,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal("gw-1", stored.GetProperty("NodeId").GetString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_Check_Answers_An_Ip_Gateway_Row_Match_Without_Error()
     {
         // the dry run's verdict rides the row: an ip probe inside the CIDR answers the gateway row, no errors
@@ -882,7 +882,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal("gw-1", match.GetProperty("nodeId").GetString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_Domain_Rows_Stay_Portable_Where_DNS_Names_Are_Blind()
     {
         // The one table is uniform: no per-kind platform gate beyond the app ones the spec names. Where a host cannot
@@ -941,7 +941,7 @@ public class DesktopWebApiTests : IAsyncLifetime
 
     // ---- /api/routing: app rows follow the platform (plan one-routing-table #283 + macos-app-groups) -------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_App_Rows_Follow_Platform_Capabilities()
     {
         // A host without per-flow app identity 400s app→block with ITS wording — nothing could enforce the row there.
@@ -967,7 +967,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal("node-a", row.GetProperty("nodeId").GetString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task State_Carries_The_Slot_Capability_And_The_Live_Overflow() // spec #370: the additive state fields
     {
         // A slot host answers its ceiling (15) and, with a live overflown session, the slotless ids — the SPA's advisory band
@@ -990,7 +990,7 @@ public class DesktopWebApiTests : IAsyncLifetime
     // IdNet.Client.Linux.Tests, and the OpenWrt-reason test to IdNet.Client.OpenWrt.Tests — this project references
     // neither, so the wording pins ride with the platforms that own the sentences.)
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_App_Block_Keeps_Accepted_Where_Flows_Are_Named_Per_Flow()
     {
         // AC2/#285 split pin: the block gate is DEDICATED — a host with per-app exit nodes off (Android 8–9's exit-node answer)
@@ -1003,7 +1003,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal(JsonValueKind.Null, (await split.GetJsonAsync("/api/routing")).GetProperty("appBlockReason").ValueKind);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_App_Path_Ids_Are_Normalized_Like_Links_And_Targets()
     {
         // The mac-shaped platform (paths on, an id normalizer): the normalizer runs BEFORE validation, so a link and its
@@ -1041,7 +1041,7 @@ public class DesktopWebApiTests : IAsyncLifetime
 
     // ---- the retired DNS egress keys (#352: gone from the contract) ---------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_Carries_No_Dns_Keys_And_A_Put_Bearing_Them_Is_Ignored_Without_Error()
     {
         // #352: DNS egress is FIXED (every non-exit session forwards through this device's detected resolver) — the
@@ -1093,7 +1093,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.DoesNotContain("ObserveDns", stored);    // …nor the retired capture flag (#353)
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_Still_Answers_By_Name_For_The_Retired_Doh_Scalar_Keys()
     {
         // The dohProvider/dohProviders retirement is a SEPARATE, deliberate contract (plan dns-doh-failover-cache):
@@ -1226,7 +1226,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         return doc.RootElement.Clone();
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_Check_Valid_Rows_Have_No_Errors_And_No_Match_Without_A_Probe()
     {
         var root = await CheckAsync("""{"rules":[{"id":"l1","kind":"ip","match":"10.0.0.0/8","action":"local"},{"id":"d1","kind":"domain","match":"(?:^|[.])youtube[.]com$","action":"gateway","nodeId":"gw-ru"}]}""");
@@ -1234,7 +1234,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.False(root.TryGetProperty("match", out _)); // match only when a probe is given (nulls ride off the wire)
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_Check_Reports_A_Bad_Matcher_At_Its_Index_With_The_Store_Message()
     {
         var root = await CheckAsync("""{"rules":[{"kind":"domain","match":"ok[.]","action":"gateway","nodeId":"gw-1"},{"kind":"domain","match":"(","action":"gateway","nodeId":"gw-2"},{"kind":"domain","match":"   ","action":"gateway","nodeId":"gw-3"}]}""");
@@ -1252,14 +1252,14 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Contains("rule #2: " + RoutingSettings.ValidatePattern("("), await put.Content.ReadAsStringAsync());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_Check_Accepts_Dotnet_Only_Constructs()
     {
         var root = await CheckAsync("""{"rules":[{"kind":"domain","match":"(?>abc)","action":"gateway","nodeId":"gw-1"}]}""");
         Assert.Equal(0, root.GetProperty("errors").GetArrayLength());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_Check_First_Winning_Row_Answers_The_Probe_With_Its_Index()
     {
         // row #0 is invalid (never matches), row #1 matches first, row #2 would too; the default answers what no row hits.
@@ -1296,7 +1296,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Single((await GetJsonAsync("/api/routing")).GetProperty("rules").EnumerateArray());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_Check_Disabled_Rows_Never_Answer_And_The_Stateful_Laws_Report()
     {
         // A disabled row is skipped — the next match wins, index and all.
@@ -1320,7 +1320,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.False(badIp.TryGetProperty("match", out _));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_Check_Reads_The_Draft_Default_As_The_Save_Stores_It()
     {
         // #317: "LOCAL" is the local default in the dry run too — the block-row error the save would answer, and an
@@ -1344,7 +1344,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal("abcdef0123", hexMatch.GetProperty("nodeId").GetString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_Check_Reports_A_Double_Assigned_App_At_Its_Second_Row()
     {
         // One row per app is a SAVE law; the dry run answers it too, so the editor never learns it only on Save (plan one-routing-table #283).
@@ -1365,7 +1365,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal("rule #2: app “firefox” is already assigned — one row per app", save);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_Check_Requires_The_Token_And_Valid_Json()
     {
         Assert.Equal(HttpStatusCode.Unauthorized, (await UnauthAsync(HttpMethod.Post, "/api/routing/check")).StatusCode);
@@ -1384,7 +1384,7 @@ public class DesktopWebApiTests : IAsyncLifetime
 
     // ---- /api/routing: the retired route-mode keys (plan route-mode-selector, since removed) ----
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_Answers_No_Mode_Field_And_A_Mode_Key_On_Put_Changes_Nothing()
     {
         using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
@@ -1407,7 +1407,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.False(stored.Contains("DnsMode", StringComparison.Ordinal));   // …nor the retired DNS one (#352)
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_A_FullTunnel_Key_Is_Not_Part_Of_The_Contract_And_Changes_Nothing()
     {
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"fullTunnel":false,"routeMode":"mesh"}""")).StatusCode);
@@ -1415,7 +1415,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.False(File.Exists(_routingPath) && File.ReadAllText(_routingPath).Contains("RouteMode", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_Default_Null_Is_Auto_Local_Is_This_Device_And_A_Node_Id_Is_That_Node()
     {
         async Task<string?> DefaultAsync()
@@ -1436,7 +1436,7 @@ public class DesktopWebApiTests : IAsyncLifetime
 
     // ---- /api/routing: data-plane transport (plan tcp-data-transport) ---------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_Transport_Slot_Reads_Udp_By_Default_Sets_On_Present_And_Rejects_Unknown()
     {
         // a fresh store reads the default: udp (a pre-feature file has no key at all)
@@ -1484,7 +1484,7 @@ public class DesktopWebApiTests : IAsyncLifetime
 
     // ---- /api/routing: the retired advertisedSubnets key (#180) ----------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_AdvertisedSubnets_Is_An_Unknown_Key_Put_Ignores_It_And_Other_Slots_Merge()
     {
         // Issue #180 AC3: no compat shim — the key is an ordinary unknown key. The PUT answers 200, saves the OTHER slots,
@@ -1501,7 +1501,7 @@ public class DesktopWebApiTests : IAsyncLifetime
 
     // ---- static UI ---------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Index_And_Assets_Are_Served_From_The_Binary()
     {
         // Single-file bundle (client React migration): the page inlines its JS — there are no sibling assets to serve.
@@ -1513,7 +1513,7 @@ public class DesktopWebApiTests : IAsyncLifetime
 
     // ---- SSE: the stream opens and delivers the initial state frame ---------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Events_Stream_Opens_With_A_State_Frame()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));

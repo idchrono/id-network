@@ -23,10 +23,10 @@ public class MacPlatformTests
 
     // ---- the exit-node role: supported on macOS (pf NAT), refused only off-platform ------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Exit_Node_Is_Supported_By_Name() => Assert.Null(Platform.ExitNodeUnsupported); // plan desktop-platform-parity: pf marker block + ip forwarding, no iptables needed
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Setup_Exit_Node_Nat_Refuses_Off_MacOS_Before_Touching_Anything()
     {
         if (OperatingSystem.IsMacOS())
@@ -39,7 +39,7 @@ public class MacPlatformTests
 
     // ---- full tunnel needs both addresses (macOS has no fwmark to exempt idnet's own traffic) --
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(null, "100.64.0.5", "server IP")]
     [InlineData("203.0.113.10", null, "overlay IP")]
     public void Full_Tunnel_Refuses_Without_The_Loop_Avoidance_Inputs(string? serverIp, string? overlayIp, string expected)
@@ -55,7 +55,7 @@ public class MacPlatformTests
 
     // ---- the shared web UI asks the platform what it can do ------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void State_Reports_The_Platform_Capabilities_To_The_Shared_Ui()
     {
         var app = NewApp(out _);
@@ -70,7 +70,7 @@ public class MacPlatformTests
 
     // ---- per-destination /32 escape routes (plan lan-direct #178) — the direct-endpoint owner's platform side ---------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Direct_Route_Without_A_Session_Is_Refused_And_Removal_Is_Quiet()
     {
         var ex = Assert.Throws<Exception>(() => Platform.AddDirectRoute(IPAddress.Parse("192.168.50.7"))); // no captured physical gateway — the guard fires before any route call (safe off-macOS): direct endpoints only get rows inside a full-tunnel session
@@ -80,7 +80,7 @@ public class MacPlatformTests
 
     // ---- self-update daemon probe stays bounded (#245) ----------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Self_Update_With_The_Production_Daemon_Probe_Falls_Back_To_Reexec_When_Launchd_Is_Unreachable()
     {
         if (OperatingSystem.IsMacOS())
@@ -120,7 +120,7 @@ public class MacPlatformTests
 
     // ---- system-DNS override on the active network service (spec #322): loopback :53 instead of a pf rdr ------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Setup_Dns_Redirect_Hands_The_Override_The_Bound_Address_And_Teardown_Removes_That_Same_State_File()
     {
         // Spec #322 AC4 wiring: the platform is the ONE owner of the state path — install, teardown and cleanup-routing all
@@ -154,7 +154,7 @@ public class MacPlatformTests
         Assert.Equal([statePath], removed); // one snapshot, one restore — by name, through the module
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Cleanup_Routing_Restores_A_Crashed_Sessions_Override_And_Flushes_The_Legacy_Anchor()
     {
         // Spec #322 AC4b/AC7: the start-time drain restores a killed session's DNS snapshot (the same state file the
@@ -187,7 +187,7 @@ public class MacPlatformTests
 
     // ---- the guard's carve-out table (spec #373): the pfctl seams the router's per-destination allows ride ----
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Carve_Allow_Rides_The_Throwing_Seam_And_Remove_The_Quiet_One()
     {
         // The router composes allow-then-route, so the ADD throws on failure (a failed allow leaves no half-carved
@@ -216,7 +216,7 @@ public class MacPlatformTests
         Assert.Throws<Exception>(() => throwing.AddCarveAllow(IPAddress.Parse("198.51.100.7")));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Resync_Carve_Allows_Flushes_Then_Adds_Every_Destination_And_An_Empty_Set_Only_Flushes()
     {
         // pf's runtime-table membership across the guard anchor's reload is not guaranteed, so the re-sync is
@@ -246,7 +246,7 @@ public class MacPlatformTests
         ], calls); // the second re-sync is a lone flush — no adds touch the throwing seam
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Cleanup_Drain_Empties_The_Carve_Table_Through_The_Quiet_Seam()
     {
         // The cleanup-routing drain (CleanupRouting → DrainCarveOuts) empties the guard's carve-out table through the
@@ -259,7 +259,7 @@ public class MacPlatformTests
         Assert.Equal([$"pfctl {PfLeakGuard.CarveTableFlushArgs}"], quiet);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Network_Change_Re_Applies_The_Override_To_The_New_Active_Service_Before_The_Host_Reacts()
     {
         // Spec #322 AC5: the reachability callback first moves the override to the service that now carries the default
@@ -296,7 +296,7 @@ public class MacPlatformTests
         Assert.Single(reapplied); // the override is gone — nothing left to move
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void System_Dns_Detection_Substitutes_The_Recorded_Servers_While_The_Override_Is_Live()
     {
         // Spec #322 AC3, platform half: while the active service points at us, `scutil` can only report our own loopback —
@@ -329,7 +329,7 @@ public class MacPlatformTests
     private static readonly uint Overlay = Ipv4Cidr.ToUInt32(IPAddress.Parse("100.64.0.7"));
     private static readonly uint Remote = Ipv4Cidr.ToUInt32(IPAddress.Parse("93.184.216.34"));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void App_Group_Capabilities_Are_Node_Pinning_And_Paths_But_Not_This_Device_Yet()
     {
         Assert.Null(Platform.AppSplitUnsupported);
@@ -339,7 +339,7 @@ public class MacPlatformTests
         Assert.Equal("this device for app groups on macOS is awaiting verification on macOS 26", MacPlatform.AppLocalPendingReason);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Inventory_Is_The_App_Bundle_Scanner_Built_Once()
     {
         var platform = new MacPlatform();
@@ -348,7 +348,7 @@ public class MacPlatformTests
         Assert.Same(platform.Inventory, platform.Inventory);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Bundle_Ids_Pass_Through_Without_Touching_The_File_System()
     {
         var (id, error) = MacPlatform.NormalizeAppId("com.google.Chrome",
@@ -358,7 +358,7 @@ public class MacPlatformTests
         Assert.Null(error);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Path_Is_Stored_As_Its_Resolved_Target()
     {
         var (id, error) = MacPlatform.NormalizeAppId("/usr/local/bin/tool",
@@ -369,7 +369,7 @@ public class MacPlatformTests
         Assert.Null(error);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Missing_Path_Or_A_Directory_Is_Refused_With_The_Callers_Spelling()
     {
         var (id, error) = MacPlatform.NormalizeAppId("/usr/bin/nope", p => p, _ => false);
@@ -378,7 +378,7 @@ public class MacPlatformTests
         Assert.Equal("app “/usr/bin/nope” does not exist on this Mac", error);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void An_Unresolvable_Path_Is_Refused_Not_Thrown()
     {
         var (id, error) = MacPlatform.NormalizeAppId("/loop/tool", _ => throw new IOException("too many levels of symbolic links"), _ => true);
@@ -388,7 +388,7 @@ public class MacPlatformTests
         Assert.Contains("too many levels", error);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Real_Normalizer_Refuses_A_Path_That_Does_Not_Exist() // host-agnostic: GetFullPath roots it on any OS, and nothing is there
     {
         var missing = "/idnet-missing-" + Guid.NewGuid().ToString("N") + "/tool";
@@ -399,7 +399,7 @@ public class MacPlatformTests
         Assert.Equal($"app “{missing}” does not exist on this Mac", error);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Profile_Left_By_An_Earlier_Sudo_Run_Is_Named()
     {
         // issue #453: after the pin a root run reads /var/root/.config/idnet — the pure check behind the start-up
@@ -421,7 +421,7 @@ public class MacPlatformTests
         Assert.Null(MacPlatform.SudoProfileHint(configDir, null, _ => true)); // no HOME to compare
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Real_Path_Resolves_A_Symlinked_Directory_And_File()
     {
         var root = Path.Combine(Path.GetTempPath(), "idnet-mac-realpath-" + Guid.NewGuid().ToString("N"));
@@ -452,7 +452,7 @@ public class MacPlatformTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void App_For_A_Non_Tcp_Udp_Flow_Asks_No_Owner()
     {
         var sysctlReads = 0;
@@ -463,7 +463,7 @@ public class MacPlatformTests
         Assert.Equal(0, sysctlReads);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void App_For_Without_App_Routes_Asks_No_Owner()
     {
         var sysctlReads = 0;
@@ -475,7 +475,7 @@ public class MacPlatformTests
         Assert.Equal(0, sysctlReads);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void App_For_Names_The_Owning_App_The_Table_Decides_What_It_Does()
     {
         var blob = new MacSocketOwnerTests.PcbBlob().Socket(Overlay, 50_123, Remote, 443, lastPid: 812, ePid: 0, tcp: true).Build();
@@ -493,7 +493,7 @@ public class MacPlatformTests
         Assert.Null(platform.AppFor(new FlowKey(Tcp, Overlay, 50_999, Remote, 443)));                       // no socket → no identity
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void App_For_Answers_Null_When_The_Owner_Lookup_Fails()
     {
         var platform = new MacPlatform { SocketOwner = new MacSocketOwner(readSysctl: _ => throw new IOException("sysctlbyname failed"), nowMs: () => 0) };
@@ -502,7 +502,7 @@ public class MacPlatformTests
         Assert.Null(platform.AppFor(new FlowKey(Tcp, Overlay, 50_123, Remote, 443))); // never throws into the packet path
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Host_Wiring_Publishes_The_Inventory_And_The_App_Group_Capabilities()
     {
         var platform = new MacPlatform();
@@ -529,14 +529,14 @@ public class MacPlatformTests
     private static readonly IPAddress WanIp = IPAddress.Parse("192.0.2.55"); // the fake egress interface's address
     private static readonly TunnelRouting AppRouting = new("utun7", IPAddress.Parse("203.0.113.10"), OverlayIp, null);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Implements_App_Local_Egress_But_This_Device_Stays_Gated_Off_Until_Host_Verification()
     {
         Assert.IsAssignableFrom<IAppLocalEgress>(Platform);
         Assert.Equal(MacPlatform.AppLocalPendingReason, Platform.AppLocalUnsupported); // the rewrite ships gated off until host verification (#19)
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Install_App_Direct_Starts_The_Relay_On_The_Escape_Route_Wan_Then_Answers_Local_No_pf()
     {
         var starts = new List<string>();
@@ -562,7 +562,7 @@ public class MacPlatformTests
         platform.RemoveAppDirect();
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Remove_App_Direct_Stripps_The_Legacy_Block_Disposes_The_Relay_And_Switches_Back()
     {
         var removes = 0;
@@ -581,7 +581,7 @@ public class MacPlatformTests
         platform.Reflect(MacLocalRelayTests.TcpPacket(OverlayIp, 50_123, RemoteIp, 443, flags: 0x10)); // no relay any more: dropped quietly
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Install_App_Direct_Refuses_Without_Server_Or_Overlay_Before_Starting_Anything()
     {
         var starts = new List<string>();
@@ -595,7 +595,7 @@ public class MacPlatformTests
         Assert.False(platform.AppDirectInstalled);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Failing_Relay_Start_Leaves_Nothing_Half_Started_And_The_Resolver_Off()
     {
         var starts = new List<string>();
@@ -611,14 +611,20 @@ public class MacPlatformTests
         platform.RemoveAppDirect(); // the engine's follow-up after a failed install: never throws
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Remove_App_Direct_Never_Throws()
     {
-        new MacPlatform { AppDirectRemover = () => throw new IOException("pf.conf is read-only") }.RemoveAppDirect();
+        var stripAttempts = 0;
+        var platform = new MacPlatform { AppDirectRemover = () => { stripAttempts++; throw new IOException("pf.conf is read-only"); } };
+
+        platform.RemoveAppDirect(); // the failing pf strip is swallowed — the teardown still runs to completion
+
+        Assert.Equal(1, stripAttempts); // the strip was attempted exactly once: the failure was absorbed AT the strip step, not before it
+
         new MacPlatform().RemoveAppDirect(); // the real remover (PfAppDirect.Remove) off-macOS: a quiet no-op
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Reflect_Terminates_In_The_Relay_And_Writes_Nothing_Back_Itself()
     {
         var tun = new RecordingTun();
@@ -638,7 +644,7 @@ public class MacPlatformTests
         platform.RemoveAppDirect();
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Relays_Replies_Go_Into_The_Sessions_Tun()
     {
         var tun = new RecordingTun();
@@ -663,7 +669,7 @@ public class MacPlatformTests
         platform.RemoveAppDirect();
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Reflect_Never_Throws_Without_A_Relay_Without_A_Tun_Or_On_A_Failed_Write()
     {
         var tcp = MacLocalRelayTests.TcpPacket(OverlayIp, 50_123, RemoteIp, 443, flags: 0x10);
@@ -688,7 +694,7 @@ public class MacPlatformTests
         platform.RemoveAppDirect();
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Platform_Injects_Only_Local_Destinations_End_To_End()
     {
         // plan AC5 on the platform side: with a real relay over the fake egress, everything Reflect + the tap put into the utun
@@ -728,7 +734,7 @@ public class MacPlatformTests
         "pass in quick on utun7 route-to (lo0 127.0.0.1) inet proto tcp from 100.64.0.7/32 to ! 100.64.0.0/10 keep state\n" +
         "# idnet app direct end\n";
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Doctor_Flags_A_Leftover_App_Direct_Block_Outside_App_Mode()
     {
         var platform = new MacPlatform { PfConfReader = () => StaleAppDirectConf };
@@ -742,7 +748,7 @@ public class MacPlatformTests
         Assert.DoesNotContain("app-direct", new MacPlatform { PfConfReader = () => "" }.RoutingProbe(null).Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Doctor_Expects_No_pf_Block_In_App_Mode_Either()
     {
         var conf = "";

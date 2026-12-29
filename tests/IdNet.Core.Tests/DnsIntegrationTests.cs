@@ -11,7 +11,7 @@ namespace IdNet.Tests;
 /// network labels under the zone; the resolver ignores that label and serves the one network it hosts.</summary>
 public class DnsIntegrationTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Dns_Resolves_Members_By_Sanitized_Name()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -48,7 +48,7 @@ public class DnsIntegrationTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Collision_Suffix_Keeps_Both_Names_Resolvable()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -82,7 +82,7 @@ public class DnsIntegrationTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Offline_Member_Stops_Resolving()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));

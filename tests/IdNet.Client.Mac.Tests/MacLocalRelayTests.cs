@@ -54,7 +54,7 @@ public sealed class MacLocalRelayTests
 
     // ---- TCP termination ------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Syn_Terminates_Locally_And_Opens_An_Upstream_Syn()
     {
         var (relay, egress) = NewRelay();
@@ -82,7 +82,7 @@ public sealed class MacLocalRelayTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Handshake_Completes_On_The_Tap_And_Data_Splices_Both_Ways()
     {
         var (relay, egress) = NewRelay();
@@ -113,7 +113,7 @@ public sealed class MacLocalRelayTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Half_Close_Travels_Both_Ways_And_The_Closed_Flow_Leaves_On_The_Sweep()
     {
         var (relay, egress) = NewRelay();
@@ -138,7 +138,7 @@ public sealed class MacLocalRelayTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Server_Reset_Reaches_The_App_As_A_Reset()
     {
         var (relay, egress) = NewRelay();
@@ -155,7 +155,7 @@ public sealed class MacLocalRelayTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Re_Syn_On_A_Live_Tuple_Resets_And_Replaces_The_Flow()
     {
         var (relay, egress) = NewRelay();
@@ -175,7 +175,7 @@ public sealed class MacLocalRelayTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Unknown_Flow_Segments_Are_Dropped_Counted_And_Warned_Once_A_Minute()
     {
         var (relay, _) = NewRelay();
@@ -197,7 +197,7 @@ public sealed class MacLocalRelayTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Forged_Kernel_Rst_On_A_Live_Flow_Is_Ignored_Not_Counted()
     {
         var (relay, egress) = NewRelay();
@@ -218,7 +218,7 @@ public sealed class MacLocalRelayTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Sweep_Resets_Idle_Tcp_Flows()
     {
         var (relay, egress) = NewRelay();
@@ -239,7 +239,7 @@ public sealed class MacLocalRelayTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tcp_Flow_Cap_Is_Enforced()
     {
         var (relay, _) = NewRelay();
@@ -256,7 +256,7 @@ public sealed class MacLocalRelayTests
 
     // ---- UDP -------------------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Udp_Two_Destinations_One_Source_Port_Go_Out_And_Answer_Back()
     {
         var (relay, egress) = NewRelay();
@@ -288,7 +288,7 @@ public sealed class MacLocalRelayTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Udp_Two_Sessions_To_The_Same_Destination_Stay_Apart()
     {
         var (relay, egress) = NewRelay();
@@ -305,7 +305,7 @@ public sealed class MacLocalRelayTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Udp_Session_Idles_Out_After_Two_Minutes()
     {
         var (relay, _) = NewRelay();
@@ -327,7 +327,7 @@ public sealed class MacLocalRelayTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Udp_Cap_Evicts_The_Least_Recently_Used_Session()
     {
         var (relay, _) = NewRelay();
@@ -351,7 +351,7 @@ public sealed class MacLocalRelayTests
 
     // ---- ICMP ------------------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Icmp_Echo_Goes_Out_With_The_Apps_Id_And_Comes_Back_With_It()
     {
         var (relay, egress) = NewRelay();
@@ -386,7 +386,7 @@ public sealed class MacLocalRelayTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Non_Echo_Icmp_Other_Protocols_And_Fragments_Are_Dropped_And_Counted()
     {
         var (relay, _) = NewRelay();
@@ -415,7 +415,7 @@ public sealed class MacLocalRelayTests
 
     // ---- the tap, the guard and the never-throw contract ------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tap_Frames_Miss_By_Tuple_And_Our_Own_Echoed_Transmits_Are_Dropped()
     {
         var (relay, egress) = NewRelay();
@@ -447,7 +447,7 @@ public sealed class MacLocalRelayTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Handle_Answers_Dropped_For_Junk_And_Never_Throws_The_Fuzz()
     {
         var (relay, _) = NewRelay();
@@ -473,7 +473,7 @@ public sealed class MacLocalRelayTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Every_Injected_Packet_Carries_The_Overlay_Destination_End_To_End()
     {
         // the plan's AC5 at relay level: drive everything through and let the validating sink guard each write — TCP handshake,
@@ -506,7 +506,7 @@ public sealed class MacLocalRelayTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Dispose_Closes_The_Egress_And_Drops_Everything()
     {
         var (relay, egress) = NewRelay();

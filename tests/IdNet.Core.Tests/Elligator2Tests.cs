@@ -26,7 +26,6 @@ using System.Numerics;
 using System.Security.Cryptography;
 using Xunit;
 using IdNet.Core.Crypto;
-using Xunit.Abstractions;
 
 namespace IdNet.Tests;
 
@@ -217,7 +216,7 @@ public class Elligator2Tests(ITestOutputHelper output)
         { "46951964003c940878063ccfd0348af42150ca16d2646f2c5856e8338377d800", 0x01, true, "3cfb87c46c0b4575ca8175e0ed1c0ae9dae79db78df86997c4847b9f20b27718" },
     };
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [MemberData(nameof(DirectMapVectors))]
     public void Decode_Matches_Monocypher_Vector(string representativeHex, string expectedUHex)
     {
@@ -225,7 +224,7 @@ public class Elligator2Tests(ITestOutputHelper output)
         Assert.Equal(expectedUHex, Convert.ToHexString(u).ToLowerInvariant());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Decode_Ignores_The_Top_Two_Bits()
     {
         // Mirrors Monocypher test.c "elligator direct (msb)".
@@ -242,7 +241,7 @@ public class Elligator2Tests(ITestOutputHelper output)
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Decode_Is_Total_And_Returns_A_Canonical_Curve_Point()
     {
         for (int i = 0; i < 200; i++)
@@ -259,7 +258,7 @@ public class Elligator2Tests(ITestOutputHelper output)
         Assert.Equal(32, Elligator2.Decode(Enumerable.Repeat((byte)0xff, 32).ToArray()).Length);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(0)]
     [InlineData(31)]
     [InlineData(33)]
@@ -269,7 +268,7 @@ public class Elligator2Tests(ITestOutputHelper output)
         Assert.Throws<ArgumentException>(() => Elligator2.Decode(new byte[length]));
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [MemberData(nameof(InverseMapVectors))]
     public void TryEncode_Matches_Monocypher_Vector(string uHex, byte tweak, bool expectedSuccess, string expectedRepresentativeHex)
     {
@@ -294,7 +293,7 @@ public class Elligator2Tests(ITestOutputHelper output)
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryEncode_Round_Trips_Through_Decode_For_Random_Keys()
     {
         // Property: for random X25519 public keys that have a representative, Decode(r) == u,
@@ -320,7 +319,7 @@ public class Elligator2Tests(ITestOutputHelper output)
         Assert.True(encoded >= 40, $"only {encoded}/200 random keys encoded");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryEncode_Inverts_Decode_For_Random_Representatives()
     {
         // Every decoded point is encodable, and one of the two signs gives back the original
@@ -345,7 +344,7 @@ public class Elligator2Tests(ITestOutputHelper output)
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryEncode_Rejects_U_Equal_To_Minus_A()
     {
         // The paper (and Monocypher's elligator.py) exclude u = -A; Monocypher's C code would
@@ -356,7 +355,7 @@ public class Elligator2Tests(ITestOutputHelper output)
         Assert.Equal(new byte[32], representative);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(31, 32)]
     [InlineData(33, 32)]
     [InlineData(32, 31)]
@@ -415,14 +414,14 @@ public class Elligator2Tests(ITestOutputHelper output)
         { "06000000000000000000000000000000000000000000000000000000000000c0", "ce846865251806d9ec6b2f0ef2ad4242c9848906dc81e78a6b548b4984f75a29" },
     };
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [MemberData(nameof(DirtyKeyVectors))]
     public void DirtyPublicKey_Matches_Monocypher_Reference_Vector(string secretHex, string expectedUHex)
     {
         Assert.Equal(expectedUHex, Elligator2.DirtyPublicKey(Convert.FromHexString(secretHex)).ToHex());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void DirtyPublicKey_Behaves_Like_Monocypher_Test_C()
     {
         // Ported from Monocypher test.c "elligator x25519": clearing the 3 lsb gives the clean
@@ -450,7 +449,7 @@ public class Elligator2Tests(ITestOutputHelper output)
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void GenerateHiddenKeyPair_Is_Dh_Equivalent_To_The_Clean_Key()
     {
         // Property (Monocypher test.c "elligator key pair"): the peer's DH with the decoded
@@ -466,7 +465,7 @@ public class Elligator2Tests(ITestOutputHelper output)
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void GenerateHiddenKeyPair_Representatives_Have_Uniform_Bits()
     {
         // Every one of the 256 bits (the two random top bits included) must be set in about half
@@ -504,7 +503,7 @@ public class Elligator2Tests(ITestOutputHelper output)
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void GenerateHiddenKeyPair_Uses_Every_Low_Order_Component()
     {
         // The decoded point's low-order component is the private key's 3 lsb: all 8 must occur,

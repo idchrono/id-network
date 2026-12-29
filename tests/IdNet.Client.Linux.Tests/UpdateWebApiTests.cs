@@ -174,7 +174,7 @@ public class UpdateWebApiTests
 
     // ---- GET /api/update ------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Get_Update_Defaults_To_Up_To_Date_And_Requires_A_Token()
     {
         await using var fx = new Fixture();
@@ -200,7 +200,7 @@ public class UpdateWebApiTests
         Assert.Equal("unauthorized", doc.RootElement.GetProperty("error").GetString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Get_Update_Reflects_The_Update_Sources_Offer_Without_Fetching()
     {
         var payload = Payload();
@@ -232,7 +232,7 @@ public class UpdateWebApiTests
 
     // ---- spec #301: the last check's outcome rides the snapshot (additive wire shape) -------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Get_Update_Omits_LastCheck_Until_One_Runs_Then_Carries_The_Unreachable_Outcome()
     {
         await using var fx = new Fixture();
@@ -277,7 +277,7 @@ public class UpdateWebApiTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Post_Check_With_An_Invalid_Pinned_Key_Lands_A_Visible_Rejection()
     {
         // #429: an invalid release key (valid hex, NOT a valid Ed25519 point) must reject a correctly signed
@@ -303,7 +303,7 @@ public class UpdateWebApiTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Get_Update_Strips_Credentials_Out_Of_A_Failed_Fetch_Detail()
     {
         await using var fx = new Fixture();
@@ -323,7 +323,7 @@ public class UpdateWebApiTests
         Assert.DoesNotContain("secret", detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Post_Run_Without_An_Offer_Is_A_Conflict_And_Leaves_State_Clean()
     {
         await using var fx = new Fixture(); // nothing announced — the install-only press has nothing to apply (spec #237 S1)
@@ -337,7 +337,7 @@ public class UpdateWebApiTests
 
     // ---- POST /api/update/download — the fetch half of the two-step flow (spec #237 S1) ------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Post_Download_Stages_Exactly_One_Verified_File_And_Reports_Its_Size()
     {
         var payload = Payload();
@@ -362,7 +362,7 @@ public class UpdateWebApiTests
         Assert.Equal(payload.LongLength, new FileInfo(file).Length);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Post_Download_Again_While_Staged_Reuses_The_Artifact_Without_A_Second_Fetch()
     {
         var payload = Payload();
@@ -388,7 +388,7 @@ public class UpdateWebApiTests
 
     // ---- POST /api/update/run — the install half, against a local HttpListener ---------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Post_Run_After_A_Download_Installs_The_Staged_Artifact_Up_To_The_Restart_Seam()
     {
         var payload = Payload();
@@ -417,7 +417,7 @@ public class UpdateWebApiTests
         Assert.False(root.TryGetProperty("stagedBytes", out _));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Post_Run_Before_Anything_Is_Downloaded_Is_A_Conflict_And_Never_Calls_The_Installer()
     {
         var payload = Payload();
@@ -437,7 +437,7 @@ public class UpdateWebApiTests
         Assert.False(root.GetProperty("staged").GetBoolean());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Post_Run_When_The_Staged_File_Was_Removed_Is_A_Conflict()
     {
         var payload = Payload();
@@ -458,7 +458,7 @@ public class UpdateWebApiTests
         Assert.True(root.GetProperty("staged").GetBoolean());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Post_Run_While_A_Download_Is_In_Flight_Gets_An_In_Progress_Conflict()
     {
         var payload = Payload();
@@ -495,7 +495,7 @@ public class UpdateWebApiTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Post_Download_While_An_Install_Is_In_Flight_Gets_An_In_Progress_Conflict()
     {
         var payload = Payload();
@@ -526,7 +526,7 @@ public class UpdateWebApiTests
         Assert.Equal(HttpStatusCode.OK, runRes.StatusCode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Post_Run_After_A_Recheck_Of_The_Same_Offer_Installs_The_Downloaded_Artifact()
     {
         // Spec #316: every reconnect / 6-hourly / "check now" check re-lands the offer — the same artifact must not lose the file the
@@ -565,7 +565,7 @@ public class UpdateWebApiTests
         Assert.Equal(1, Volatile.Read(ref hits));             // …with no second fetch
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Post_Download_Whose_Offer_Was_Reset_Mid_Flight_Is_A_Conflict_And_Stages_Nothing()
     {
         // Spec #316: the update source changed (Reset) while the artifact streamed — the verified file belongs to no offer any more.
@@ -606,7 +606,7 @@ public class UpdateWebApiTests
         Assert.Empty(Directory.GetFiles(fx.Dir, "idnet-update-*")); // and the discarded file is gone from disk
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Post_Download_Wrong_Hash_Surfaces_The_Error_And_State_Becomes_Error()
     {
         var payload = Payload(); // served bytes…
@@ -633,7 +633,7 @@ public class UpdateWebApiTests
 
     // ---- POST /api/update/settings — the autoUpdate switch (plan client-auto-update task 11) ---------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Get_Update_Includes_AutoUpdate_Off_By_Default()
     {
         await using var fx = new Fixture(); // no update-settings.json in the fixture dir → default OFF everywhere
@@ -649,7 +649,7 @@ public class UpdateWebApiTests
     // DesktopApp.AutoUpdateOverride. The field rides ONLY while such a pin stands (JSON nulls are omitted), so the
     // unpinned snapshot keeps its byte-identical golden, and the desktop panel can disable its switch instead of
     // letting the user write a file value the deploy would overrule.
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Get_Update_Reports_The_Deploy_Pin_Only_While_An_Override_Stands()
     {
         await using var fx = new Fixture();
@@ -668,7 +668,7 @@ public class UpdateWebApiTests
         Assert.True(root.GetProperty("autoUpdatePinned").GetBoolean());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Post_Settings_Toggles_The_Persisted_Value_And_Get_Reflects_It()
     {
         await using var fx = new Fixture();
@@ -694,7 +694,7 @@ public class UpdateWebApiTests
         Assert.False(root.GetProperty("autoUpdate").GetBoolean());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Post_Settings_Rejects_Bad_Bodies_Cleanly_And_Persists_Nothing()
     {
         await using var fx = new Fixture();
@@ -715,7 +715,7 @@ public class UpdateWebApiTests
 
     // ---- source-editing routes gone (plan #53): the update source is the connected server's announcement — read-only, nothing to edit --
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Post_Source_Editing_Routes_Answer_Method_Not_Allowed_And_Nothing_Is_Edited()
     {
         // Yesterday's add/select/remove presses hit unregistered routes. The SPA catch-all makes every path "known", so the desktop

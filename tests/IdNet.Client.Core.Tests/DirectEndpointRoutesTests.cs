@@ -58,7 +58,7 @@ public class DirectEndpointRoutesTests
 
     private readonly string _statePath = Path.Combine(TestTempDir.Create("direct-routes"), $"idnet-direct-routes-{Guid.NewGuid():N}.json");
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Active_Endpoints_Add_Once_And_A_Moving_Peer_Replaces_Only_What_Changed()
     {
         var platform = new RecordingPlatform();
@@ -85,7 +85,7 @@ public class DirectEndpointRoutesTests
         Assert.False(File.Exists(_statePath)); // dispose deleted the crash-recovery mirror with the session
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Refused_Adds_Stay_Unapplied_And_A_ReApply_Retries_Them()
     {
         var platform = new RecordingPlatform { FailAddsFor = [Ip1] };
@@ -106,7 +106,7 @@ public class DirectEndpointRoutesTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Cleanup_Routing_Removes_What_A_Killed_Run_Left_And_Eats_A_Corrupt_File()
     {
         var platform = new RecordingPlatform();
