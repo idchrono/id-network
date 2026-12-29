@@ -16,7 +16,7 @@ public class UnixInstanceChannelTests
         Path.Combine(OperatingSystem.IsWindows() ? Path.GetTempPath() : "/tmp",
             "idnet-instance-test-" + Guid.NewGuid().ToString("N"), "ctl.sock");
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Second_Process_Hands_The_Url_To_The_Owner()
     {
         var path = TempSocketPath();
@@ -33,7 +33,7 @@ public class UnixInstanceChannelTests
         Assert.Equal("http://192.0.2.5:8787/join/AbCdef1234567890123456/config", url);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Live_Instance_Wins_And_The_Second_Process_Does_Not_Own()
     {
         var path = TempSocketPath();
@@ -46,7 +46,7 @@ public class UnixInstanceChannelTests
         Assert.False(second.OwnsInstance); // -> the caller then hands the URL off, or exits "already running"
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Stale_Socket_From_A_Crashed_Instance_Is_Replaced()
     {
         var path = TempSocketPath();
@@ -58,7 +58,7 @@ public class UnixInstanceChannelTests
         Assert.True(s.OwnsInstance); // the probe found no live listener -> the stale file was taken over
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void SendUrl_Rejects_Urls_Longer_Than_The_Protocol_Allows()
     {
         var ex = Assert.Throws<ArgumentException>(() =>
@@ -66,7 +66,7 @@ public class UnixInstanceChannelTests
         Assert.Contains("too long", ex.Message);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void SendUrl_Throws_When_No_Instance_Is_Listening()
     {
         var path = TempSocketPath();
@@ -76,7 +76,7 @@ public class UnixInstanceChannelTests
         Assert.NotNull(ex);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Dispose_Unlinks_The_Socket()
     {
         var path = TempSocketPath();
@@ -87,7 +87,7 @@ public class UnixInstanceChannelTests
         Assert.False(File.Exists(path)); // clean shutdown leaves no stale file for the next start
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Create_Picks_The_Unix_Channel_On_This_Host()
     {
         if (OperatingSystem.IsWindows())
@@ -99,7 +99,7 @@ public class UnixInstanceChannelTests
         Assert.IsType<UnixInstanceChannel>(channel);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Bound_Socket_And_Its_Dir_Are_0700()
     {
         if (OperatingSystem.IsWindows())

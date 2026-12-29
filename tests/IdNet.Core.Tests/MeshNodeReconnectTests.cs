@@ -10,7 +10,7 @@ namespace IdNet.Tests;
 /// attempt dials anyway.</summary>
 public class MeshNodeReconnectTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Repair_Hook_Fires_Once_Per_Redial_And_Never_Before_The_First_Dial()
     {
         await using var fx = MeshServerFixture.Create();
@@ -33,7 +33,7 @@ public class MeshNodeReconnectTests
         Assert.Equal(2, Volatile.Read(ref calls)); // per attempt — never hoisted out of the loop
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Throwing_Repair_Never_Aborts_The_Reconnect()
     {
         await using var fx = MeshServerFixture.Create();
@@ -62,7 +62,7 @@ public class MeshNodeReconnectTests
     /// so a throwing host handler killed the supervisor task — no more pings, no reconnect, the UI sticks at "Connected"
     /// while the server reaps the node (FM3 class). Now every host callback on those paths is a <c>SafeInvoke</c>: the throw
     /// costs one narrated line, the supervisor survives, reconnects, and heartbeats resume on the fresh link.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Throwing_LinkLost_Handler_Keeps_The_Supervisor_Alive()
     {
         var ping = TimeSpan.FromSeconds(1);
@@ -92,7 +92,7 @@ public class MeshNodeReconnectTests
     /// bogus "reconnect attempt failed" and leaving the loss timestamp set for the next dial to restore again. Now the throw is
     /// swallowed in place by the same <c>SafeInvoke</c> contract: one narrated line, the timestamp cleared (each later
     /// link-loss→restore cycle restores exactly once), and the supervisor keeps pinging on the fresh link.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Throwing_LinkRestored_Handler_Is_Swallowed_At_The_Restore_Site()
     {
         var ping = TimeSpan.FromSeconds(1);
@@ -126,8 +126,8 @@ public class MeshNodeReconnectTests
     /// redial loop sat in an unwakeable delay and <see cref="MeshNode.ForceReconnect"/> only disposed a socket that a failed
     /// redial had already nulled. Now the call wakes the backoff: with the supervisor parked in a 4 s wait after two refused
     /// redials, a forced reconnect against a healthy server restores the link at once.</summary>
-    [Fact]
-    public async Task ForceReconnect_Interrupts_The_Backoff()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task ForceReconnect_Interrupts_The_Backoff() // meaningfulness: asserts via outcome wait — restored.Task.WaitAsync throws if ForceReconnect does not interrupt the backoff
     {
         await using var fx = MeshServerFixture.Create();
         using var gate = AcceptGate.Install(fx);
@@ -150,7 +150,7 @@ public class MeshNodeReconnectTests
     /// <summary>Spec #318: a redial hung on a server that accepted but never answers m1 used to block the supervisor for
     /// the whole 10 s register timeout — <see cref="MeshNode.ForceReconnect"/> could not reach the in-flight socket. Now the
     /// call aborts the attempt: it is narrated as a failed attempt, the next one starts at once and restores.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task ForceReconnect_Aborts_A_Hung_Dial()
     {
         await using var fx = MeshServerFixture.Create();
@@ -177,7 +177,7 @@ public class MeshNodeReconnectTests
 
     /// <summary>Spec #318: Android calls <see cref="MeshNode.WakeReconnect"/> on every OnAvailable — including the one at
     /// callback registration and for non-default networks — so on an up link it must be a no-op, never a dropped link.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task WakeReconnect_Leaves_A_Healthy_Link_Alone()
     {
         await using var fx = MeshServerFixture.Create();
@@ -201,7 +201,7 @@ public class MeshNodeReconnectTests
 
     /// <summary>Spec #318: a new network during an outage (Android OnAvailable) skips the rest of the backoff — with the
     /// supervisor parked in a 4 s wait, the wake restores the link at once.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task WakeReconnect_Skips_The_Backoff_When_Down()
     {
         await using var fx = MeshServerFixture.Create();
@@ -236,7 +236,7 @@ public class MeshNodeReconnectTests
     /// <summary>#339: the redial loop's pacing curve — every failed attempt doubles the wait up to the 300 s ceiling. The old 30 s cap
     /// meant a long outage was re-dialled (with the client's full route-repair step) every half-minute forever; the ladder now settles at
     /// one attempt every five minutes, and the wake paths (network change / WakeReconnect / ForceReconnect) still restart it at 1 s.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Redial_Backoff_Doubles_To_The_300s_Ceiling()
     {
         Assert.Equal(300d, ControlPlaneLink.LinkReconnectMaxBackoff.TotalSeconds); // #339: raised from 30 s
@@ -255,7 +255,7 @@ public class MeshNodeReconnectTests
 
     /// <summary>#339: the same ladder in real time — with the server refusing every redial, consecutive attempts must sit at the
     /// doubling backoff (2 s, then 4 s), not at a storm's fixed one-second step.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Redial_Attempts_Pace_With_Doubling_Backoff_While_The_Server_Keeps_Refusing()
     {
         await using var fx = MeshServerFixture.Create();

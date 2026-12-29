@@ -12,7 +12,7 @@ public class ConnectionStateStoreTests
 {
     private static string TempPath() => Path.Combine(Directory.CreateTempSubdirectory("idnet-conn-state-").FullName, "connection-state.json");
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Absent_File_Defaults_To_Nothing_Desired()
     {
         var path = TempPath(); // never written — fresh machine: a restarted client stays idle
@@ -22,7 +22,7 @@ public class ConnectionStateStoreTests
         Assert.Equal("connection-state.json", Path.GetFileName(ConnectionStateStore.DefaultPath)); // the plan's file name, resolved through ConfigPaths like every sibling store
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void MarkConnected_Persists_The_Plan_Shape_At_0600_And_Round_Trips()
     {
         var path = TempPath();
@@ -49,7 +49,7 @@ public class ConnectionStateStoreTests
         Assert.Equal("profile-2", second.ProfileId);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Clear_Resets_Both_Keys_And_Persists_The_Shape()
     {
         var path = TempPath();
@@ -67,7 +67,7 @@ public class ConnectionStateStoreTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Corrupt_File_Falls_Back_To_Defaults_And_The_Next_Save_Repairs_It()
     {
         // Documented behaviour: a corrupt/unreadable file reads as NOTHING desired (a starter must never fire over garbage), and the next save rewrites valid JSON over it.
@@ -85,7 +85,7 @@ public class ConnectionStateStoreTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Unknown_Extra_Keys_Load_Fine()
     {
         var path = TempPath();

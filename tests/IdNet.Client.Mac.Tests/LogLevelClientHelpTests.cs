@@ -7,7 +7,7 @@ namespace IdNet.Tests;
 /// surface in IdNet.Server.Tests; each platform binary's own `--help` is pinned here through its real output.</summary>
 public class LogLevelClientHelpTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Client_Help_Documents_The_Log_Level_Flag_And_Env()
     {
         var (exit, stdout, _) = await RunToExit("idnet-client-mac.dll", ["--help"]);

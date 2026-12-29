@@ -13,7 +13,7 @@ public sealed class AppRoutesTests
     private static RoutingSettings.RuleRecord Row(string id, string app, string action, string? node = null, bool enabled = true) =>
         new(id, "app", app, action, node, enabled);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Rows_Split_Into_Tunnel_Apps_With_Their_Node_And_This_Device_Apps()
     {
         var routes = AppRoutes.FromRules(
@@ -34,7 +34,7 @@ public sealed class AppRoutesTests
         Assert.False(routes.IsEmpty);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void An_App_Listed_Twice_Keeps_Its_First_Row()
     {
         var routes = AppRoutes.FromRules(
@@ -50,7 +50,7 @@ public sealed class AppRoutesTests
         Assert.Equal(["org.example.maps"], routes.LocalApps.ToList());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void No_Apps_Means_Empty_Routes()
     {
         Assert.True(AppRoutes.Empty.IsEmpty);
@@ -61,7 +61,7 @@ public sealed class AppRoutesTests
         Assert.False(AppRoutes.FromRules([Row("r1", "org.example.maps", "local")]).IsEmpty); // "this device" apps alone are routes too
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Connect_Note_Counts_The_Apps_Per_Node_And_This_Device_Apart()
     {
         var routes = AppRoutes.FromRules(

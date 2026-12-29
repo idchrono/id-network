@@ -15,7 +15,7 @@ public class BackupServiceTests
 {
     // ---- create ------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Create_Produces_A_Entry_A_Valid_Archive_And_A_Manifest_Row()
     {
         using var td = new BackupServiceTestSupport.TempDataDir();
@@ -47,7 +47,7 @@ public class BackupServiceTests
         Assert.Equal((info.FileName, info.SizeBytes, info.Sha256), (row.FileName, row.SizeBytes, row.Sha256));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Create_Excludes_The_Backup_Dir_And_Tmp_Files()
     {
         using var td = new BackupServiceTestSupport.TempDataDir();
@@ -64,7 +64,7 @@ public class BackupServiceTests
         Assert.False(files.Keys.Select(System.IO.Path.GetFileName).Contains(first.FileName), "an earlier archive must not be re-archived");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Create_Excludes_Root_Security_Json_But_Archives_Neighbors()
     {
         using var td = new BackupServiceTestSupport.TempDataDir();
@@ -90,7 +90,7 @@ public class BackupServiceTests
         Assert.Equal("unrelated nested file of that name", Encoding.UTF8.GetString(files["sub/security.json"]));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Create_Excludes_Root_Tls_Dir_But_Archives_Nested_Decoy()
     {
         using var td = new BackupServiceTestSupport.TempDataDir();
@@ -121,7 +121,7 @@ public class BackupServiceTests
         Assert.Equal("unrelated nested dir of that name", Encoding.UTF8.GetString(files["sub/tls/note.txt"]));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Create_Excludes_Root_Bundle_Extract_Dir_But_Archives_Nested_Decoy()
     {
         using var td = new BackupServiceTestSupport.TempDataDir();
@@ -168,7 +168,7 @@ public class BackupServiceTests
         Assert.False(Directory.Exists(System.IO.Path.Combine(restored.Path, "bundle-extract")), "the runtime re-creates the extract cache on start");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Create_Excludes_Root_IdNet_Db_Files_But_Archives_Nested_Decoy()
     {
         using var td = new BackupServiceTestSupport.TempDataDir();
@@ -200,7 +200,7 @@ public class BackupServiceTests
         Assert.Equal("unrelated nested file of that name", Encoding.UTF8.GetString(files["sub/idnet.db"]));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Server_Key_Is_Archived_And_A_Restore_Brings_Back_The_Same_Key()
     {
         // plan per-client-keys #17: <data>/server-key.json is the session handshake's server static — every issued
@@ -230,7 +230,7 @@ public class BackupServiceTests
         Assert.Equal(original.Public, reloaded.Public);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Custom_Directory_Outside_The_Data_Dir_Is_Honored()
     {
         using var td = new BackupServiceTestSupport.TempDataDir();
@@ -248,7 +248,7 @@ public class BackupServiceTests
 
     // ---- retention ----------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Retention_Trimmes_The_Oldest_Beyond_Keep()
     {
         using var td = new BackupServiceTestSupport.TempDataDir();
@@ -272,7 +272,7 @@ public class BackupServiceTests
 
     // ---- manifest reconciliation / delete ------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Manifest_Reconciles_With_The_Directory_On_Load()
     {
         using var td = new BackupServiceTestSupport.TempDataDir();
@@ -288,7 +288,7 @@ public class BackupServiceTests
         Assert.DoesNotContain(info.FileName, manifest);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Delete_Only_Exact_Manifest_Entries()
     {
         using var td = new BackupServiceTestSupport.TempDataDir();
@@ -309,7 +309,7 @@ public class BackupServiceTests
 
     // ---- config ------------------------------------------------------------------------------
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(null, 0, null)]
     [InlineData(null, 8761, null)]
     [InlineData(null, null, 0)]
@@ -322,7 +322,7 @@ public class BackupServiceTests
             await Task.Run(() => svc.UpdateConfig(enabled, interval, keep)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Config_Validation_Rejects_Relative_Directory()
     {
         using var td = new BackupServiceTestSupport.TempDataDir();
@@ -330,7 +330,7 @@ public class BackupServiceTests
         Assert.Throws<ArgumentException>(() => svc.UpdateConfig(directory: "relative/backups"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Config_Rejects_A_Directory_Overlapping_The_Data_Dir_And_Leaves_The_File_Alone()
     {
         // spec #315: the operator types a backup dir that would empty every archive (the data dir or a parent). Spec #461
@@ -353,7 +353,7 @@ public class BackupServiceTests
         Assert.Equal(inside, svc.UpdateConfig(directory: inside).Directory);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Create_With_A_Persisted_Data_Dir_As_Backup_Dir_Fails_Before_Writing_Anything()
     {
         // a backups.json written before the rules existed points the backup dir at the data dir itself
@@ -372,7 +372,7 @@ public class BackupServiceTests
         Assert.Empty(svc.List());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Config_Persists_And_Reloads()
     {
         using var td = new BackupServiceTestSupport.TempDataDir();
@@ -383,7 +383,7 @@ public class BackupServiceTests
         Assert.Equal((false, 6, 3), (reloaded.Config.Enabled, reloaded.Config.IntervalHours, reloaded.Config.Keep));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Archive_And_Manifest_Are_Born_0600_And_The_Part_Stream_Is_Created_Tight()
     {
         using var td = new BackupServiceTestSupport.TempDataDir();
@@ -409,7 +409,7 @@ public class BackupServiceTests
 
     // ---- #277: mode fidelity — the archive records what the data dir actually holds ------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Archive_Carries_The_Real_Modes_A_0600_Secret_Stays_0600()
     {
         using var td = new BackupServiceTestSupport.TempDataDir();

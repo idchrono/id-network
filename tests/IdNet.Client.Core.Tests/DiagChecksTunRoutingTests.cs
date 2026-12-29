@@ -23,7 +23,7 @@ public class DiagChecksTunRoutingTests
         7: idnet0    inet 100.64.0.7/16 scope global idnet0\       valid_lft forever preferred_lft forever
         """;
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void LinuxProbe_ParsesAddresses_AndFindsOverlayOnIdnetIface()
     {
         var entries = LinuxProbe.ParseAddresses(LinuxAddrOutput);
@@ -35,7 +35,7 @@ public class DiagChecksTunRoutingTests
         Assert.Equal("100.64.0.7", overlay.Ip.ToString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void LinuxProbe_NoTunInterface_FindsNothing()
     {
         const string noTun = """
@@ -55,7 +55,7 @@ public class DiagChecksTunRoutingTests
         32767:	from all lookup default
         """;
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void LinuxProbe_FullRulePairIsComplete()
     {
         var verdict = LinuxProbe.ParseRules(LinuxRulesHealthy);
@@ -65,7 +65,7 @@ public class DiagChecksTunRoutingTests
         Assert.True(verdict.Complete);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void LinuxProbe_MissingFwmarkRule_Fm2RegressionDetected()
     {
         // The FM2 self-DoS shape: the catch-all drags everything (incl. idnet's own control traffic) into table 200 while
@@ -84,7 +84,7 @@ public class DiagChecksTunRoutingTests
         Assert.False(verdict.Complete);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void LinuxProbe_PerDestinationAndLocalDefaultShapesParse()
     {
         // A per-destination /32 shares the prio-100 slot in local-exit mode and counts as tunnel wiring just the same…
@@ -116,7 +116,7 @@ public class DiagChecksTunRoutingTests
         	nd6 options=201<PERFORMNUD,DAD>
         """;
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void MacProbe_ParsesIndentedIfconfig_AndFindsOverlayUtn()
     {
         var entries = MacProbe.ParseUtnAddresses(MacIfconfigOutput);
@@ -129,7 +129,7 @@ public class DiagChecksTunRoutingTests
         Assert.NotNull(MacProbe.FindOverlayAddress(entries));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void MacProbe_ForeignVpnUtnIsNotTheMesh()
     {
         const string wireguard = """
@@ -150,7 +150,7 @@ public class DiagChecksTunRoutingTests
             interface: en0
         """;
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void MacProbe_RouteGetIndentedOutput_EscapeRouteParsed()
     {
         // FM2 lesson pinned as a fixture: every field is indented — an untrimmed match would never hit on a real mac.
@@ -159,7 +159,7 @@ public class DiagChecksTunRoutingTests
         Assert.Equal("192.168.1.1", MacProbe.ParseField(MacRouteGetPhysical, "gateway"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void MacProbe_RouteGetViaUtn_EscapeRouteGone()
     {
         const string viaTunnel = """
@@ -184,7 +184,7 @@ public class DiagChecksTunRoutingTests
          18           5        1420  connected     idnet
         """;
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void WinProbe_ParsesNetshTable_IncludingSpacedNames()
     {
         var rows = WinProbe.ParseInterfaces(NetshInterfacesOutput);
@@ -197,7 +197,7 @@ public class DiagChecksTunRoutingTests
         Assert.Equal("connected", adapter.State);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void WinProbe_NoIdnetAdapter_FindsNothing()
     {
         const string noTun = """
@@ -210,7 +210,7 @@ public class DiagChecksTunRoutingTests
         Assert.Null(WinProbe.FindTunnelAdapter(WinProbe.ParseInterfaces(noTun)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void WinDnsOverrideState_AbsentFileIsHealthyNothingInstalled()
     {
         var verdict = WinProbe.ParseDnsOverrideState(null);
@@ -219,7 +219,7 @@ public class DiagChecksTunRoutingTests
         Assert.True(verdict.Healthy);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("""{"Adapters":[{"InterfaceIndex":18,"PreviousStaticServers":["8.8.8.8"]}],"MarkerIp":null}""", true)] // plain loopback resolver bind
     [InlineData("""{"Adapters":[{"InterfaceIndex":18,"PreviousStaticServers":null},{"InterfaceIndex":6,"PreviousStaticServers":["9.9.9.9"]}],"MarkerIp":"127.0.0.54"}""", true)] // bind-fallback alias (plan windows-exit-rules-dns-observation)
     [InlineData("""{"Adapters":[],"MarkerIp":"127.0.0.58"}""", true)] // last alias of the chain still recognized
@@ -235,7 +235,7 @@ public class DiagChecksTunRoutingTests
         Assert.Equal(healthy, verdict.Healthy);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void WinDnsOverrideState_AliasDetailNamesTheFallback()
     {
         var verdict = WinProbe.ParseDnsOverrideState("""{"Adapters":[{"InterfaceIndex":18,"PreviousStaticServers":null}],"MarkerIp":"127.0.0.55"}""");
@@ -245,7 +245,7 @@ public class DiagChecksTunRoutingTests
         Assert.Contains("1 adapter(s)", verdict.Detail);
     }
 
-    [Fact] // #420: every record pending — the adapters were absent at Disconnect; nothing points at a dead resolver
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // #420: every record pending — the adapters were absent at Disconnect; nothing points at a dead resolver
     public void WinDnsOverrideState_PendingOnlyFile_Is_Healthy_And_NamesTheAdapters()
     {
         var verdict = WinProbe.ParseDnsOverrideState("""{"Adapters":[{"InterfaceIndex":99,"PreviousStaticServers":["10.9.9.9"],"InterfaceGuid":"{B422DA2F-DB82-469F-A1E0-C8E80002740E}","RestorePending":true},{"InterfaceIndex":98,"PreviousStaticServers":null,"InterfaceGuid":"{0FAB50D5-2A2B-4C7C-9C1D-7E4A0B1C2D3E}","RestorePending":true}],"MarkerIp":null}""");
@@ -258,7 +258,7 @@ public class DiagChecksTunRoutingTests
         Assert.Contains("restored when the adapter returns", verdict.Detail);      // …and the doctor says what happens next
     }
 
-    [Fact] // #420: one live record stands — the regular verdict, not the pending one
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // #420: one live record stands — the regular verdict, not the pending one
     public void WinDnsOverrideState_MixedLiveAndPendingFile_KeepsTheRegularVerdict()
     {
         var verdict = WinProbe.ParseDnsOverrideState("""{"Adapters":[{"InterfaceIndex":18,"PreviousStaticServers":["8.8.8.8"],"InterfaceGuid":"{LIVE}","RestorePending":false},{"InterfaceIndex":99,"PreviousStaticServers":null,"InterfaceGuid":"{PENDING}","RestorePending":true}],"MarkerIp":null}""");
@@ -271,7 +271,7 @@ public class DiagChecksTunRoutingTests
 
     // ---- the probe's single verdict (plan full-tunnel-app-domain-rules) -------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void LinuxRules_FullMode_TunBaseWithAppRule_Passes()
     {
         var rules = LinuxProbe.ParseRules("""
@@ -293,7 +293,7 @@ public class DiagChecksTunRoutingTests
         Assert.Contains("lookup 200 at prio 100", detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void LinuxRules_FullMode_LocalBase_FwmarkOnly_ZeroTunnelRulesYetPasses()
     {
         // "this device" target: no catch-all; per-domain into-tunnel rules appear on demand — their absence is not a fault
@@ -324,7 +324,7 @@ public class DiagChecksTunRoutingTests
         32767:	from all lookup default
         """;
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void LinuxRules_FullMode_AppGroupRules_AreCurrent()
     {
         var rules = LinuxProbe.ParseRules(LinuxRulesAppGroups);
@@ -339,7 +339,7 @@ public class DiagChecksTunRoutingTests
         Assert.DoesNotContain("stale", detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void LinuxRules_FullMode_ThisDeviceRulesAloneAreCurrent_AndTheDirectCarveOutsAreNotThem()
     {
         var onlyLocal = LinuxProbe.ParseRules("""
@@ -354,7 +354,7 @@ public class DiagChecksTunRoutingTests
         Assert.False(carveOutsOnly.LocalAppRuleAtPrio98);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void LinuxRules_FullMode_AppRuleWithoutFwmarkEscape_IsTheFm2Signature()
     {
         var (ok, detail) = LinuxProbe.Assess(LinuxProbe.ParseRules("97:\tfrom all fwmark 0x4945 lookup 200\n"));
@@ -363,7 +363,7 @@ public class DiagChecksTunRoutingTests
         Assert.Contains("FM2 self-loop signature", detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void LinuxRules_RequiresTheFwmarkEscape()
     {
         var pair = LinuxProbe.ParseRules("""
@@ -397,7 +397,7 @@ public class DiagChecksTunRoutingTests
     private static DiagControlStatus Status(bool connected = true, bool fullTunnel = true)
         => new(connected, connected ? "connected" : "idle", true, DateTime.UtcNow.AddSeconds(-3), true, fullTunnel, 42);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task TunRouting_Skip_WhenDisconnected()
     {
         var ctx = new DiagContext { Platform = new FakeProbe(), ControlStatusProvider = () => Status(connected: false) };
@@ -407,7 +407,7 @@ public class DiagChecksTunRoutingTests
         Assert.Contains("not connected", result.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task TunRouting_Skip_WithoutPlatformProbe()
     {
         var bare = await new TunRoutingCheck().RunAsync(DiagContext.Empty, CancellationToken.None);
@@ -419,7 +419,7 @@ public class DiagChecksTunRoutingTests
         Assert.Equal("no diagnostics probe for this platform", noDiag.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task TunRouting_Pass_JoinsBothProbeFacts()
     {
         var ctx = new DiagContext { Platform = new FakeProbe(), ControlStatusProvider = () => Status() };
@@ -431,7 +431,7 @@ public class DiagChecksTunRoutingTests
         Assert.Null(result.Hint);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task TunRouting_Fail_MissingTunOnLinux_HintsCapNetAdmin_AndCleanupForNothingInstalled()
     {
         var ctx = new DiagContext { Platform = new FakeProbe { TunOk = false, RouteOk = false }, ControlStatusProvider = () => Status() };
@@ -442,7 +442,7 @@ public class DiagChecksTunRoutingTests
         Assert.Contains("cleanup-routing", result.Hint);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task TunRouting_Fail_RoutingMissingUnderFullTunnel_GatesWithPerOsCleanupCommand()
     {
         var linux = await new TunRoutingCheck().RunAsync(
@@ -456,7 +456,7 @@ public class DiagChecksTunRoutingTests
         Assert.Contains("idnet-client-mac cleanup-routing", mac.Hint);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task TunRouting_Warn_RoutingAbsentOutsideFullTunnel_NotGating()
     {
         // A mesh-only / local-default session legitimately lacks the global rules — failing would gate DataPlane on state that was never supposed to exist.
@@ -467,7 +467,7 @@ public class DiagChecksTunRoutingTests
         Assert.Contains("full tunnel not active", result.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task TunRouting_GateFail_BlocksHigherLayersViaRunner()
     {
         var runner = new DiagRunner([new TunRoutingCheck(), new DataPlaneHealthCheck()]);
@@ -482,7 +482,7 @@ public class DiagChecksTunRoutingTests
         Assert.Contains("blocked by failed gate 'tun-routing'", health.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task TunRouting_EscapeSignature_Visible_Even_WhenServerTcpGateFailed()
     {
         // #177 (the incident): server-tcp failing with ENETUNREACH used to skip tun-routing — the one check whose via-utun

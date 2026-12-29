@@ -25,7 +25,7 @@ public sealed class AndroidDnsObservationTests
     private static readonly IPAddress Unlisted = IPAddress.Parse("203.0.113.9");
     private static readonly IPAddress DohPin = IPAddress.Parse("203.0.113.53");
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Announced_Sink_Records_And_A_Block_Row_Refuses_The_Named_Ip()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -65,7 +65,7 @@ public sealed class AndroidDnsObservationTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task System_Mode_Session_Reports_Observation_Inert_For_Its_Block_Rows()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));

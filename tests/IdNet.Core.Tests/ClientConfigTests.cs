@@ -13,7 +13,7 @@ public class ClientConfigTests
     private const string Key32 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"; // 32 bytes hex
     private const string ServerPub = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"; // the server's 32-byte static public key, hex
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Round_Trip_Preserves_All_Fields()
     {
         var cfg = new ClientConfig
@@ -37,7 +37,7 @@ public class ClientConfigTests
         Assert.Equal(Key32, back.NodeKeyHex);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Per_Client_Node_Key_Round_Trips_And_Rebuilds_Identity()
     {
         // The Android import (plan SPLIT T8) does exactly this: ClientConfig.Parse -> NodeKeyHex -> KeyPair.FromPrivate.
@@ -59,7 +59,7 @@ public class ClientConfigTests
         Assert.Equal(kp.Public.ToHex(), rebuilt.Public.ToHex());                 // same pubkey -> the session handshake proves the record's key
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void KeyPair_Save_Is_Atomic_Round_Trips_And_Leaves_No_Tmp()
     {
         // Plan container-deploy (backups prerequisite): the exit gateway's key lives in the data dir — a crash
@@ -80,7 +80,7 @@ public class ClientConfigTests
         finally { Directory.Delete(dir, recursive: true); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void KeyPair_Save_Is_0600_And_Load_Rejects_Wrong_Length_Or_Mismatched_Halves()
     {
         // #270: the gateway identity is a secret file — 0600 from birth (secrets-at-rest.md), and a corrupt file must
@@ -110,14 +110,14 @@ public class ClientConfigTests
         finally { Directory.Delete(dir, recursive: true); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Defaults_Applied_When_Omitted_And_Unknown_Fields_Ignored() // older clients must read newer server output
     {
         var back = ClientConfig.Parse("""{"server":"h","serverPubHex":"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210","nodeKeyHex":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","clientId":"c-1","network":"default","futureField":42}""");
         Assert.Equal((7443, 7443), (back.TcpPort, back.UdpPort));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Legacy_PskHex_Is_Ignored_On_Parse_And_Never_Emitted()
     {
         // Plan per-client-keys #17: the network PSK is gone. A pre-#17 config still carrying "pskHex" parses (the field is
@@ -128,7 +128,7 @@ public class ClientConfigTests
         Assert.ThrowsAny<Exception>(() => ClientConfig.Parse($$"""{"server":"h","pskHex":"aa","nodeKeyHex":"{{Key32}}","clientId":"c-1","network":"default"}"""));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Old_Dns_Field_Is_Ignored_On_Parse_And_Never_Emitted()
     {
         // Plan server-controlled-dns: the config carries no DNS settings anymore. Old configs that still carry
@@ -139,7 +139,7 @@ public class ClientConfigTests
         Assert.DoesNotContain("dns", back.ToJson());
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("{}")]                    // no server
     [InlineData("""{"server":"h","serverPubHex":"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210","nodeKeyHex":"zz","clientId":"c-1","network":"default"}""")] // garbage hex must fail at parse time, not connect time
     [InlineData("""{"server":"h","serverPubHex":"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210","clientId":"c-1","network":"default"}""")] // no nodeKeyHex
@@ -149,7 +149,7 @@ public class ClientConfigTests
 
     // Plan per-client-keys #17: serverPubHex is the remote static of the session handshake — a config without a valid
     // 32-byte key could never connect, so it is refused at import time with a readable reason.
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(null)]                                                                   // missing
     [InlineData("")]                                                                     // empty
     [InlineData("zz")]                                                                   // not hex
@@ -168,7 +168,7 @@ public class ClientConfigTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Valid_ServerPubHex_Round_Trips_On_The_Wire()
     {
         var json = new ClientConfig { Server = "h", ServerPubHex = ServerPub, Network = "default", ClientId = "c-1", NodeKeyHex = Key32 }.ToJson();
@@ -176,13 +176,13 @@ public class ClientConfigTests
         Assert.Equal(ServerPub, ClientConfig.Parse(json).ServerPubHex);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Compact_Output_Is_Single_Line() // pasted into the Android dialog / QR codes — no newlines allowed
         => Assert.DoesNotContain('\n', new ClientConfig { Server = "h", ServerPubHex = ServerPub, Network = "default", ClientId = "c-1", NodeKeyHex = Key32 }.ToJson());
 
     // ---- downloadsUrl removed (plan #38): v1 configs minted by a #28 server still carry it ------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void V1_Config_With_DownloadsUrl_Parses_And_The_Field_Is_Dropped()
     {
         var back = ClientConfig.Parse($$"""{"server":"h","serverPubHex":"{{ServerPub}}","name":"home","downloadsUrl":"https://id.example.com/downloads/","nodeKeyHex":"{{Key32}}","clientId":"c-1","network":"default"}""");
@@ -192,7 +192,7 @@ public class ClientConfigTests
 
     // ---- updateSignPublicHex (spec #210, retired by spec #461): an old server's key is ignored, never emitted ------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void An_Old_Servers_UpdateSignPublicHex_Parses_And_Is_Never_Emitted()
     {
         const string Hex = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
@@ -267,7 +267,7 @@ public class ClientConfigTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fetch_Absolute_Config_Url_Parses_The_Body()
     {
         using var s = new LoopbackServer(_ => (200, JoinCfgJson()));
@@ -277,7 +277,7 @@ public class ClientConfigTests
         Assert.Contains("/cfg.json", s.RequestPaths);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fetch_Bare_Join_Page_Link_Appends_Config()
     {
         using var s = new LoopbackServer(p => p == "/join/AbCdef1234567890123456/config" ? (200, JoinCfgJson()) : (404, "{}"));
@@ -286,7 +286,7 @@ public class ClientConfigTests
         Assert.Contains("/join/AbCdef1234567890123456/config", s.RequestPaths); // the /config suffix was added client-side
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fetch_404_Maps_To_The_Link_Gone_Message()
     {
         using var s = new LoopbackServer(_ => (404, """{"error":"the join link has expired"}"""));
@@ -294,7 +294,7 @@ public class ClientConfigTests
         Assert.Equal(FetchMessage_404, ex.Message);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fetch_Other_Non200_Gets_A_Readable_Error()
     {
         using var s = new LoopbackServer(_ => (500, "boom"));
@@ -302,14 +302,14 @@ public class ClientConfigTests
         Assert.Contains("HTTP 500", ex.Message);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fetch_Rejects_A_Malformed_Body()
     {
         using var s = new LoopbackServer(_ => (200, "{ not json"));
         await Assert.ThrowsAsync<ArgumentException>(() => ClientConfig.FetchAsync(s.Prefix + "join/x"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fetch_Times_Out_When_The_Server_Hangs()
     {
         using var s = new LoopbackServer(_ => { Thread.Sleep(800); return (200, JoinCfgJson()); });
@@ -318,7 +318,7 @@ public class ClientConfigTests
         Assert.Contains("timed out", ex.Message);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("http://h:8787/join/abc", "http://h:8787/join/abc/config")]       // bare join page -> its config endpoint
     [InlineData("http://h:8787/join/abc/", "http://h:8787/join/abc/config")]       // trailing slash is harmless
     [InlineData("http://h:8787/join/abc/config", "http://h:8787/join/abc/config")] // direct config url passes through
@@ -326,7 +326,7 @@ public class ClientConfigTests
     public void NormalizeJoinUrl_Rewrites_Bare_Join_Pages(string url, string expected)
         => Assert.Equal(expected, ClientConfig.NormalizeJoinUrl(url).ToString());
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("")]
     [InlineData("ftp://h/x")]
     [InlineData("localhost:8787/join/abc")] // no scheme — the dispatch happens in the CLI, not here
@@ -334,7 +334,7 @@ public class ClientConfigTests
     public void NormalizeJoinUrl_Rejects_Non_Http_Urls(string url)
         => Assert.Throws<ArgumentException>(() => ClientConfig.NormalizeJoinUrl(url));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fetch_Other_Non200_Redacts_The_Join_Token()
     {
         const string token = "AbCdef1234567890123456"; // #211: a fetch failure may name the host, never the token
@@ -345,7 +345,7 @@ public class ClientConfigTests
         Assert.DoesNotContain(token, ex.Message); // …without re-leaking the credential it failed on
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fetch_Timeout_Redacts_The_Join_Token()
     {
         const string token = "AbCdef1234567890123456";
@@ -357,7 +357,7 @@ public class ClientConfigTests
         Assert.DoesNotContain(token, ex.Message);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("http://h:8787/join/abc/config", "http://h:8787/join/<redacted>/config")] // the normalized join config url
     [InlineData("http://h:8787/join/abc", "http://h:8787/join/<redacted>")]               // bare page link (never sent, same helper)
     [InlineData("http://h:8787/cfg.json", "http://h:8787/cfg.json")]                       // non-join urls pass through
@@ -366,7 +366,7 @@ public class ClientConfigTests
 
     // ---- #220 transport guard: plain http only to a private destination (IpPrivacy matrix + FetchAsync refusal) ----
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("127.0.0.1", true)]
     [InlineData("127.9.9.9", true)]                                                       // the whole /8, not just .1
     [InlineData("10.0.0.1", true)]
@@ -396,7 +396,7 @@ public class ClientConfigTests
     public void IpPrivacy_Matrix(string host, bool expected)
         => Assert.Equal(expected, IpPrivacy.IsPrivateHost(host));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fetch_Plain_Http_To_Public_Ip_Is_Refused_Before_Any_Request()
     {
         const string token = "AbCdef1234567890123456";
@@ -408,7 +408,7 @@ public class ClientConfigTests
         // the ArgumentException is the proof no request was attempted: a sent request can only fail as a connect error.
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fetch_Plain_Http_Hostname_Is_Refused_Without_Dns()
     {
         // the guard consults only the literal: the outcome is its own sentence, not a name-resolution error —
@@ -417,14 +417,14 @@ public class ClientConfigTests
         Assert.StartsWith(ClientConfig.InsecureHttpPrefix, ex.Message, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fetch_Scheme_Case_Does_Not_Leak_Past_The_Guard()
     {
         var ex = await Assert.ThrowsAsync<ArgumentException>(() => ClientConfig.FetchAsync("HTTP://203.0.113.10:8787/join/tok/config"));
         Assert.StartsWith(ClientConfig.InsecureHttpPrefix, ex.Message, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fetch_Private_Http_And_The_Override_Keep_Working_As_Today()
     {
         using var s = new LoopbackServer(_ => (200, JoinCfgJson()));
@@ -432,7 +432,7 @@ public class ClientConfigTests
         Assert.Equal("c-abc123", (await ClientConfig.FetchAsync(s.Prefix + "cfg.json", allowInsecureHttp: true)).ClientId); // override: fetches anyway
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fetch_Https_Skips_The_Guard_And_Reaches_The_Network()
     {
         // closed loopback port under https://: the request IS built — a connect error, never the guard sentence (AC6).
@@ -440,7 +440,7 @@ public class ClientConfigTests
         Assert.DoesNotContain(ClientConfig.InsecureHttpPrefix, ex.Message, StringComparison.Ordinal);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("/etc/idnet/config.json", false)]     // a file path is not a url at all
     [InlineData("https://203.0.113.10/join/tok", false)] // https never warns
     [InlineData("http://100.64.0.1:8787/join/tok", false)] // overlay http is allowed — nothing to warn about

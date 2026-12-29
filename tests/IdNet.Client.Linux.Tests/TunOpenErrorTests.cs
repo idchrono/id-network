@@ -9,7 +9,7 @@ namespace IdNet.Tests;
 /// genuinely missing /dev/net/tun needs a module-less host, so that end-to-end case is a manual check.</summary>
 public class TunOpenErrorTests
 {
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(2)]   // ENOENT — /dev/net/tun node absent: module (and with it the node) never loaded
     [InlineData(19)]  // ENODEV — module present once but not loaded
     public void MissingDeviceOrModule_PointsAtModprobeTun_NotRoot(int errno)
@@ -20,7 +20,7 @@ public class TunOpenErrorTests
         Assert.DoesNotContain("root", msg);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(1, "root")]         // EPERM — no privilege for the TUN ioctl
     [InlineData(13, "permission")]  // EACCES — device node mode denies access
     public void PermissionErrno_StillNamesItsCause(int errno, string expected)
@@ -28,7 +28,7 @@ public class TunOpenErrorTests
         Assert.Contains(expected, LinuxTun.Describe(errno));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void CreateTun_ReportsTheErrnoTranslatedHint_NotTheBlanketRootSuffix()
     {
         if (!OperatingSystem.IsLinux()) { return; } // real Linux platform integration; the suite also runs elsewhere

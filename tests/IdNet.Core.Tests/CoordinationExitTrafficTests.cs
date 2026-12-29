@@ -10,7 +10,7 @@ namespace IdNet.Tests;
 /// raced and lost counts; every concurrent increment must land.</summary>
 public class CoordinationExitTrafficTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Concurrent_Accounting_On_One_Exit_Key_Accumulates_Without_Loss()
     {
         await using var fx = MeshServerFixture.Create();

@@ -9,7 +9,7 @@ public class SystemDnsDetectionTests
 {
     // ---- Windows: interface filter ------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Windows_Filter_Keeps_Up_Interfaces_Plain_Servers_In_Order()
     {
         var servers = WindowsSystemDns.Filter(
@@ -22,7 +22,7 @@ public class SystemDnsDetectionTests
             servers.Select(s => (s.Address, s.Source)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Windows_Filter_Without_Usable_Servers_Is_Empty() =>
         Assert.Empty(WindowsSystemDns.Filter([("Loopback Pseudo-Interface 1", true, ["127.0.0.1", "::1"]), ("TAP", true, ["0.0.0.0"])]));
 }

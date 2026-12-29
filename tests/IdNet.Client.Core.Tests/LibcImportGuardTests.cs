@@ -7,7 +7,7 @@ namespace IdNet.Tests;
 /// invoked per owning assembly.</summary>
 public sealed class LibcImportGuardTests
 {
-    [Fact]
-    public void Every_Libc_Import_Resolves_To_A_Real_Export() =>
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void Every_Libc_Import_Resolves_To_A_Real_Export() => // meaningfulness: asserts via LibcImportGuard.Assert_AllImportsResolveToRealExports
         LibcImportGuard.Assert_AllImportsResolveToRealExports(typeof(SelfInstall));
 }

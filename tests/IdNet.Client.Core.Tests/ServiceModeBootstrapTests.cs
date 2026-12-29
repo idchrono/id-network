@@ -40,7 +40,7 @@ public sealed class ServiceModeBootstrapTests : IDisposable
 
     /// <summary>First boot (today's behavior, preserved): an empty store imports --config, activates the profile and
     /// connects — the #148 drain still first, before the connect reaches the kernel.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task First_Boot_With_An_Empty_Store_Imports_Connects_And_Drains_First()
     {
         ConfigPaths.OverrideDirectory = _dir;
@@ -60,7 +60,7 @@ public sealed class ServiceModeBootstrapTests : IDisposable
     /// <summary>The issue's repro: the old profile was deleted, the store holds a DIFFERENT one, the unit still carries
     /// --config naming the deleted identity. A restart (self-update, crash, reboot) must not re-import it: profiles.json
     /// stays byte-identical, nothing dials — the skip proven by state (platform + store), #279.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Restart_With_A_Non_Empty_Store_Never_Reimports_The_Deleted_Profile()
     {
         ConfigPaths.OverrideDirectory = _dir;
@@ -78,7 +78,7 @@ public sealed class ServiceModeBootstrapTests : IDisposable
 
     /// <summary>No churn for kept profiles: the store holds the --config profile itself plus another one that is active —
     /// a restart adds no duplicate, renames nothing and does not steal the selection back to the config's profile.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Restart_With_The_Config_Profile_Kept_Sees_No_Churn()
     {
         ConfigPaths.OverrideDirectory = _dir;
@@ -99,7 +99,7 @@ public sealed class ServiceModeBootstrapTests : IDisposable
     /// <summary>Reconnect still works after the fix: the store holds the profile and a standing desire, --config is still
     /// on the unit — the import is skipped but the desired-state restore dials with the STORED profile (and keeps the
     /// desire for the next start, whatever this attempt's later outcome).</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Restart_With_A_Standing_Desire_Restores_From_The_Store()
     {
         ConfigPaths.OverrideDirectory = _dir;
@@ -123,7 +123,7 @@ public sealed class ServiceModeBootstrapTests : IDisposable
 
     /// <summary>#277: the import that consumes the join token also scrubs the artifact that carried it — the first boot
     /// (empty store) must hand the platform exactly one scrub; the token is one-time, a standing artifact must not keep it.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task First_Boot_Scrubs_The_One_Time_Bootstrap_Arg_From_The_Service_Artifact()
     {
         ConfigPaths.OverrideDirectory = _dir;
@@ -139,7 +139,7 @@ public sealed class ServiceModeBootstrapTests : IDisposable
     /// <summary>#277: nothing scrubs on a skipped re-import (store authoritative) — no write, no daemon-reload churn.
     /// (Kept apart from the corrupt-config case on purpose: that one exits 2 through the single-instance gate without
     /// the graceful teardown, so it runs below with the documented inert-channel opt-in and a fresh empty store.)</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Skipped_Reimport_Never_Scrubs()
     {
         ConfigPaths.OverrideDirectory = _dir;
@@ -156,7 +156,7 @@ public sealed class ServiceModeBootstrapTests : IDisposable
 
     /// <summary>#277: a broken <c>--config</c> exits before any import consumed a token — the artifact must keep its
     /// (still unburned) argument: the scrub belongs to the successful import, never to a failed fetch or parse.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Broken_Bootstrap_Config_Exits_2_And_Never_Scrubs()
     {
         ConfigPaths.OverrideDirectory = _dir;

@@ -35,7 +35,7 @@ public sealed class RouteTracerTests
 
     // ---- ok / fallthrough / mismatch --------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Domain_Row_To_An_Online_Gateway_Predicts_And_Observes_That_Gateway()
     {
         var host = TraceFakeHost.DomainRowToX();
@@ -62,7 +62,7 @@ public sealed class RouteTracerTests
         Assert.All(trace.Hops, h => Assert.Equal("pass", h.Status));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task An_Offline_Row_Gateway_Falls_Through_To_The_Tail_And_The_Exit_Hop_Warns()
     {
         var host = TraceFakeHost.DomainRowToX();
@@ -83,7 +83,7 @@ public sealed class RouteTracerTests
         Assert.Contains("fallback amsterdam", exit.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Engine_Sending_Elsewhere_Is_A_Problem_Naming_Both_Nodes_And_Sources()
     {
         var host = TraceFakeHost.DomainRowToX();
@@ -100,7 +100,7 @@ public sealed class RouteTracerTests
 
     // ---- spec #312: observation honesty ------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Domain_Row_With_Observation_Not_Proven_Is_A_Problem_Naming_Dns_Observation()
     {
         var host = TraceFakeHost.DomainRowToX(); // an enabled domain → gateway row to an online gateway
@@ -120,7 +120,7 @@ public sealed class RouteTracerTests
         Assert.Contains("DNS observation is not proven", trace.Hops.Single(h => h.Kind == "rule").Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Domain_Row_Matched_Only_By_The_Traces_Own_Lookup_Warns_The_Rule_And_Exit_Hops()
     {
         var host = TraceFakeHost.DomainRowToX();
@@ -139,7 +139,7 @@ public sealed class RouteTracerTests
         Assert.Equal("pass", trace.Hops.Single(h => h.Kind == "layer").Status); // the flow itself was fine
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task An_Observation_Older_Than_The_Map_Ttl_Is_Not_Evidence_Of_A_Map_Before_The_Trace()
     {
         var host = TraceFakeHost.DomainRowToX();
@@ -155,7 +155,7 @@ public sealed class RouteTracerTests
         Assert.Equal("warn", trace.Hops.Single(h => h.Kind == "rule").Status);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Without_A_Domain_Row_Observation_Not_Being_Proven_Is_Not_A_Problem()
     {
         var host = TraceFakeHost.LocalIpRow();
@@ -169,7 +169,7 @@ public sealed class RouteTracerTests
 
     // ---- kernel layer -----------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Leading_Local_Row_Is_Kernel_Local_And_Ok_When_The_Engine_Never_Sees_The_Flow()
     {
         var host = TraceFakeHost.LocalIpRow();
@@ -182,7 +182,7 @@ public sealed class RouteTracerTests
         Assert.Equal("this device", trace.Hops.Single(h => h.Kind == "exit").Label);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Local_Carve_The_Flow_Bypasses_Is_A_Problem()
     {
         var host = TraceFakeHost.LocalIpRow();
@@ -195,7 +195,7 @@ public sealed class RouteTracerTests
         Assert.Equal("fail", trace.Hops.Single(h => h.Kind == "layer").Status);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Prefix_Carved_Destination_Rides_Its_Row_Without_A_False_Local_Carve_Mismatch()
     {
         // Issue #622 Q1: under the LOCAL base an ip→gateway row's CIDR rides the tunnel as a PREFIX rule — the
@@ -222,7 +222,7 @@ public sealed class RouteTracerTests
 
     // ---- probe answers ----------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Destination_That_Never_Answers_Is_A_No_Answer_Problem()
     {
         var host = TraceFakeHost.DomainRowToX();
@@ -235,7 +235,7 @@ public sealed class RouteTracerTests
         Assert.Equal("fail", trace.Hops.Single(h => h.Kind == "destination").Status);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(404)]
     [InlineData(503)]
     [InlineData(418)]
@@ -251,7 +251,7 @@ public sealed class RouteTracerTests
         Assert.Equal(TraceVerdict.Ok, trace.Verdict.Status);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Redirect_Is_An_Answer_Not_Followed_With_Its_Location_Reported()
     {
         var host = TraceFakeHost.DomainRowToX();
@@ -268,7 +268,7 @@ public sealed class RouteTracerTests
 
     // ---- DNS ----------------------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Of_Several_A_Records_The_First_Is_Probed_And_All_Are_Listed()
     {
         var host = TraceFakeHost.DomainRowToX();
@@ -286,7 +286,7 @@ public sealed class RouteTracerTests
         Assert.Equal(["www.example.com"], trace.Dns.ObservedDomains);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Host_With_No_A_Record_Is_A_Problem_And_Nothing_Is_Sent()
     {
         var host = TraceFakeHost.DomainRowToX();
@@ -302,7 +302,7 @@ public sealed class RouteTracerTests
         Assert.Null(host.ArmedFor);   // no tap armed
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task An_Ipv6_Only_Os_Answer_Lists_The_Address_But_Probes_Nothing()
     {
         var host = TraceFakeHost.DomainRowToX();
@@ -317,7 +317,7 @@ public sealed class RouteTracerTests
         Assert.Equal(0, probe.Runs);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Dns_Failure_Is_A_Problem()
     {
         var host = TraceFakeHost.DomainRowToX();
@@ -330,7 +330,7 @@ public sealed class RouteTracerTests
         Assert.Equal(0, probe.Runs);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Forwarding_Names_The_Answering_Entry_And_A_Repeat_Within_The_Ttl_Comes_From_Cache()
     {
         var host = TraceFakeHost.DomainRowToX();
@@ -351,7 +351,7 @@ public sealed class RouteTracerTests
         Assert.Equal(0, host.SystemLookups);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Zone_Only_Session_Resolver_Falls_Back_To_The_Os_Resolver()
     {
         var host = TraceFakeHost.DomainRowToX();
@@ -364,7 +364,7 @@ public sealed class RouteTracerTests
         Assert.Contains(trace.Predicted.Steps, s => s.Outcome == RouteTracer.DomainRowsInert);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task System_Mode_Resolves_Through_The_Os_And_States_Domain_Rows_Are_Inert()
     {
         var host = TraceFakeHost.DomainRowToX();
@@ -378,7 +378,7 @@ public sealed class RouteTracerTests
         Assert.Equal(0, host.SessionLookups);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Mesh_Name_Resolves_Through_The_Mesh_Directory_And_Takes_The_Mesh_Path()
     {
         var host = TraceFakeHost.DomainRowToX();
@@ -399,7 +399,7 @@ public sealed class RouteTracerTests
 
     // ---- block --------------------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Predicted_Block_The_Engine_Refuses_Is_Blocked_Not_A_Problem()
     {
         var host = TraceFakeHost.DomainRowToX();
@@ -416,7 +416,7 @@ public sealed class RouteTracerTests
 
     // ---- table changed / progress -------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Table_Edited_During_The_Trace_Is_A_Problem_Named_As_Such()
     {
         var host = TraceFakeHost.DomainRowToX();
@@ -429,7 +429,7 @@ public sealed class RouteTracerTests
         Assert.Equal(TraceVerdict.Problem, trace.Verdict.Status);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Progress_Reports_Every_Step_In_Order()
     {
         var progress = new List<(string, string)>();
@@ -442,7 +442,7 @@ public sealed class RouteTracerTests
 
     // ---- refusals -----------------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Disconnected_Session_Is_Refused()
     {
         var host = TraceFakeHost.DomainRowToX();
@@ -453,7 +453,7 @@ public sealed class RouteTracerTests
         Assert.Equal(RouteTracer.ConnectFirst, outcome.Refused);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task An_Exit_Node_Session_Is_Refused()
     {
         var host = TraceFakeHost.DomainRowToX();
@@ -465,7 +465,7 @@ public sealed class RouteTracerTests
         Assert.Equal(0, probe.Runs);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Host_Without_The_Desktop_Seam_Is_Refused()
     {
         var host = TraceFakeHost.DomainRowToX();
@@ -475,7 +475,7 @@ public sealed class RouteTracerTests
         Assert.Equal("route trace is desktop-only", outcome.Refused);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Second_Trace_While_One_Runs_Is_Refused_And_The_First_Completes()
     {
         var host = TraceFakeHost.DomainRowToX();
@@ -495,7 +495,7 @@ public sealed class RouteTracerTests
 
     // ---- the real HTTP probe, against a loopback listener -------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Http_Probe_Binds_Its_Port_Before_Connecting_And_Reports_A_Redirect_Without_Following_It()
     {
         using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
@@ -538,7 +538,7 @@ public sealed class RouteTracerTests
 
     // ---- the URL ------------------------------------------------------------------------------------------------------
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("https://example.com", "https", "example.com", 443, "/")]
     [InlineData("http://Example.COM/a/b", "http", "example.com", 80, "/a/b")]
     [InlineData("https://example.com:8443/x?y=1", "https", "example.com", 8443, "/x")]
@@ -549,7 +549,7 @@ public sealed class RouteTracerTests
         Assert.Equal((scheme, host, port, path), (t.Scheme, t.Host, t.Port, t.Path));
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(null, RouteTraceTarget.ErrEnterUrl)]
     [InlineData("", RouteTraceTarget.ErrEnterUrl)]
     [InlineData("example.com", RouteTraceTarget.ErrEnterUrl)]
@@ -563,7 +563,7 @@ public sealed class RouteTracerTests
         Assert.Equal(error, why);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Display_Form_Elides_Query_Values()
     {
         var t = Url("https://example.com/search?q=secret-term&token=abc123#frag");
@@ -571,7 +571,7 @@ public sealed class RouteTracerTests
         Assert.Equal("?q=secret-term&token=abc123", t.Query); // the probe still requests the URL as typed
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Bare_Query_Token_Is_Elided_In_The_Display_Form()
     {
         var t = Url("https://example.com/dl?AbCdEf123&v=2");
@@ -581,7 +581,7 @@ public sealed class RouteTracerTests
 
     // ---- the production trace host's system-DNS naming -------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Trace_Host_Names_A_Detected_Server_At_Its_Own_Port_When_It_Is_Not_The_Default()
     {
         // Spec #619 F6: the OpenWrt `system` expansion returns the operator's dnsmasq upstreams — 127.0.0.1#5053 and

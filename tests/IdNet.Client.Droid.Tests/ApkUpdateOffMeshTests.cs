@@ -34,7 +34,7 @@ public class ApkUpdateOffMeshTests
 
     // ---- offer selection (manifest → this app's APK offer) ---------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Newer_Android_Artifact_Becomes_An_Offer_At_The_Deploy_Layout_Url()
     {
         const string sha = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
@@ -51,7 +51,7 @@ public class ApkUpdateOffMeshTests
         Assert.Equal($"{Base}/{Newer}/idnet-client-android.apk", noSlash!.Url);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Offer_Carries_The_Manifest_Declared_Artifact_Size()
     {
         // spec #278: UpdateFlow's download cap holds the stream to Size + margin — selection must carry the number.
@@ -63,7 +63,7 @@ public class ApkUpdateOffMeshTests
         Assert.Equal(0, ApkUpdate.SelectOfferFromManifest(Manifest(Newer, (Newer, [Android(Newer)])), Base, Current)!.Size); // a manifest without Size → 0 = uncapped
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Manifest_Names_The_File_As_Published()
     {
         // Unlike an announcement (fixed name from the deploy contract), a manifest lists each release's file explicitly — selection honors it.
@@ -72,7 +72,7 @@ public class ApkUpdateOffMeshTests
         Assert.Equal($"{Base}/{Newer}/sub/idnet-android-debug.apk", offer!.Url);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Equal_Older_No_Android_Entry_Or_Blank_Root_Stays_Silently_Up_To_Date()
     {
         Assert.Null(ApkUpdate.SelectOfferFromManifest(Manifest(Newer, (Newer, [Android(Newer)])), null, Current));       // nowhere to download from
@@ -87,7 +87,7 @@ public class ApkUpdateOffMeshTests
         Assert.NotNull(dev);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Malformed_Documents_Answer_Null_And_Never_Throw()
     {
         foreach (var garbage in new string?[] { null, "", "   ", "{", "<html><body>502 Bad Gateway</body></html>", "\"a string\"", "[]", "{}", "{\"versions\": \"nope\"}" })
@@ -96,7 +96,7 @@ public class ApkUpdateOffMeshTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Marker_Takes_No_Part_And_The_Newest_Android_Artifact_Is_Offered()
     {
         const string middle = "2098.01.01.000000";
@@ -117,7 +117,7 @@ public class ApkUpdateOffMeshTests
         Assert.Equal($"{Base}/{middle}/idnet-client-android.apk", offer.Url); // the download URL follows the OFFERED version's dir
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Retained_Older_Apk_Contradicts_The_Newer_Announcement_Strictly()
     {
         // #210 replaced the #38 "accepted gap": on a root the announcement vouches for, binding is STRICT — an offer read from an
@@ -145,7 +145,7 @@ public class ApkUpdateOffMeshTests
 
     // ---- announcement hash cross-check (the connected server's http source vs its own announcement) -------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Connected_Servers_Http_Source_Is_Cross_Checked_Against_The_Announced_Android_Hash()
     {
         var real = Sha(ApkBytes);
@@ -173,7 +173,7 @@ public class ApkUpdateOffMeshTests
 
     // ---- hash verification (a manifest offer's own hash gates the download) ---------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Manifest_Offer_Verifies_The_Download_Against_The_Manifest_Hash()
     {
         var real = Manifest(Newer, (Newer, [new DownloadArtifact { Platform = "android", File = ApkUpdate.ApkFileName, Sha256 = Sha(ApkBytes) }]));

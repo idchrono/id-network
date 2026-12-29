@@ -25,7 +25,7 @@ public sealed class ControlLinkLossOverlayTests
     /// <summary>AC: link lost in a live session ⇒ the next <c>GET /api/state</c> says "control link lost — reconnecting (attempt 1)…",
     /// a state frame goes out on the loss, each later redial emits another frame with the increased N — and the server coming back
     /// returns the hero to "connected — &lt;ip&gt;" with a frame of its own (no stuck overlay, no frozen card).</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Control_Link_Loss_Overlays_Status_Renders_Every_Redial_And_Restore_Clears_It()
     {
         using var fx = new Fixture();
@@ -72,7 +72,7 @@ public sealed class ControlLinkLossOverlayTests
 
     /// <summary>The link loop numbers its redials across the node's life; the card numbers them per OUTAGE — otherwise the second flap
     /// of a session would open at "attempt 3" and its ladder would look like a storm already in progress.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Second_Flap_In_The_Same_Session_Numbers_Its_Redials_From_One_Again()
     {
         using var fx = new Fixture();
@@ -105,7 +105,7 @@ public sealed class ControlLinkLossOverlayTests
     /// a restore" (<c>ControlPlaneLink</c>). So the hero's always-clickable Disconnect (#196) pressed during a flap used to leave a
     /// frozen false "control link lost — reconnecting (attempt N)…" on the NEXT, perfectly healthy session — the same lying-hero class
     /// as the original incident. The overlay belongs to its session: a new connect installs over a cleared one.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Disconnect_During_A_Flap_Leaves_No_Overlay_On_The_Next_Session()
     {
         using var fx = new Fixture();

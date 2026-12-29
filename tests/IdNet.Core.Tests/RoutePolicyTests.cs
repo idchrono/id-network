@@ -36,7 +36,7 @@ public class RoutePolicyTests
         ],
         null);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Effective_Answers_Local_Gateway_Block_From_One_Table()
     {
         var p = SpecTable();
@@ -53,7 +53,7 @@ public class RoutePolicyTests
         Assert.Equal(2, b.RowIndex);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Effective_Falls_To_Default_No_Row_Index()
     {
         Assert.Equal(RouteActionKind.Auto, new RoutePolicy([], null).Effective(RouteQuery.ForStateRead()).Kind);
@@ -65,7 +65,7 @@ public class RoutePolicyTests
         Assert.Null(d.RowIndex); // the default is not a row
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void File_Order_Is_The_Policy_Both_Ways()
     {
         var blockFirst = new RoutePolicy(
@@ -85,7 +85,7 @@ public class RoutePolicyTests
         Assert.Equal(RouteActionKind.Gateway, appFirst.Effective(RouteQuery.ForPacket(Ip("1.2.3.4"), Firefox, ["ads.example.com"])).Kind);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Matches_Returns_Every_Hit_In_File_Order_Without_Default()
     {
         var p = SpecTable();
@@ -95,7 +95,7 @@ public class RoutePolicyTests
         Assert.Empty(p.Matches(RouteQuery.ForStateRead())); // a state read matches no row — the default is never appended
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Disabled_Rows_Match_Nothing_and_Never_Plan()
     {
         var p = new RoutePolicy([App(Firefox, RouteActionKind.Gateway, NodeX, enabled: false)], null);
@@ -105,7 +105,7 @@ public class RoutePolicyTests
         Assert.Empty(p.Plan().TunnelApps);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Ip_Rows_Judge_By_Destination_Even_Without_Domains()
     {
         var p = new RoutePolicy([IpRow("10.0.0.0/8", RouteActionKind.Block)], null);
@@ -114,7 +114,7 @@ public class RoutePolicyTests
         Assert.Equal(RouteActionKind.Auto, p.Effective(RouteQuery.ForKernel(IPAddress.IPv6Loopback, null)).Kind); // v6 matches no v4 CIDR
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Ip_Cidr_Is_Canonicalized_At_Compile()
     {
         var p = new RoutePolicy([IpRow("203.0.113.7/24", RouteActionKind.Local)], null);
@@ -122,7 +122,7 @@ public class RoutePolicyTests
         Assert.Equal(RouteActionKind.Local, p.Effective(RouteQuery.ForKernel(Ip("203.0.113.99"), null)).Kind);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Ip_Row_Gateway_Compiles_And_Matches_By_Destination()
     {
         // issue #622: an ip row may name a node — the CIDR's traffic rides it, matched by destination like every gateway row
@@ -136,7 +136,7 @@ public class RoutePolicyTests
         Assert.Throws<ArgumentException>(() => new RoutePolicy([new RouteRule("i0", true, RouteMatchKind.Ip, "10.0.0.0/8", RouteActionKind.Gateway)], null));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Action_Matcher_Matrix_Throws_At_Compile()
     {
         // gateway without a node, local/block carrying one
@@ -153,7 +153,7 @@ public class RoutePolicyTests
         Assert.Throws<ArgumentException>(() => new RoutePolicy([App("a", RouteActionKind.Local, id: "same"), App("b", RouteActionKind.Local, id: "same")], null));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Domain_Pattern_Length_Cap()
     {
         var ok = new string('a', RoutePolicy.MaxPatternLength);
@@ -162,7 +162,7 @@ public class RoutePolicyTests
         Assert.Throws<ArgumentException>(() => new RoutePolicy([Domain(ok + "a", RouteActionKind.Block)], null));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Plan_Base_Mode_Comes_From_Default()
     {
         Assert.Equal(RouteBase.Local, new RoutePolicy([], "local").Plan().BaseMode);
@@ -170,7 +170,7 @@ public class RoutePolicyTests
         Assert.Equal(RouteBase.Tun, new RoutePolicy([], null).Plan().BaseMode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Plan_DirectCidrs_Honour_Only_The_Leading_Local_Prefix()
     {
         // A hand-edited file that misorders a local row after a flow row: the kernel base is decided
@@ -186,7 +186,7 @@ public class RoutePolicyTests
         Assert.Equal(RouteActionKind.Local, p.Effective(RouteQuery.ForKernel(Ip("10.1.1.1"), null)).Kind);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Plan_Observation_Is_Derived_And_Explicit_Flag_Still_Stands()
     {
         var noRows = new RoutePolicy([], null);
@@ -198,7 +198,7 @@ public class RoutePolicyTests
         Assert.False(new RoutePolicy([App(Firefox, RouteActionKind.Local)], null).Plan().ObservesDns); // app-only table keeps the resolver down
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Plan_Android_Membership_From_App_Rows()
     {
         var p = new RoutePolicy(
@@ -212,7 +212,7 @@ public class RoutePolicyTests
         Assert.True(p.Plan().HasAppRows);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Set_Swaps_Hot_And_Fires_Only_On_Real_Change()
     {
         var p = new RoutePolicy([IpRow("192.168.1.0/24", RouteActionKind.Local)], null);
@@ -231,7 +231,7 @@ public class RoutePolicyTests
         Assert.False(p.Plan().ObservesDns);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Default_Auto_Spelling_Normalizes()
     {
         Assert.Null(new RoutePolicy([], "auto").Default);

@@ -22,14 +22,14 @@ public class NetworkStoreTests
         return [.. doc.RootElement.GetProperty("networks").EnumerateArray().Select(r => r.EnumerateObject().Select(p => p.Name).ToArray())];
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Snapshot_Yields_The_Default_Network()
     {
         var def = new NetworkStore(null).Snapshot();
         Assert.Equal((NetworkInfo.DefaultNetworkId, "Default", NetworkStore.DefaultSubnet), (def.Id, def.Name, def.Subnet));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Ctor_Persists_The_Default_Row_At_First_Boot_With_Id_Name_Subnet_Only()
     {
         // Plan container-deploy (backups prerequisite): a fresh server must have its networks.json on disk at first boot —
@@ -49,7 +49,7 @@ public class NetworkStoreTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Ctor_Leaves_A_Current_File_Untouched()
     {
         var path = TempPath();
@@ -68,7 +68,7 @@ public class NetworkStoreTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Legacy_PskHex_Is_Ignored_On_Read_And_Not_Written_Back()
     {
         // A networks.json from before per-client keys (#17) still carries the retired network PSK. It is ignored on read and
@@ -89,7 +89,7 @@ public class NetworkStoreTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Extra_Content_In_File_Does_Not_Crash_Load()
     {
         // Rows other than "default" and unknown keys are simply not used: the subnet is fixed.
@@ -104,7 +104,7 @@ public class NetworkStoreTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Ctor_Rejects_A_Corrupt_File_Without_Overwriting_It()
     {
         var path = TempPath();
@@ -117,7 +117,7 @@ public class NetworkStoreTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void First_Boot_Row_File_Is_Born_0600()
     {
         if (OperatingSystem.IsWindows())

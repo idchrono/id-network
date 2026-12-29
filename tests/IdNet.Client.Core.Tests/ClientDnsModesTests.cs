@@ -30,7 +30,7 @@ public sealed class ClientDnsModesTests
 
     // ---- settings -------------------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Profiles_Carry_No_Dns_Fields_And_Old_Keys_Are_Dropped_On_Save()
     {
         var path = Path.Combine(TestTempDir.Create("profiles"), "profiles.json");
@@ -54,7 +54,7 @@ public sealed class ClientDnsModesTests
         finally { try { File.Delete(path); } catch { /* best effort */ } }
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("dns-forwarding", ClientDnsMode.DnsForwarding)]
     [InlineData("system", ClientDnsMode.System)]
     public void Mode_Names_Round_Trip(string wire, ClientDnsMode mode)
@@ -63,7 +63,7 @@ public sealed class ClientDnsModesTests
         Assert.Equal(wire.Trim().ToLowerInvariant(), mode.ToWire());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Removed_Mode_Names_Are_Rejected_Strictly_But_Default_Tolerantly()
     {
         Assert.Null(ClientDnsModes.TryParse("tunnel-doh"));
@@ -80,7 +80,7 @@ public sealed class ClientDnsModesTests
 
     // ---- DnsServer: no plaintext fallback ---------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Doh_Failure_Is_Servfail()
     {
         var handler = new Scripted(_ => new HttpResponseMessage(HttpStatusCode.BadGateway));
@@ -96,7 +96,7 @@ public sealed class ClientDnsModesTests
 
     // ---- DohClient pinning (recursion guard) ------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Pinned_Client_Never_Resolves_The_Provider_Host()
     {
         // The host does not exist (.invalid is guaranteed unresolvable): a success proves the connection went to the pin.
@@ -110,7 +110,7 @@ public sealed class ClientDnsModesTests
         Assert.Equal(1, provider.Requests);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Unpinned_Client_Still_Self_Resolves()
     {
         using var doh = new DohClient("http://doh.idnet-test.invalid:1/dns-query", TimeSpan.FromSeconds(3), retries: 0, useSocketMark: false);
@@ -119,7 +119,7 @@ public sealed class ClientDnsModesTests
         Assert.Equal(1, doh.Stats.ErrorCount);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Repin_Ignores_Empty_And_A_Host_Change_Drops_The_Pin()
     {
         using var doh = new DohClient("https://a.example/dns-query", TimeSpan.FromSeconds(1), 0, false, pinnedAddresses: [IPAddress.Parse("192.0.2.1")]);
@@ -135,7 +135,7 @@ public sealed class ClientDnsModesTests
 
     // ---- provider routes + local-exit exclusion ---------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Direct_Routes_Install_And_Follow_Repins()
     {
         var p = new RecordingPlatform();
@@ -160,7 +160,7 @@ public sealed class ClientDnsModesTests
         Assert.False(File.Exists(state));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Failed_Adds_Are_Retried_And_Crash_Leftovers_Are_Cleaned()
     {
         var p = new RecordingPlatform { FailAdds = true };
@@ -180,7 +180,7 @@ public sealed class ClientDnsModesTests
         Assert.False(File.Exists(state));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Local_Exit_Router_Skips_Excluded_Ips_And_Reports_Mode_Switches()
     {
         var p = new RecordingPlatform();
@@ -201,7 +201,7 @@ public sealed class ClientDnsModesTests
         Assert.Equal([false], switches);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void State_File_Is_Per_Provider_And_Cleans_Old_And_Corrupt_Shapes()
     {
         var p = new RecordingPlatform();
@@ -231,7 +231,7 @@ public sealed class ClientDnsModesTests
 
     // ---- engine matrix ----------------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Dns_Forwarding_Session_Redirects_System_Dns_To_A_Doh_Resolver_With_Provider_Routes()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -274,7 +274,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Dns_Forwarding_Mixed_List_Plain_Entry_Resolves_Nothing_And_Is_Never_Re_Pinned() // plan dns-forwarding #135 (spec AC 7)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -318,7 +318,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Repin_Resolves_The_Provider_Over_Doh_And_Moves_The_Routes()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -342,7 +342,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Linux_Dns_Forwarding_Needs_No_Routes()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -361,7 +361,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task System_Mode_Touches_No_Dns() // plan client-dns-system-mode: no pin, no provider routes, no redirect — zone-only on plain loopback
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -394,7 +394,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task System_Mode_With_Rules_Reports_Inert()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -420,7 +420,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task System_Mode_Does_Not_Degrade()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -441,7 +441,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Local_Zone_Answers_Own_Name_From_Live_Session_State() // plan resolver-self-name-nxdomain (AC1/AC3): <own>.<network>.idnet → own overlay IP, verified against the server authority; unknown names still NXDOMAIN
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -471,7 +471,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Pre_Resolution_Failure_Degrades_The_Session_To_System()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -495,7 +495,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Redirect_Failure_Degrades_And_Drops_Provider_Routes()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -515,7 +515,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Inert_Loopback_Redirect_Degrades_And_Names_The_Layer() // spec #312 AC1: a rule the kernel stored but never translates is not observation
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
@@ -543,7 +543,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Proven_Loopback_Redirect_Keeps_Observation_Active() // spec #312 AC2: a probe the resolver sees IS the proof
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -575,7 +575,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Pf_Layer_Failure_Degrades_With_That_Layer_Wording() // spec #312 AC1: task 01's layer word reaches the frame, not a bare "system"
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -605,7 +605,7 @@ public sealed class ClientDnsModesTests
 
     // ---- macOS system-resolver override (spec #322): loopback :53 + the system DNS pointing at it -------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Mac_Override_Binds_The_Chosen_Loopback_And_Is_Proven_Through_The_System_Resolver()
     {
         // Spec #322 AC1: an observation-wanted dns-forwarding session on a system-override platform binds the bind
@@ -652,7 +652,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task System_Resolver_Probe_Retries_Fresh_Idnet_Names_Within_The_Budget() // spec #495 AC2
     {
         // Spec #495: a probe dropped during a transient startup window (e.g. dnsmasq restarting) must not fail the
@@ -693,7 +693,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task System_Resolver_Probe_Abandons_A_Hung_Lookup_With_Cancellation_Before_Disposal()
     {
         // A lookup that outlives its attempt window must be signalled through the per-attempt token, not left running
@@ -731,7 +731,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Mac_System_Resolver_Probe_Miss_Restores_The_Previous_Servers_And_Degrades() // spec #322 AC2
     {
         // The override is installed and the OS resolver's answer never reaches us, while the resolver's OWN bind
@@ -775,7 +775,7 @@ public sealed class ClientDnsModesTests
 
     // ---- #619 item 3: system-path proof hysteresis — a miss is not a verdict -------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task System_Resolver_Proof_Miss_While_The_Resolvers_Own_Bind_Is_Silent_Keeps_The_Redirection()
     {
         // Spec #619 item 3: the proof query never reaches the resolver AND the direct-to-resolver signature probe
@@ -810,7 +810,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task System_Resolver_Proof_Miss_Then_Hit_Proves_On_Retry_Without_Teardown()
     {
         // Spec #619 item 3's non-destructive retry, end to end: the first attempt's budget passes with nothing
@@ -845,7 +845,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Confirmed_Broken_Redirect_Comes_Down_After_The_Miss_Threshold()
     {
         // Spec #619 item 3's destructive half, scripted: the OS-path proof misses every attempt AND the
@@ -876,7 +876,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Failing_Proof_Leaves_The_Pool_Responsive() // spec #619 item 2
     {
         // The install/proof/teardown sequence runs on the engine's dedicated DNS-gate thread: while a failing
@@ -907,7 +907,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Dns_Gate_Thread_Ends_With_Shutdown_And_Never_Before_It() // #619 F2
     {
         // The DNS-gate thread had no termination path — while(true) + Monitor.Wait with nothing signalling it, so
@@ -935,7 +935,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task System_Entry_Expansion_Carries_The_Detected_Port() // spec #619 item 6
     {
         // The OpenWrt `system` expansion reads the operator's dnsmasq upstreams — https-dns-proxy's 127.0.0.1#5053
@@ -960,7 +960,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Mac_Override_Expands_The_System_Entry_From_The_Real_Servers_Never_Its_Own()
     {
         // Spec #322 AC3: the chain's `system` entry holds what the machine really resolves with — expanded from the
@@ -989,7 +989,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Mac_Ladder_With_Loopback_Held_Moves_The_Resolver_And_The_System_Dns_To_The_Next_Alias()
     {
         // Spec #322 AC6 (first half): with 127.0.0.1:<port> held, the real MacResolverBind ladder takes 127.0.0.2 — the
@@ -1016,7 +1016,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Mac_Ladder_With_Every_Alias_Held_Changes_No_Dns_And_Degrades_With_The_Named_Reason()
     {
         // Spec #322 AC6 (second half): the ladder reports every candidate taken, so there is no loopback address left to
@@ -1044,7 +1044,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Busy_Resolver_Port_Degrades_The_Session_To_System()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -1069,7 +1069,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Doh_Answers_Feed_Observation_When_A_Domain_Row_Is_Stored()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -1104,7 +1104,7 @@ public sealed class ClientDnsModesTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Resolver_Bind_Selection_Flows_To_SetupDnsRedirect_And_The_Resolver_Bind()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -1130,7 +1130,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Resolver_Bind_Selection_Failure_Degrades_Doh_To_System()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -1156,7 +1156,7 @@ public sealed class ClientDnsModesTests
 
     // ---- multi-provider (plan dns-doh-failover-cache) ------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Dead_Provider_Host_At_Connect_Is_Dropped_The_Session_Lives_On_The_Survivors()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -1192,7 +1192,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Provider_Routes_Cover_Every_Provider_And_Follow_Only_Their_Owner()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -1224,7 +1224,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task All_Provider_Hosts_Dead_At_Connect_Degrades_To_System()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -1262,7 +1262,7 @@ public sealed class ClientDnsModesTests
 
     // ---- one-shot platform (plan degrade-system-dns-at-establish #137) -----------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Degraded_Dns_Mode_Reaches_The_One_Shot_Establish()
     {
         // AC1 (#137): the engine degrades BEFORE announcing, so the fake one-shot platform's Establish bakes the
@@ -1287,7 +1287,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task One_Shot_Establish_Bakes_The_Engine_Survivors()
     {
         // One source of survivors/pins (#137): the announced payload IS the engine's survivor list with its
@@ -1328,7 +1328,7 @@ public sealed class ClientDnsModesTests
 
     // ---- the `system` alias (plan system-dns #167) --------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task System_Alias_Expands_In_Place_To_Detected_Plain_Servers()
     {
         // The alias rides the ordinary plain path — dialed by number, order-preserving: the survivors the session
@@ -1354,7 +1354,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task System_Alias_Dedupes_Against_Hand_Written_Plain_Servers()
     {
         // One address, one dial: the expansion collapses against the chain exactly like hand-written entries —
@@ -1373,7 +1373,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task System_Alias_Without_Detection_Drops_Beside_A_Live_Entry()
     {
         // Undetectable system DNS (the seam's honest empty list): the alias alone drops, the chain lives on its
@@ -1394,7 +1394,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Sole_Undetectable_System_Alias_Degrades_The_Session()
     {
         // A chain of nothing else leaves zero survivors — the existing degrade path, unchanged: the session connects
@@ -1414,7 +1414,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Sole_System_Alias_With_Detection_Forwards_Through_The_Detected_Servers() // #352
     {
         // The FIXED egress (#352): every non-exit session connects with the system-only chain — the session's
@@ -1439,7 +1439,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task System_Detection_Runs_Once_Per_Connect()
     {
         // One snapshot per connect: a second alias in the chain re-expands the SAME list and dedupe leaves no second dial.
@@ -1458,7 +1458,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Chain_Without_The_Alias_Never_Ask_The_Platform()
     {
         // Detection is lazy: no `system` in the chain — the platform seam stays untouched.
@@ -1476,7 +1476,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Empty_Provider_Chain_At_Connect_Degrades_To_System()
     {
         // #138: an explicitly saved empty chain is a configured choice — zero providers, no silent cloudflare.
@@ -1503,7 +1503,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Null_Provider_Chain_At_Connect_Pins_The_Default_Chain()
     {
         // #138: a never-configured (null) list reads DohProviders.DefaultProviders — the cloudflare, google, adguard chain.
@@ -1538,7 +1538,7 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Repin_Moves_The_Healthy_Provider_And_Keeps_The_Dead_Ones_Last_Good_Pin()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));

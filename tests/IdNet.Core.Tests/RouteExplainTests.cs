@@ -40,7 +40,7 @@ public sealed class RouteExplainTests
 
     public enum Dst { Row, Dead, Block, Local, Unmapped }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     //          destination   preferred default  anchor-off sink   action      source             row   node
     [InlineData(Dst.Row, null, null, false, false, "gateway", "row", 1, B)]
     [InlineData(Dst.Unmapped, C, null, false, false, "gateway", "preferred", null, C)]
@@ -102,7 +102,7 @@ public sealed class RouteExplainTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Without_Any_Gateway_The_Explanation_Is_None_Like_The_Packet_Path()
     {
         var opt = Options(new RoutePolicy([], @default: null), sink: false);
@@ -116,7 +116,7 @@ public sealed class RouteExplainTests
         Assert.Equal("no gateway available — dropped", explained.Steps[^1].Outcome);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Walk_Without_A_Recorder_Allocates_Nothing()
     {
         // The packet path's walk with every tail step exercised (an offline preference, an offline default, the anchor):
@@ -144,7 +144,7 @@ public sealed class RouteExplainTests
         Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task ExplainRoute_On_A_Live_Session_Matches_Real_Packets_And_Changes_Nothing()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));

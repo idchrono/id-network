@@ -11,7 +11,7 @@ namespace IdNet.Tests;
 /// in IdNet.Client.Core.Tests and the per-platform client `--help` surfaces in the three platform test projects.</summary>
 public class LogLevelConfigTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Server_Default_Is_Warn_From_Source_Default_When_Nothing_Is_Configured()
     {
         // Spec #236: a fresh server with neither flag nor env boots at warn, and the source token reports the fallback.
@@ -22,7 +22,7 @@ public class LogLevelConfigTests
         Assert.Equal(LogLevel.Warn, IdNetLogging.DefaultLevel); // the shared built-in default the slim-down flipped
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Server_Boots_At_Warn_By_Default_And_Stores_No_Debug_Line()
     {
         var data = TempDir();
@@ -70,7 +70,7 @@ public class LogLevelConfigTests
         try { Directory.Delete(data, recursive: true); } catch { /* best effort */ }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Server_Help_Documents_The_Log_Level_And_No_Verbose_Flag()
     {
         var (exit, stdout, _) = await RunToExit("idnet-server.dll", ["--help"]);
@@ -82,7 +82,7 @@ public class LogLevelConfigTests
         Assert.DoesNotContain("IDNET_VERBOSE", stdout);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Server_Rejects_An_Invalid_Level_From_Flag_Or_Env_With_Exit_2_And_Usage()
     {
         var data = TempDir();
@@ -100,7 +100,7 @@ public class LogLevelConfigTests
         Assert.False(Directory.Exists(Path.Combine(data, "logs")), "a rejected level must fail before the file log is created");
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("--verbose", "unknown option '--verbose'")]
     [InlineData("serve", "unknown command 'serve'")]
     public async Task Server_Rejects_The_Removed_Verbose_Flag_And_Serve_Alias_With_Exit_2_And_Usage(string arg, string error)
@@ -114,7 +114,7 @@ public class LogLevelConfigTests
 
     // Plan per-client-keys #17: the network PSK is gone, so its flags are unknown options (exit 2 + usage) and --help no longer
     // documents them or their env vars.
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("--psk-hex", "0123456789abcdef")]
     [InlineData("--psk-file", "psk.hex")]
     public async Task Server_Rejects_The_Removed_Psk_Flags_With_Exit_2_And_Usage(string flag, string value)
@@ -126,7 +126,7 @@ public class LogLevelConfigTests
         Assert.Contains("self-hosted Home Lab Network, server side", stderr);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Server_Help_Documents_No_Psk()
     {
         var (exit, stdout, _) = await RunToExit("idnet-server.dll", ["--help"]);

@@ -28,7 +28,7 @@ public class TrafficLedgerTests
 
     private static string Hex(byte[] id) => Convert.ToHexString(id).ToLowerInvariant();
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tap_Attributes_Totals_And_Exit_Subset_Exactly_And_Second_Take_Is_Empty()
     {
         var ledger = new TrafficLedger();
@@ -64,7 +64,7 @@ public class TrafficLedgerTests
         Assert.Empty(ledger.TakeDelta()); // snapshot-and-zero: everything was handed out
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Unknown_Ends_Count_In_Totals_But_Never_In_Exit_Subset()
     {
         var ledger = new TrafficLedger();
@@ -83,7 +83,7 @@ public class TrafficLedgerTests
         Assert.Equal(77L, d[Hex(GatewayG)].Rx);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Departure_Clears_Classification_But_Counters_Keep_Accumulating()
     {
         var ledger = new TrafficLedger();
@@ -100,7 +100,7 @@ public class TrafficLedgerTests
         Assert.Equal(0L, a.ExitTx); // …but the exit subset stops like AccountExitTraffic's member lookup would
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Reregister_With_Flipped_Gateway_Flag_Changes_Classification()
     {
         var ledger = new TrafficLedger();
@@ -115,7 +115,7 @@ public class TrafficLedgerTests
         Assert.Equal(15L, ledger.TakeDelta()[Hex(ClientA)].ExitTx);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Restore_Hands_Failed_Writes_Back_To_The_Next_Take()
     {
         var ledger = new TrafficLedger();
@@ -136,7 +136,7 @@ public class TrafficLedgerTests
         Assert.Equal(new TrafficLedger.Delta(1, 2, 3, 4), restored);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Non_Hex_And_Short_Ids_Are_Ignored_By_Cold_Path_EntryPoints()
     {
         var ledger = new TrafficLedger();
@@ -156,7 +156,7 @@ public class TrafficRelayWiringTests
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Relayed_Frames_Land_In_Ledger_With_Exact_Wire_Bytes_And_Reconcile_With_Exit_Accounting()
     {
         var ledger = new TrafficLedger();

@@ -34,14 +34,14 @@ public class ServerSettingsWebApiTests : IAsyncLifetime
 
     private string SettingsPath => Path.Combine(_dataDir, "settings.json");
 
-    public Task InitializeAsync()
+    public ValueTask InitializeAsync()
     {
         _dataDir = Path.Combine(Path.GetTempPath(), $"idnet-settingsapi-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_dataDir);
-        return Task.CompletedTask;
+        return ValueTask.CompletedTask;
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         foreach (var w in _servers)
         {
@@ -92,7 +92,7 @@ public class ServerSettingsWebApiTests : IAsyncLifetime
 
     // ---- bind address ------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Bind_Defaults_To_Loopback_And_Persists_With_Restart_Required()
     {
         var f = Start();
@@ -115,7 +115,7 @@ public class ServerSettingsWebApiTests : IAsyncLifetime
         Assert.True(g2.GetProperty("restartRequired").GetBoolean());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Bind_Rejects_Non_Literal_And_Clearing_Falls_Back_To_Loopback()
     {
         var f = Start();
@@ -143,7 +143,7 @@ public class ServerSettingsWebApiTests : IAsyncLifetime
         Assert.False(g.GetProperty("restartRequired").GetBoolean());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Bind_Rejects_An_Address_This_Server_Does_Not_Have_And_Its_Own_Overlay_Ip()
     {
         var node = new ServerNodeState();
@@ -176,7 +176,7 @@ public class ServerSettingsWebApiTests : IAsyncLifetime
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Bind_Without_Settings_Is_503_But_Get_Still_Reports_The_Socket()
     {
         var f = Start(withSettings: false);
@@ -189,7 +189,7 @@ public class ServerSettingsWebApiTests : IAsyncLifetime
 
     // ---- trust proxy -------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Trust_Proxy_Roundtrips_Persists_And_Swaps_The_Live_Snapshot()
     {
         var f = Start();
@@ -211,7 +211,7 @@ public class ServerSettingsWebApiTests : IAsyncLifetime
         Assert.Equal(["10.0.0.0/24", "127.0.0.1"], reopened.Get<string[]?>(SettingsStore.TrustProxyKey, null)!);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Trust_Proxy_Rejects_Garbage_Leaving_Store_And_Snapshot_Untouched()
     {
         var f = Start();
@@ -231,7 +231,7 @@ public class ServerSettingsWebApiTests : IAsyncLifetime
         Assert.Contains(f.Trust.Trust!.KnownNetworks, n => n.Contains(IPAddress.Parse("10.0.0.7")));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Trust_Proxy_Env_Hard_Override_Persists_But_Reports_Env_As_Effective()
     {
         var previous = Environment.GetEnvironmentVariable("IDNET_WEB_TRUST_PROXY");
@@ -268,7 +268,7 @@ public class ServerSettingsWebApiTests : IAsyncLifetime
 
     // ---- public IP pin ------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Public_Ip_Pin_Set_And_Clear_Win_Immediately_And_Persist()
     {
         var f = Start();
@@ -303,7 +303,7 @@ public class ServerSettingsWebApiTests : IAsyncLifetime
         Assert.Null(reopened2.Get<string?>(SettingsStore.PublicIpPinKey, null)); // clear persisted too (null stored explicitly)
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Public_Ip_Env_Pin_Reports_Env_And_A_Runtime_Put_Overrides_It_For_This_Process()
     {
         var previous = Environment.GetEnvironmentVariable("IDNET_PUBLIC_IP");
@@ -334,7 +334,7 @@ public class ServerSettingsWebApiTests : IAsyncLifetime
 
     // ---- gate ---------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Every_Settings_Route_Demands_The_Token()
     {
         var f = Start();

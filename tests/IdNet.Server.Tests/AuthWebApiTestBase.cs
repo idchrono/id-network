@@ -28,14 +28,14 @@ public abstract class AuthWebApiTestBase : IAsyncLifetime
     private readonly List<Func<Task>> _cleanup = [];
     private string _root = null!;
 
-    public Task InitializeAsync()
+    public ValueTask InitializeAsync()
     {
         _root = Path.Combine(Path.GetTempPath(), $"idnet-authweb-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_root);
-        return Task.CompletedTask;
+        return ValueTask.CompletedTask;
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         foreach (var f in _cleanup)
         {

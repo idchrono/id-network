@@ -149,7 +149,7 @@ public class DiagRunnerTests
         return await started!.WaitAsync(TimeSpan.FromSeconds(10)); // bounded so a broken runner fails the test instead of hanging it
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Layers_Run_In_Enum_Order_And_Report_Groups_By_Layer()
     {
         var timeline = new List<string>();
@@ -174,7 +174,7 @@ public class DiagRunnerTests
         Assert.InRange(report.StartedUtc, DateTime.UtcNow - TimeSpan.FromMinutes(1), DateTime.UtcNow + TimeSpan.FromMinutes(1));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Checks_Within_A_Layer_Run_Concurrently()
     {
         // both hang on their release call: a serial layer would never reach the second start while the first blocks
@@ -195,7 +195,7 @@ public class DiagRunnerTests
         Assert.Equal(DiagStatus.Fail, checks.Single(c => c.Id == "b").Status);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Failed_Gate_Skips_Higher_Layers_Naming_The_Blocker()
     {
         var srv = new FakeCheck("srv", DiagLayer.Server, gate: true, onStart: (c, _) => c.Complete(DiagStatus.Fail, "connection refused"));
@@ -217,7 +217,7 @@ public class DiagRunnerTests
         Assert.Equal(0, dns.Starts);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Non_Gate_Fail_Does_Not_Skip_Later_Checks()
     {
         var srv = new FakeCheck("srv", DiagLayer.Server, gate: false, onStart: (c, _) => c.Complete(DiagStatus.Fail, "flaky but not gating"));
@@ -232,7 +232,7 @@ public class DiagRunnerTests
         Assert.Equal(1, ctl.Starts);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Per_Check_Timeout_Reports_Fail_Timed_Out()
     {
         var hang = new FakeCheck("hang", DiagLayer.Server, onStart: (_, _) => { }); // never releases on its own
@@ -246,7 +246,7 @@ public class DiagRunnerTests
         hang.Complete(DiagStatus.Pass, "late"); // release the orphan so nothing dangles past the test
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Global_Cap_Skips_Stragglers_Below_Their_Own_Timeout()
     {
         var slow = new FakeCheck("slow", DiagLayer.Server, onStart: (_, _) => { });   // hangs; its own timeout (5 s) is way past the cap
@@ -263,7 +263,7 @@ public class DiagRunnerTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Synchronously_Blocking_Check_Is_Abandoned_At_Its_Per_Check_Timeout()
     {
         // #448: leak-guard/exit-nat work inside RunAsync before returning Task.FromResult — pre-fix the runner called them
@@ -291,7 +291,7 @@ public class DiagRunnerTests
         Assert.Equal(DiagStatus.Pass, report.Layers.SelectMany(l => l.Checks).Single(c => c.Id == "sib").Status);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Global_Cap_Bounds_Synchronously_Blocking_Checks()
     {
         // #448: pre-fix the first blocker ran synchronously inside TryStart — the 150 ms cap could not interrupt it, the run
@@ -327,7 +327,7 @@ public class DiagRunnerTests
         Assert.Contains("the global time budget", neverRan.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Synchronous_Throw_And_Null_Task_Keep_The_Established_Fail_Text()
     {
         // #448: moving the call into Task.Run must not change how a broken check reports — a synchronous throw and the
@@ -346,7 +346,7 @@ public class DiagRunnerTests
         Assert.Equal("threw InvalidOperationException: check 'nulls' returned no task", nullTask.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Single_Flight_Rejects_A_Concurrent_Run_And_Reopens_Afterwards()
     {
         var hang = new FakeCheck("hang", DiagLayer.Server, gate: true, onStart: (_, _) => { });
@@ -368,7 +368,7 @@ public class DiagRunnerTests
         await AwaitRun(second);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Progress_Callback_Fires_Once_Per_Check_Including_Blocked_Skips()
     {
         var progress = new List<DiagProgress>();
@@ -388,7 +388,7 @@ public class DiagRunnerTests
         Assert.Single(progress, (p) => p.CheckId == "sib"); // …no duplicates for executed checks
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Last_Report_Is_Cached_And_Untouched_During_A_Run()
     {
         var hang = new FakeCheck("run", DiagLayer.Server, onStart: (_, _) => { }); // releases only when the test says so
@@ -412,7 +412,7 @@ public class DiagRunnerTests
         Assert.Same(second, runner.LastReport);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Report_Serializes_As_CamelCase_With_Lowercase_Enums_And_Omitted_Nulls()
     {
         var runner = new DiagRunner([new FakeCheck("srv", DiagLayer.Server), new FakeCheck("dns", DiagLayer.Dns)]);
@@ -428,13 +428,13 @@ public class DiagRunnerTests
         Assert.DoesNotContain("hint", json); // DefaultIgnoreCondition: null hint omitted, like every other nullable field here
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Duplicate_Check_Ids_Are_Rejected_At_Construction()
     {
         Assert.Throws<ArgumentException>(() => new DiagRunner([new FakeCheck("x", DiagLayer.Server), new FakeCheck("x", DiagLayer.Dns)]));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Unskippable_Checks_Run_BehindAFailedGate_While_Siblings_Skip_Naming_It()
     {
         // #177: the gate skip may never hide an Unskippable check — tun-routing's evidence IS the reason server-tcp died.

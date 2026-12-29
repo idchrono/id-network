@@ -14,7 +14,7 @@ public class DiagThrottleTests
         public void Advance(TimeSpan by) => Now += by;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void First_Line_Is_Emitted_And_Repeats_Within_The_Window_Are_Suppressed()
     {
         var clock = new FakeClock();
@@ -31,7 +31,7 @@ public class DiagThrottleTests
         Assert.Equal(TimeSpan.FromSeconds(30), throttle.Window);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Next_Line_After_The_Window_Carries_The_Suppressed_Count()
     {
         var clock = new FakeClock();
@@ -52,7 +52,7 @@ public class DiagThrottleTests
         Assert.Equal(new[] { "boom", "boom again (+5 suppressed)", "quiet since" }, lines);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Keys_Are_Throttled_Independently()
     {
         var clock = new FakeClock();
@@ -70,7 +70,7 @@ public class DiagThrottleTests
         Assert.Equal(new[] { "a1", "b1", "b2", "a4 (+2 suppressed)" }, lines);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Null_Sink_Emits_Nothing_And_Does_Not_Start_The_Window()
     {
         var clock = new FakeClock();
@@ -83,7 +83,7 @@ public class DiagThrottleTests
         Assert.Equal(new[] { "first real line" }, lines);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Concurrent_Callers_Emit_Once_And_Account_For_Every_Suppression()
     {
         var clock = new FakeClock();

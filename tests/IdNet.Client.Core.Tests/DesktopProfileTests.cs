@@ -27,7 +27,7 @@ public class DesktopProfileTests
         NodeKeyHex = nodeKey ?? Convert.ToHexString(new byte[32]).ToLowerInvariant(),
     };
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Missing_File_Yields_An_Empty_List_And_No_Selection()
     {
         // Plan #20 (import-only profiles): nothing is seeded — a fresh install has no profile until a config is imported.
@@ -36,7 +36,7 @@ public class DesktopProfileTests
         Assert.Null(active);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Empty_Profiles_File_Yields_An_Empty_List_And_No_Selection()
     {
         var path = TempPath();
@@ -55,7 +55,7 @@ public class DesktopProfileTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Legacy_Blank_Seed_Is_Dropped_On_Load_While_A_Profile_With_A_Host_Is_Kept()
     {
         // Older builds seeded a blank "default" profile (no node key, no host) into an empty store; it can never connect, so
@@ -81,7 +81,7 @@ public class DesktopProfileTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Import_Of_A_Different_Device_Replaces_The_One_Profile()
     {
         // #351 AC2: one device, one profile — a different identity REPLACES the stored profile (it used to join it),
@@ -104,7 +104,7 @@ public class DesktopProfileTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Connect_With_No_Profiles_Asks_For_An_Import()
     {
         var app = TestClientApp.Create(TempPath(), connectionStatePath: TempPath(), updateSettingsPath: TempPath()); // temp files — keep the test off ~/.config/idnet
@@ -114,7 +114,7 @@ public class DesktopProfileTests
         Assert.False(app.ConnectionState.ConnectOnStart);             // a refused connect marks no desire
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("")]                 // missing — e.g. a profile from a build that stored a PSK instead
     [InlineData("zz")]               // not hex
     [InlineData("abcd")]             // hex, but not a 32-byte X25519 key
@@ -135,7 +135,7 @@ public class DesktopProfileTests
         Assert.False(app.ConnectionState.ConnectOnStart); // refused before anything starts
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Save_Then_Load_Roundtrips_The_One_Profile_And_Active()
     {
         var path = TempPath();
@@ -152,7 +152,7 @@ public class DesktopProfileTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Old_Format_Profile_File_With_Dns_And_Doh_Fields_Loads_And_Drops_Them()
     {
         // Plan server-controlled-dns: an old-format profiles.json that still carries per-profile
@@ -188,7 +188,7 @@ public class DesktopProfileTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Old_Format_Profile_File_With_Stealth_False_Loads_And_Drops_The_Field()
     {
         // Plan control-channel-stealth-always-on: Stealth left the Profile shape, but an on-disk profiles.json written
@@ -212,7 +212,7 @@ public class DesktopProfileTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Corrupt_File_Yields_An_Empty_List_And_No_Selection()
     {
         var path = TempPath();
@@ -226,7 +226,7 @@ public class DesktopProfileTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void FromClientConfig_Copies_The_Credential_Material_Verbatim()
     {
         var cfg = Cfg();
@@ -241,7 +241,7 @@ public class DesktopProfileTests
         // unconditional and a profile cannot carry an opt-out — even though this old-shape cfg still has it.
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Old_Format_Config_With_Dns_Imports_Cleanly()
     {
         // Plan server-controlled-dns: an OLD one-time config that still carries "dns" imports fine (unknown
@@ -266,7 +266,7 @@ public class DesktopProfileTests
         Assert.Equal("work", p.Network);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void RequestConnect_Resolves_A_Stale_Id_To_The_One_Profile()
     {
         // #351 AC4: profileId is a compatibility seam — a stale id resolves to the ONE stored profile (the refusal
@@ -285,7 +285,7 @@ public class DesktopProfileTests
         Assert.False(app.ConnectionState.ConnectOnStart); // refused before anything starts — no desire
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Import_Updates_The_Same_Device_In_Place_Rather_Than_Duplicating()
     {
         var path = TempPath();
@@ -304,7 +304,7 @@ public class DesktopProfileTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Import_Stores_ServerPubHex_On_The_Profile_And_A_Reimport_Replaces_It()
     {
         // Plan per-client-keys #17: the profile keeps the server's static public key from the config (the session
@@ -333,7 +333,7 @@ public class DesktopProfileTests
         TestClientApp.Create(profiles, connectionStatePath: TempPath(), updateSettingsPath: updates,
             manifestFetcher: _ => Task.FromResult<string?>(null)); // the start-of-life check must not leave the machine
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_V1_Config_Carrying_DownloadsUrl_Imports_And_The_Root_Is_Not_Kept()
     {
         // Configs minted by a #28 server still carry downloadsUrl: the import must succeed, and the value must reach neither the

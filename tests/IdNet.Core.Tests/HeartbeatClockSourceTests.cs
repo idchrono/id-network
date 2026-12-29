@@ -8,7 +8,7 @@ public class HeartbeatClockSourceTests
     /// <summary>Acceptance criterion: <c>ControlPlaneLink.cs</c> never reads the wall clock directly — wall time goes
     /// through the <see cref="TimeProvider"/> seam's <c>GetUtcNow()</c> and elapsed time through
     /// <c>GetTimestamp()</c>/<c>GetElapsedTime()</c>, so a later edit cannot quietly reintroduce a step-sensitive deadline.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void ControlPlaneLink_Reads_No_Wall_Clock_Directly()
     {
         var source = File.ReadAllText(Path.Combine(HeartbeatClockTestSupport.RepositoryRoot(), "src", "IdNet.Core", "Mesh", "ControlPlaneLink.cs"));
@@ -23,7 +23,7 @@ public class HeartbeatClockSourceTests
     /// <see cref="TimeProvider"/> seam's <c>GetTimestamp()</c>/<c>GetElapsedTime()</c>, and wall values (the Tai64N
     /// sanity checks, the displayed LastSeenUtc) through its <c>GetUtcNow()</c>, so a later edit cannot quietly
     /// reintroduce a step-sensitive eviction.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void CoordinationServer_Reads_No_Wall_Clock_Directly()
     {
         var source = File.ReadAllText(Path.Combine(HeartbeatClockTestSupport.RepositoryRoot(), "src", "IdNet.Core", "Coordination", "CoordinationServer.cs"));

@@ -62,7 +62,7 @@ public class ServerTempWebApiTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Backup_Part_And_Tmp_Windows_Clean_The_Cold_And_Leave_The_Live()
     {
         await using var h = new Harness();
@@ -94,7 +94,7 @@ public class ServerTempWebApiTests
         Assert.Equal(0, again.GetProperty("totalCount").GetInt32());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Release_Hosting_Leftovers_Are_Never_Listed_Or_Removed()
     {
         // Spec #461: the server keeps no downloads dir — an older build's staging dir or manifest temp under the data
@@ -119,7 +119,7 @@ public class ServerTempWebApiTests
         Assert.True(File.Exists(Path.Combine(oldDl, "manifest.json.tmp")));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routes_Are_401_Without_The_Token_And_503_Without_The_Service()
     {
         await using var h = new Harness();

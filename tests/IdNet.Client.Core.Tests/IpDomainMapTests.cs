@@ -11,7 +11,7 @@ public class IpDomainMapTests
 {
     private static readonly IPAddress One = IPAddress.Parse("93.184.216.34");
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Record_Makes_The_Name_Visible_For_Every_Answered_Ip()
     {
         using var m = new IpDomainMap();
@@ -22,7 +22,7 @@ public class IpDomainMapTests
         Assert.Empty(m.DomainsFor(IPAddress.Parse("1.1.1.1"))); // never observed — unmapped traffic
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Names_Are_Normalized_Trailing_Dot_And_Case()
     {
         using var m = new IpDomainMap();
@@ -33,7 +33,7 @@ public class IpDomainMapTests
         Assert.Single(m.DomainsFor(One));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void One_Ip_Carries_Several_Live_Names()
     {
         using var m = new IpDomainMap();
@@ -43,7 +43,7 @@ public class IpDomainMapTests
         Assert.Equal(2, m.DomainsFor(One).Count); // shared/CDN address — both names steer it (the table orders its rows)
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Re_Recording_A_Name_Refreshes_Its_Expiry()
     {
         using var m = new IpDomainMap(minTtlSeconds: 1, maxTtlSeconds: 60); // a one-second floor so the test can age entries out fast
@@ -57,7 +57,7 @@ public class IpDomainMapTests
         Assert.Equal(new[] { "example.ru" }, m.DomainsFor(One)); // one entry, not two — refreshed in place
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Expired_Names_Stop_Matching_And_Sweep_Drops_Empty_Ips()
     {
         using var m = new IpDomainMap(minTtlSeconds: 1, maxTtlSeconds: 2); // tiny TTLs — the test ages entries out in ~3 s
@@ -73,7 +73,7 @@ public class IpDomainMapTests
         Assert.Single(m.DomainsFor(One));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Ttls_Below_The_Floor_Are_Clamped_Up()
     {
         using var m = new IpDomainMap(minTtlSeconds: 5, maxTtlSeconds: 60);
@@ -83,7 +83,7 @@ public class IpDomainMapTests
         Assert.Single(m.DomainsFor(One)); // …but inside the floored one: still live at ~2.5 s < 5 s
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Recent_Keeps_Newest_First_And_Caps_At_Limit()
     {
         using var m = new IpDomainMap();
@@ -98,7 +98,7 @@ public class IpDomainMapTests
         Assert.Equal("1.2.3." + ((IpDomainMap.RecentLimit + 4) % 4), recent[0].FirstIp);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task LiveNameCount_Counts_Only_Live_Mappings()
     {
         using var m = new IpDomainMap(minTtlSeconds: 1, maxTtlSeconds: 60); // a one-second floor so the test can age entries out fast
@@ -114,7 +114,7 @@ public class IpDomainMapTests
 
     // ---- capture registry (plan exit-node-domain-capture): history for rule creation, never a routing input -------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Capture_Registry_Counts_Every_Answer_And_Tracks_First_Last_Seen()
     {
         using var m = new IpDomainMap();
@@ -140,7 +140,7 @@ public class IpDomainMapTests
         Assert.Equal("example.ru", snap[0].Domain);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Capture_Is_History_Not_Routing_Ttl_Expiry_Never_Removes_It()
     {
         using var m = new IpDomainMap(minTtlSeconds: 1, maxTtlSeconds: 2); // tiny TTLs — the routing entries age out in ~3 s…
@@ -155,7 +155,7 @@ public class IpDomainMapTests
         Assert.Equal(0, m.CaptureCount);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Capture_Clear_Does_Not_Touch_The_Live_Routing_Mappings()
     {
         using var m = new IpDomainMap(); // default TTLs — the live entries outlive this test by a wide margin
@@ -171,7 +171,7 @@ public class IpDomainMapTests
         Assert.Equal("other.net", survivor.Domain);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Capture_Registry_Is_Lru_Capped_By_LastSeen()
     {
         using var m = new IpDomainMap(captureLimit: 3); // a tiny cap so the eviction is observable in one test
@@ -196,7 +196,7 @@ public class IpDomainMapTests
         Assert.Equal(3, m.CaptureCount);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Capture_Registry_Is_Thread_Safe_Under_Concurrent_Records()
     {
         using var m = new IpDomainMap();
@@ -235,7 +235,7 @@ public class IpDomainMapTests
 
     // ---- #446: Record racing the removers (Sweep/LiveIps) of the same IP ------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Record_Racing_A_Sweep_Of_The_Same_Ip_Keeps_The_New_Name()
     {
         using var m = new IpDomainMap(minTtlSeconds: 1); // a one-second floor so the test can age the old name out fast
@@ -257,7 +257,7 @@ public class IpDomainMapTests
         Assert.Contains(One, m.LiveIps());                 // …and the IP is in the per-destination router's universe
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Record_Racing_LiveIps_Of_The_Same_Ip_Keeps_The_New_Name()
     {
         using var m = new IpDomainMap(minTtlSeconds: 1);
@@ -279,7 +279,7 @@ public class IpDomainMapTests
         Assert.Contains(One, m.LiveIps());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Remover_Of_The_Older_List_Never_Removes_The_Newer_List_Mapped_For_The_Same_Ip()
     {
         using var m = new IpDomainMap(minTtlSeconds: 1);

@@ -24,7 +24,7 @@ public class BackupWebApiTests : IAsyncLifetime
     private WebServer _web = null!;
     private HttpClient _http = null!;
 
-    public Task InitializeAsync()
+    public ValueTask InitializeAsync()
     {
         _dataDir = Path.Combine(Path.GetTempPath(), $"idnet-backupweb-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_dataDir);
@@ -33,10 +33,10 @@ public class BackupWebApiTests : IAsyncLifetime
         _web = new WebServer(new WebOptions(0, Token, _registry, _clients, Backups: _svc));
         _web.Start();
         _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(30) };
-        return Task.CompletedTask;
+        return ValueTask.CompletedTask;
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         _http.Dispose();
         await _web.DisposeAsync();
@@ -61,14 +61,14 @@ public class BackupWebApiTests : IAsyncLifetime
     /// start from a known archive instead of racing their own POST).</summary>
     private Task<BackupInfo> CreateViaServiceAsync() => _svc.CreateAsync();
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Get_Without_A_Token_Is_401()
     {
         using var res = await _http.GetAsync("/api/backups");
         Assert.Equal(HttpStatusCode.Unauthorized, res.StatusCode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routes_Are_503_When_The_Service_Is_Not_Wired()
     {
         var bare = new WebServer(new WebOptions(0, Token, _registry, _clients));
@@ -93,7 +93,7 @@ public class BackupWebApiTests : IAsyncLifetime
         finally { await bare.DisposeAsync(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Get_Returns_The_Default_Config_And_An_Empty_List()
     {
         var d = await GetJsonAsync("/api/backups");
@@ -106,7 +106,7 @@ public class BackupWebApiTests : IAsyncLifetime
         Assert.Empty(d.GetProperty("backups").EnumerateArray());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Patch_Config_Saves_And_Validates_The_Bounds()
     {
         // a partial update keeps the other values
@@ -138,7 +138,7 @@ public class BackupWebApiTests : IAsyncLifetime
         return err!;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Patch_Config_Refuses_A_Directory_Overlapping_The_Data_Dir()
     {
         // spec #315: the Backups card's directory field (spec #461: the downloads-dir rule is gone with the downloads dir)
@@ -159,7 +159,7 @@ public class BackupWebApiTests : IAsyncLifetime
         Assert.Equal(14, new BackupService(_dataDir).Config.Keep); // none of the refused keep=3 values leaked in
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task An_unavailable_directory_is_reported_and_create_answers_409()
     {
         // #412: a configured dir that is gone (an unmounted disk) — GET still answers 200 with the problem text
@@ -195,7 +195,7 @@ public class BackupWebApiTests : IAsyncLifetime
         finally { await web.DisposeAsync(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Saving_a_new_directory_creates_and_confirms_it()
     {
         // #412: PATCH with a missing dir CREATES it (the one path that does) and writes the marker; archives already
@@ -242,7 +242,7 @@ public class BackupWebApiTests : IAsyncLifetime
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Post_With_A_Persisted_Data_Dir_As_Backup_Dir_Is_409_And_The_Sse_Event_Reports_Failed()
     {
         // spec #315: a backups.json saved before the rules existed — the server boots, the run is refused
@@ -286,7 +286,7 @@ public class BackupWebApiTests : IAsyncLifetime
         finally { await web.DisposeAsync(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Post_Creates_An_Archive_201_And_It_Appears_In_The_List()
     {
         using var res = await _http.SendAsync(Req(HttpMethod.Post, "/api/backups"));
@@ -315,7 +315,7 @@ public class BackupWebApiTests : IAsyncLifetime
             throw new InvalidDataException("backups file: intervalHours 0 out of range 1..8760");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Post_With_A_Run_Failing_On_Corrupt_Data_Is_500_Not_The_Directory_409()
     {
         // spec #315 maps only the directory-rules rejection to 409; any other failed run stays a server error
@@ -345,7 +345,7 @@ public class BackupWebApiTests : IAsyncLifetime
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Post_While_A_Run_Is_In_Flight_Is_409()
     {
         var gated = new GatedBackupService(_dataDir);
@@ -369,7 +369,7 @@ public class BackupWebApiTests : IAsyncLifetime
         finally { await web.DisposeAsync(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Download_Returns_The_Archive_Bytes_And_Headers()
     {
         var info = await CreateViaServiceAsync();
@@ -382,7 +382,7 @@ public class BackupWebApiTests : IAsyncLifetime
         Assert.Equal(File.ReadAllBytes(Path.Combine(_svc.BackupDirectory, info.FileName)), bytes);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Download_Works_With_The_Query_Token_The_Download_Link_Uses()
     {
         var info = await CreateViaServiceAsync();
@@ -391,7 +391,7 @@ public class BackupWebApiTests : IAsyncLifetime
         Assert.True((await res.Content.ReadAsByteArrayAsync()).Length > 0);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Download_Unknown_And_Traversal_Shaped_Names_Are_404()
     {
         using var unknown = await _http.SendAsync(Req(HttpMethod.Get, "/api/backups/idnet-backup-nope.tar.gz"));
@@ -402,7 +402,7 @@ public class BackupWebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.NotFound, dotdot.StatusCode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Delete_Removes_The_Row_And_The_File_204_Then_404()
     {
         var info = await CreateViaServiceAsync();
@@ -417,7 +417,7 @@ public class BackupWebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.NotFound, again.StatusCode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Sse_Stream_Fires_A_Backup_Event_When_A_Run_Finishes()
     {
         // open the stream first: the subscription happens before the ": connected" flush the

@@ -28,7 +28,7 @@ public sealed class TestProjectBoundaryGuard
         ["IdNet.ReleaseManifest.Tests"] = "tools/IdNet.ReleaseManifest/IdNet.ReleaseManifest.csproj",
     };
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Every_Test_Project_References_Exactly_Its_Own_Product_Project()
     {
         var testsRoot = Path.Combine(RepositoryRoot(), "tests");

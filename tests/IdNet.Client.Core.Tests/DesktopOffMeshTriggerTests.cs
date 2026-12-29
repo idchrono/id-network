@@ -47,7 +47,7 @@ public class DesktopOffMeshTriggerTests
         return app;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Idle_App_Runs_Exactly_One_Check_Of_The_Official_Feed_Shortly_After_Start()
     {
         var dir = Directory.CreateTempSubdirectory("idnet-update-trigger-").FullName;
@@ -65,7 +65,7 @@ public class DesktopOffMeshTriggerTests
         finally { app?.Dispose(); Directory.Delete(dir, true); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Legacy_Source_In_Update_Settings_Is_Dropped_And_The_First_Check_Fetches_The_Official_Manifest()
     {
         // Spec #461 acceptance: an epoch-1 file still naming a server's downloads root loads, drops the source, persists
@@ -93,7 +93,7 @@ public class DesktopOffMeshTriggerTests
         finally { app?.Dispose(); Directory.Delete(dir, true); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Periodic_Timer_Rechecks_Again_On_Its_Window()
     {
         var dir = Directory.CreateTempSubdirectory("idnet-update-trigger-").FullName;
@@ -145,7 +145,7 @@ public class DesktopOffMeshTriggerTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Post_Update_Check_Lands_The_Official_Feeds_Offer_And_Get_Mirrors_It()
     {
         await using var fx = new Fixture();
@@ -167,7 +167,7 @@ public class DesktopOffMeshTriggerTests
         Assert.Equal($"{UpdateFeeds.OfficialRoot}{Newer}/idnet-client-linux-x64", get.GetProperty("url").GetString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task An_OffMeshChecker_Override_Replaces_The_Service_Check()
     {
         // Plan #28 task 06 (Android's wiring): a platform checker rides the SAME trigger loop instead of UpdateService's own check —
@@ -250,7 +250,7 @@ public sealed class DesktopOldServerFramesSessionTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task An_Old_Servers_Update_Notify_Changes_No_Source_Wakes_No_Check_And_The_Next_Check_Reads_The_Official_Feed()
     {
         await using var sc = new Scenario();

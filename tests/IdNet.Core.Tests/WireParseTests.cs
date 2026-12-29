@@ -11,7 +11,7 @@ public class WireParseTests
     private static readonly byte[] SrcId = Enumerable.Range(0xA0, 16).Select(i => (byte)i).ToArray();
     private static readonly byte[] DstId = Enumerable.Range(0, 16).Select(i => (byte)i).ToArray();
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryParse_UnknownTypeByte_Rejected()
     {
         // An old peer still sending the retired plaintext Ping (4), or plain garbage (255), in an otherwise
@@ -25,7 +25,7 @@ public class WireParseTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TryParse_KnownType_RoundTrips()
     {
         // The WhoAmIResp the server sends back after a WhoAmI (UdpSessionPlaneTests decodes its body as an endpoint).
@@ -37,7 +37,7 @@ public class WireParseTests
         Assert.Equal(body, parsed.Body.ToArray());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void DecodeEndpoint_KnownFamilies_Decode()
     {
         var v4 = Wire.DecodeEndpoint(new byte[] { 0, 203, 0, 113, 9, 0x1d, 0x13 });
@@ -48,7 +48,7 @@ public class WireParseTests
         Assert.Equal(new IPEndPoint(IPAddress.Parse("2001:db8::1"), 7443), v6);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void DecodeEndpoint_UnknownFamily_Rejected()
     {
         // The pre-fix family check only tested for 0 and fell through to addrLen 16 — so a family of 2 with a

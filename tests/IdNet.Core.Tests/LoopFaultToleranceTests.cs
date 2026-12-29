@@ -24,7 +24,7 @@ public class LoopFaultToleranceTests
     private bool WarnLogged(params string[] mustContain)
         => _logs.Any(l => l.Level == LogLevel.Warn && mustContain.All(n => l.Line.Contains(n, StringComparison.Ordinal)));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Reaper_Evicts_The_Next_Stale_Member_When_A_PresenceChanged_Subscriber_Throws()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -67,7 +67,7 @@ public class LoopFaultToleranceTests
             "no Warn line naming the eviction fault and the node — silent loop death is the #243 symptom");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Udp_Relay_Keeps_Working_When_The_EndpointObserved_Host_Callback_Throws()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -133,7 +133,7 @@ public class LoopFaultToleranceTests
         Assert.Equal(1, server.UdpRelayedCount); // exactly this one frame was relayed — the faulted one was dropped, not half-processed
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Accept_Loop_Survives_A_Transient_Socket_Fault_And_Keeps_Accepting()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));

@@ -20,7 +20,7 @@ public sealed class WinNetworkMonitorCollection { }
 [Collection("win-network-monitor")]
 public class WinNetworkMonitorTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Armed_Monitor_Idles_Without_Burning_Cpu()
     {
         if (!OperatingSystem.IsWindows())
@@ -62,7 +62,7 @@ public class WinNetworkMonitorTests
         return self.TotalProcessorTime - before;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Dispose_Is_Idempotent()
     {
         if (!OperatingSystem.IsWindows())
@@ -77,7 +77,7 @@ public class WinNetworkMonitorTests
         Assert.Null(Record.Exception(monitor.Dispose)); // the handle is already gone — a no-op
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("0.0.0.0", 0, true)]       // a default route added / removed / re-metricked: a handover
     [InlineData("0.0.0.0", 1, false)]      // idnet's /1 halves
     [InlineData("128.0.0.0", 1, false)]
@@ -101,7 +101,7 @@ public class WinNetworkMonitorTests
         finally { Marshal.FreeHGlobal(mem); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Callback_Without_Row_Data_Signals() =>
         Assert.True(WinNetConfig.IsDefaultRouteChange(IntPtr.Zero)); // nothing to rule the change out with
 }

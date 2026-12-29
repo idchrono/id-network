@@ -34,7 +34,7 @@ public class SqliteLogStoreTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Write_Query_RoundTrips_Every_Level_And_Message_Chars()
     {
         var store = OpenStore();
@@ -53,7 +53,7 @@ public class SqliteLogStoreTests : IDisposable
         Assert.Equal(entries, store.Query()); // record equality per row, chronological order preserved.
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Query_Window_Is_Inclusive_At_Both_Ends_And_Inverted_Matches_Nothing()
     {
         var store = OpenStore();
@@ -69,7 +69,7 @@ public class SqliteLogStoreTests : IDisposable
         Assert.Empty(store.Query(BaseUtc.AddHours(5), BaseUtc)); // inverted window matches nothing — same contract as the reader.
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Query_MinLevel_Floors_ExactLevel_Pins_And_Both_And_Together()
     {
         var store = OpenStore();
@@ -83,7 +83,7 @@ public class SqliteLogStoreTests : IDisposable
         Assert.Equal(["at-Error"], store.Query(minLevel: LogLevel.Warn, exactLevel: LogLevel.Error).Select(e => e.Message)); // min and exact AND together.
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Query_Contains_Is_Ordinal_Case_Sensitive_Substring()
     {
         var store = OpenStore();
@@ -97,7 +97,7 @@ public class SqliteLogStoreTests : IDisposable
         Assert.Equal(3, store.Query(contains: "").Count);                                                    // empty needle = no filter, like the reader.
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Query_Limit_Caps_Oldest_First_And_Rejects_NonPositive()
     {
         var store = OpenStore();
@@ -113,7 +113,7 @@ public class SqliteLogStoreTests : IDisposable
         Assert.Empty(store.Query(maxEntries: -1));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Prune_Deletes_Strictly_Older_Rows_Only_And_Counts_Them()
     {
         var store = OpenStore(clockUtc: () => BaseUtc); // freeze the clock so open/rollover prunes cannot touch this window.
@@ -129,7 +129,7 @@ public class SqliteLogStoreTests : IDisposable
         Assert.Equal(0, store.Prune(cutoff)); // idempotent: nothing left below the cutoff.
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Bounds_Answers_Empty_And_Populated_Store()
     {
         var store = OpenStore();
@@ -148,7 +148,7 @@ public class SqliteLogStoreTests : IDisposable
         Assert.Equal(3, count);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Retention_Runs_At_Open_And_Day_Rollover_With_Whole_Day_Cutoff()
     {
         var path = NewDbPath();
@@ -176,7 +176,7 @@ public class SqliteLogStoreTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Enumerate_Streams_Window_Oldest_First_Uncapped()
     {
         var store = OpenStore();
@@ -193,7 +193,7 @@ public class SqliteLogStoreTests : IDisposable
         Assert.Equal(ILogStore.DefaultMaxEntries, store.Query().Count);                     // sanity: Query itself stays capped at the default.
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Concurrent_Writes_And_Reads_Coexist_Under_Wal()
     {
         var store = OpenStore();
@@ -226,7 +226,7 @@ public class SqliteLogStoreTests : IDisposable
 
     private string NewDbPath() => Path.Combine(_dir, $"idnet-{Guid.NewGuid():N}.db");
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Db_And_Wal_Sidecars_End_Up_0600_And_A_Loose_Db_Is_Tightened_On_Open()
     {
         if (OperatingSystem.IsWindows())

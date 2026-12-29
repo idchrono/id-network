@@ -161,7 +161,7 @@ public sealed class EngineSetupCancellationTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Disconnect_During_Full_Tunnel_Setup_Leaves_Nothing_Installed()
     {
         // AC1: the pump parks inside SetupFullTunnel; the Disconnect's teardown must wait for that step, and once
@@ -193,7 +193,7 @@ public sealed class EngineSetupCancellationTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Disconnect_During_Exit_Nat_Setup_Leaves_No_Nat()
     {
         // AC2: an exit-role session parks inside SetupExitNodeNat; the stop's NAT removal must be the LAST NAT
@@ -225,7 +225,7 @@ public sealed class EngineSetupCancellationTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Disconnect_During_Interface_Setup_Installs_No_Routes()
     {
         // AC3: the pump parks inside ConfigureInterface — the FIRST install step; after the release nothing at all

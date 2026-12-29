@@ -49,7 +49,7 @@ public class SessionSoakTests
         }
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(DataTransport.Udp)]
     [InlineData(DataTransport.Tcp)]
     public async Task Relayed_Load_Survives_Repeated_Rekeys_Without_Loss(DataTransport transport)

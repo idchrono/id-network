@@ -14,7 +14,7 @@ public class UpdateSettingsTests
 
     // ---- store ---------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Absent_File_Defaults_To_Off()
     {
         var path = TempPath(); // never written — fresh machine
@@ -24,7 +24,7 @@ public class UpdateSettingsTests
         Assert.Equal("update-settings.json", Path.GetFileName(UpdateSettings.DefaultPath)); // the plan's file name, resolved through ConfigPaths like every sibling store
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Write_Persists_Valid_Json_Mode_0600_And_Round_Trips()
     {
         var path = TempPath();
@@ -48,7 +48,7 @@ public class UpdateSettingsTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Corrupt_File_Falls_Back_To_Defaults_And_The_Next_Save_Repairs_It()
     {
         // Documented behaviour: a corrupt/unreadable file reads as OFF (the safe default — auto update must never survive garbage), and the next save rewrites valid JSON over it.
@@ -65,7 +65,7 @@ public class UpdateSettingsTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Missing_Key_Reads_As_Off()
     {
         var path = TempPath();
@@ -75,7 +75,7 @@ public class UpdateSettingsTests
 
     // ---- spec #378 / #461: the one-time feed-epoch migration ----------------------------------------------------------
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("""{ "autoUpdate": true, "source": "https://srv/downloads/", "feedEpoch": 1 }""")]         // a #378-era file: the server's announced root
     [InlineData("""{ "autoUpdate": true, "source": "https://old-vps.example.com/downloads/" }""")]          // a pre-feed file: no marker at all
     [InlineData("""{ "autoUpdate": true, "source": "https://vpn.example.com/downloads/", "feedEpoch": 0 }""")] // an explicit 0 migrates like an absent key
@@ -97,7 +97,7 @@ public class UpdateSettingsTests
         Assert.True(new UpdateSettings(path).AutoUpdate); // a restart reads the migrated file as-is
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void An_Epoch_2_File_Loads_Verbatim_Without_A_Rewrite()
     {
         var path = TempPath();
@@ -111,7 +111,7 @@ public class UpdateSettingsTests
         Assert.Equal(stamp, File.GetLastWriteTimeUtc(path));    // …not even rewritten with the same bytes
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Legacy_List_Keys_Load_And_The_Migration_Writes_The_New_Shape_Only()
     {
         // The pre-#53 file shape carried a source list + selection (and no epoch): both keys are ignored on read and the
@@ -128,7 +128,7 @@ public class UpdateSettingsTests
 
     // ---- old-format file tolerance (plan client-desired-state-reconnect) -----------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Old_Format_File_With_A_Stale_Reconnect_Flag_Key_Loads_And_The_Key_Is_Dropped_On_The_Next_Save()
     {
         var staleKey = "autoConnect" + "Once"; // assembled at runtime: the removal-proof grep (this plan's AC) must find no marker identifier in the repo
@@ -164,14 +164,14 @@ public class UpdateSettingsTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void AutoUpdate_Flag_Beats_Env()
     {
         WithAutoUpdateEnv("off", () => Assert.True(IdNet.Client.Cli.CliOptions.Parse(["--auto-update", "on"], Usage).Options!.AutoUpdate));   // explicit flag wins over env=off…
         WithAutoUpdateEnv("1", () => Assert.False(IdNet.Client.Cli.CliOptions.Parse(["--auto-update", "off"], Usage).Options!.AutoUpdate));    // …in BOTH directions.
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void AutoUpdate_Env_Applies_Without_Flag()
     {
         WithAutoUpdateEnv("on", () => Assert.True(IdNet.Client.Cli.CliOptions.Parse([], Usage).Options!.AutoUpdate));   // on/1/true all read as ON…
@@ -179,13 +179,13 @@ public class UpdateSettingsTests
         WithAutoUpdateEnv("maybe", () => Assert.Null(IdNet.Client.Cli.CliOptions.Parse([], Usage).Options!.AutoUpdate)); // an unrecognized env value reads as UNSET (the file decides), like the exit-node env's stance — never a guess
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void AutoUpdate_Unset_Reads_As_Null_So_The_File_Decides()
     {
         WithAutoUpdateEnv(null, () => Assert.Null(IdNet.Client.Cli.CliOptions.Parse([], Usage).Options!.AutoUpdate)); // neither flag nor env → null: update-settings.json (default OFF) stands
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void AutoUpdate_Flag_Needs_On_Or_Off()
     {
         var (_, err1) = IdNet.Client.Cli.CliOptions.Parse(["--auto-update", "maybe"], Usage); // a typo must fail at start-up, not silently flip the switch

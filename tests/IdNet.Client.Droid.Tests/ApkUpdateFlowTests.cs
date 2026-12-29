@@ -12,7 +12,7 @@ public class ApkUpdateFlowTests
 {
     private static string Sha(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Android_Artifact_Contract_Matches_The_Deploy_Layout()
     {
         Assert.Equal("android", ApkUpdate.PlatformKey);                 // the manifest / announcement platform key the server publishes generically
@@ -21,7 +21,7 @@ public class ApkUpdateFlowTests
 
     // ---- hash verification (bytes + the offer's expected hash → ok / mismatch) -------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Sha256_Verification_Accepts_Matching_Rejects_Tampered()
     {
         var bytes = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 }; // stand-in APK payload — the check is content-agnostic
@@ -37,7 +37,7 @@ public class ApkUpdateFlowTests
         Assert.False(ApkUpdate.Sha256Matches(new MemoryStream(bytes), "   "));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Sha256_Mismatch_Is_Detected_Across_Boundary_Sized_Inputs()
     {
         var big = new byte[100_000]; // larger than any internal block size — the hash covers the WHOLE stream, not a prefix
@@ -50,7 +50,7 @@ public class ApkUpdateFlowTests
 
     // ---- install session results (assertable without a device; the system dialog itself stays manual-checks) ---------
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(ApkUpdate.StatusPendingUserAction)] // the confirmation dialog is next — not a failure
     [InlineData(ApkUpdate.StatusSuccess)]
     [InlineData(ApkUpdate.StatusFailureAborted)]    // the user's own cancel — Install stays offered without a red error line
@@ -59,7 +59,7 @@ public class ApkUpdateFlowTests
         Assert.Null(ApkUpdate.DescribeInstallFailure(status, "ignored"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Install_Conflict_Names_The_Signing_Key_And_Keeps_The_System_Message()
     {
         var text = ApkUpdate.DescribeInstallFailure(5, "INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match"); // STATUS_FAILURE_CONFLICT
@@ -71,14 +71,14 @@ public class ApkUpdateFlowTests
         Assert.EndsWith("INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match", text); // the system's own reason travels verbatim
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Install_Unknown_Failure_Status_Still_Reports_Its_Code()
     {
         Assert.Equal("install failed (status 42)", ApkUpdate.DescribeInstallFailure(42, null));
         Assert.Equal("not enough storage", ApkUpdate.DescribeInstallFailure(6, "  ")); // a blank system message is dropped, not appended
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Install_Result_Extras_Match_The_Android_Constants()
     {
         Assert.Equal("android.content.pm.extra.STATUS", ApkUpdate.ExtraStatus);                 // PackageInstaller.EXTRA_STATUS

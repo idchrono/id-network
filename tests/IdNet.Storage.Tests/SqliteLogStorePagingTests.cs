@@ -42,7 +42,7 @@ public class SqliteLogStorePagingTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Multi_Day_Paging_Walk_Covers_Everything_Once_Newest_First()
     {
         var store = OpenStore();
@@ -57,7 +57,7 @@ public class SqliteLogStorePagingTests : IDisposable
         Assert.False(walk.Pages[^1].HasCursor);                                                                      // …and the walk ends on an exhausted page.
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Cross_Day_Boundary_And_Manual_Eof_Of_Day_Cursors()
     {
         var store = OpenStore();
@@ -95,7 +95,7 @@ public class SqliteLogStorePagingTests : IDisposable
         Assert.Null(tailSqlite.NextCursor);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Filters_Combined_With_Paging()
     {
         var store = OpenStore();
@@ -141,7 +141,7 @@ public class SqliteLogStorePagingTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Window_Inclusive_At_Millisecond_Bounds_And_Inverted_Empty()
     {
         var store = OpenStore();
@@ -168,7 +168,7 @@ public class SqliteLogStorePagingTests : IDisposable
         Assert.False(invertedSqlite.WorkCapped);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Sqlite_Limit_Clamps_To_One_Until_DefaultMaxEntries()
     {
         var small = OpenStore();
@@ -202,7 +202,7 @@ public class SqliteLogStorePagingTests : IDisposable
             firstPage.Entries.Select(e => e.Message).Concat(rest)); // exactly once each across the clamped pages.
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Sqlite_WorkCap_Partial_Pages_Resume_To_Completion()
     {
         var store = OpenStore(clockUtc: () => ClockNow);
@@ -242,7 +242,7 @@ public class SqliteLogStorePagingTests : IDisposable
         Assert.Equal(expected, drained); // resume-to-completion: no dupes, no gaps.
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Sqlite_Millisecond_WorkCap_Still_Terminates_And_Resumes()
     {
         var store = OpenStore();
@@ -258,7 +258,7 @@ public class SqliteLogStorePagingTests : IDisposable
         Assert.False(drained.Pages[^1].WorkCapped); // exhaustion is a clean end, never a spurious cap.
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Malformed_Cursors_Return_Empty_Page_And_Null_Cursor()
     {
         var store = OpenStore();
@@ -285,7 +285,7 @@ public class SqliteLogStorePagingTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Unsupported_Regex_Construct_Pages_Empty_Instead_Of_Throwing()
     {
         // #436: the NonBacktracking engine reports constructs it cannot run (backreference, lookaround, atomic group, conditional,
@@ -302,7 +302,7 @@ public class SqliteLogStorePagingTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Clock_Skew_Out_Of_Order_Timestamps_Page_In_Write_Order()
     {
         // A clock adjustment makes ts run backwards mid-day. The SQLite store's (day DESC, id DESC) keyset pages by physical reverse-append
@@ -322,7 +322,7 @@ public class SqliteLogStorePagingTests : IDisposable
         Assert.Equal(skewed.AsEnumerable().Reverse().Select(e => e.Message), sqliteWalk.Messages); // newest append first, row for row.
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Appends_Above_An_Issued_Cursor_Stay_Invisible_Until_A_Fresh_Query()
     {
         var store = OpenStore();
@@ -360,7 +360,7 @@ public class SqliteLogStorePagingTests : IDisposable
         Assert.Equal(100 + ((fetched - 1) * 5), store.Bounds().Count); // …and they are on disk for fresh queries.
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Enumerate_Forward_Stream_Is_Chronological_And_Window_Inclusive()
     {
         var store = OpenStore();
@@ -377,7 +377,7 @@ public class SqliteLogStorePagingTests : IDisposable
         Assert.Empty(store.Enumerate(to, from));               // …and an inverted window yields nothing.
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Newest_Page_Over_Large_Table_Is_Correct_And_Reads_Bounded_Work()
     {
         const int Rows = 8_000; // far more than one page or work cap's worth of scanning for a small Limit.

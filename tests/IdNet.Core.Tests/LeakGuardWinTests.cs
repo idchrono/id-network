@@ -24,7 +24,7 @@ public class LeakGuardWinTests : IDisposable
 
     // ---- pure builders, every host -----------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void ParseFirewallPolicy_ReadsTheCommaPair_KeepsVerbatim()
     {
         var shown = "\r\n ----------------------------------------------------------------------\r\n Domain Private\r\n Enabled Yes\r\n Firewall Policy                              BlockInbound,AllowOutbound\r\n Loops allowed Yes\r\n";
@@ -34,7 +34,7 @@ public class LeakGuardWinTests : IDisposable
         Assert.Null(WinLeakGuard.ParseFirewallPolicy(null));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void ProfileArgs_BlockOutbound_KeepTheFoundInboundSemantics()
     {
         // INPUT-shaped state is never ours to change: inbound stays exactly as found, outbound flips to block.
@@ -47,7 +47,7 @@ public class LeakGuardWinTests : IDisposable
             WinLeakGuard.RestorePolicyArgs("BlockInbound,AllowOutbound"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void InstallScript_GroupsEveryAllowAndConvergesFirst()
     {
         var script = Decode(WinLeakGuard.Encoded(WinLeakGuard.InstallScript(Policy(), @"C:\Program Files\idnet\idnet-client-windows.exe")));
@@ -64,7 +64,7 @@ public class LeakGuardWinTests : IDisposable
         Assert.DoesNotContain("idnet leak guard carve", script); // spec #373 invariant: the guard's convergence touches ONLY its own literal group — the carve-out contents outlive every arm/refresh natively
     }
 
-    [Fact] // plan dns-forwarding #135: one rule PAIR (UDP + TCP, entry port) per plain forwarder
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // plan dns-forwarding #135: one rule PAIR (UDP + TCP, entry port) per plain forwarder
     public void InstallScript_PlainForwarders_GetARulePairEach()
     {
         var script = Decode(WinLeakGuard.Encoded(WinLeakGuard.InstallScript(
@@ -74,7 +74,7 @@ public class LeakGuardWinTests : IDisposable
         Assert.Contains("-Name 'idnet-guard-doh' -DisplayName 'idnet leak guard: doh' -Direction Outbound -Action Allow -Protocol TCP -RemotePort 443 -RemoteAddress '185.12.64.1'", script); // DoH unchanged beside it
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void InstallScript_WithoutSessionOrAddresses_SkipsTheirRules()
     {
         var script = Decode(WinLeakGuard.Encoded(WinLeakGuard.InstallScript(
@@ -89,7 +89,7 @@ public class LeakGuardWinTests : IDisposable
 
     // ---- carve-out scripts (spec #373): the per-destination guard allows' own surface -------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void CarveRuleName_Colons_Never_Reach_The_Name()
     {
         Assert.Equal("idnet-carve-203.0.113.9", WinLeakGuard.CarveRuleName(IPAddress.Parse("203.0.113.9"))); // dots stay — an address never contains a dash, so the name maps back to exactly one address
@@ -98,7 +98,7 @@ public class LeakGuardWinTests : IDisposable
         Assert.DoesNotContain(':', WinLeakGuard.CarveRuleName(IPAddress.Parse("2001:db8::1"))); // the address itself rides -RemoteAddress untouched — only the NAME is sanitized
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void CarveAllowScript_ConvergesByName_ThenAdds_ToTheCarveGroup()
     {
         var script = Decode(WinLeakGuard.Encoded(WinLeakGuard.CarveAllowScript(IPAddress.Parse("203.0.113.9"))));
@@ -110,7 +110,7 @@ public class LeakGuardWinTests : IDisposable
         Assert.Contains("exit 1", script); // the ADD is not quiet: a failure fails the script so AddCarveAllow throws and the router retries
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void CarveAllowScript_V6_NameIsSanitized_AddressRidesVerbatim()
     {
         var script = Decode(WinLeakGuard.Encoded(WinLeakGuard.CarveAllowScript(IPAddress.Parse("2001:db8::1"))));
@@ -119,7 +119,7 @@ public class LeakGuardWinTests : IDisposable
         Assert.Contains("-DisplayName 'idnet leak guard carve: 2001:db8::1'", script);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void CarveRemoveAndDrainScripts_TouchOnlyTheCarveSurface()
     {
         var remove = Decode(WinLeakGuard.Encoded(WinLeakGuard.CarveRemoveScript(IPAddress.Parse("203.0.113.9"))));
@@ -132,7 +132,7 @@ public class LeakGuardWinTests : IDisposable
         Assert.DoesNotContain("-Name 'idnet-carve", drain); // the WHOLE group, not per-name: a state file lost to a crash still drains
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void RemoveScript_DeletesBothGroups_InOneInvocation()
     {
         var script = Decode(WinLeakGuard.Encoded(WinLeakGuard.RemoveScript()));
@@ -142,7 +142,7 @@ public class LeakGuardWinTests : IDisposable
         Assert.Equal(1, script.Split("exit 0").Length - 1);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Snapshot_RoundTripsAndRefusesCorrupt()
     {
         Directory.CreateDirectory(_dir);
@@ -165,7 +165,7 @@ public class LeakGuardWinTests : IDisposable
 
     // ---- flows over the exec seam (OS-gated, like WinDnsOverrideTests) --------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Install_SnapshotsBeforeAnything_ThenRules_ThenBlock()
     {
         if (!OperatingSystem.IsWindows())
@@ -196,7 +196,7 @@ public class LeakGuardWinTests : IDisposable
         finally { WinDnsOverride.ExecOverride = null; }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Install_CrashRecovery_KeepsTheTrueOriginalSnapshot()
     {
         if (!OperatingSystem.IsWindows())
@@ -225,7 +225,7 @@ public class LeakGuardWinTests : IDisposable
         finally { WinDnsOverride.ExecOverride = null; }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Remove_RestoresSavedPolicy_Verbatim_AndSpendsTheSnapshot()
     {
         if (!OperatingSystem.IsWindows())
@@ -254,7 +254,7 @@ public class LeakGuardWinTests : IDisposable
         finally { WinDnsOverride.ExecOverride = null; }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Remove_CorruptSnapshot_DeletesMemory_KeepsTheBlock()
     {
         if (!OperatingSystem.IsWindows())
@@ -279,7 +279,7 @@ public class LeakGuardWinTests : IDisposable
         finally { WinDnsOverride.ExecOverride = null; }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Remove_NothingInstalled_IsSilentlyDone()
     {
         if (!OperatingSystem.IsWindows())
@@ -302,7 +302,7 @@ public class LeakGuardWinTests : IDisposable
         finally { WinDnsOverride.ExecOverride = null; }
     }
 
-    [Fact] // spec #373
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // spec #373
     public void AddCarveAllow_RunsTheEncodedCarveScript_AndThrowsWithTheToolOutput()
     {
         if (!OperatingSystem.IsWindows())
@@ -334,7 +334,7 @@ public class LeakGuardWinTests : IDisposable
         finally { WinDnsOverride.ExecOverride = null; }
     }
 
-    [Fact] // spec #373
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // spec #373
     public void RemoveCarveAllow_And_Drain_NeverThrow_OnSpawnFailureOrNonZeroExit()
     {
         if (!OperatingSystem.IsWindows())

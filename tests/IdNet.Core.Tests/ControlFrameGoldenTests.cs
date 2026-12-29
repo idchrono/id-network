@@ -77,7 +77,7 @@ public class ControlFrameGoldenTests
             """{"t":"rekey-ok","M2":"CwQGBwQLCg=="}"""),
     ];
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [MemberData(nameof(GoldenNames))]
     public void Serialized_bytes_match_the_pin(string name)
     {
@@ -97,7 +97,7 @@ public class ControlFrameGoldenTests
         return data;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Every_wire_discriminator_has_a_golden()
     {
         var wire = typeof(ControlMessage)

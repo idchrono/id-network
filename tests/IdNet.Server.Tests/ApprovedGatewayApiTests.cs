@@ -24,15 +24,15 @@ public class ApprovedGatewayApiTests : IAsyncLifetime
     private WebServer _web = null!;
     private HttpClient _http = null!;
 
-    public Task InitializeAsync()
+    public ValueTask InitializeAsync()
     {
         _web = new WebServer(new WebOptions(0, Token, _registry, _clients, _joinLinks));
         _web.Start();
         _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(5) };
-        return Task.CompletedTask;
+        return ValueTask.CompletedTask;
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         _http.Dispose();
         await _web.DisposeAsync();
@@ -73,7 +73,7 @@ public class ApprovedGatewayApiTests : IAsyncLifetime
 
     // ---- store level -------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Record_Defaults_To_Not_Approved_And_Set_Approves_With_One_Event_Per_Transition()
     {
         var store = new ClientStore(path: null, serverPub: KeyPair.Generate().Public);
@@ -100,7 +100,7 @@ public class ApprovedGatewayApiTests : IAsyncLifetime
         Assert.False(events[1].Approved);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void SetApprovedGateway_Refuses_Unknown_And_Revoked_Records()
     {
         var store = new ClientStore(path: null, serverPub: KeyPair.Generate().Public);
@@ -110,7 +110,7 @@ public class ApprovedGatewayApiTests : IAsyncLifetime
         Assert.Throws<InvalidOperationException>(() => store.SetApprovedGateway(cfg.ClientId!, true)); // audit rows stay as-is
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Old_Clients_Json_Without_The_Field_Loads_As_Not_Approved()
     {
         // A clients.json written BEFORE #213: no approvedGateway field anywhere in the row.
@@ -131,7 +131,7 @@ public class ApprovedGatewayApiTests : IAsyncLifetime
 
     // ---- HTTP level --------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Patch_Approved_Gateway_204_Then_Get_Projects_It()
     {
         var clientId = await AddDeviceAsync("exit-box");
@@ -161,7 +161,7 @@ public class ApprovedGatewayApiTests : IAsyncLifetime
         Assert.False(after.GetProperty("approvedGateway").GetBoolean());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Patch_Errors_Map_Like_Rename_And_Name_Only_Keeps_Old_Behaviour()
     {
         var alpha = await AddDeviceAsync("alpha");
@@ -181,7 +181,7 @@ public class ApprovedGatewayApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Conflict, await PatchAsync(alpha, new { name = "bravo" })); // a name an ACTIVE client already holds — old 409 rule intact
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Patch_Approve_On_Revoked_Row_Conflicts()
     {
         var clientId = await AddDeviceAsync("zombie");

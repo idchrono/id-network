@@ -23,7 +23,7 @@ public sealed class EngineConnectFailureTests
 {
     /// <summary>A refused dial is transient: ConnectFailed fires once with Fatal=false and whatever text today's stringification already
     /// produced (the status line must keep it verbatim).</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Refused_Dial_Fires_Transient_ConnectFailed_And_Status_Line_Keeps_Todays_Wording()
     {
         var engine = NewEngine();
@@ -50,7 +50,7 @@ public sealed class EngineConnectFailureTests
 
     /// <summary>A server that accepts the TCP connection but never answers our register hits MeshNode's 10 s response timeout — the exact
     /// incident class behind this plan. Transient by definition (register silence), and the event must carry TimeoutException's message verbatim.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Silent_Server_Register_Timeout_Fires_Transient_With_MeshNodes_Message()
     {
         var engine = NewEngine();
@@ -89,8 +89,8 @@ public sealed class EngineConnectFailureTests
 
     /// <summary>A server-side refusal is fatal: an unknown client's handshake is dropped silently after m1 (plan per-client-keys), which
     /// MeshNode surfaces as <see cref="HandshakeRejectedException"/>. Retrying can never heal it — only a new config can.</summary>
-    [Fact]
-    public async Task Unknown_Key_Handshake_Drop_Fires_Fatal_With_The_Import_A_New_Config_Message()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Unknown_Key_Handshake_Drop_Fires_Fatal_With_The_Import_A_New_Config_Message() // meaningfulness: asserts via AssertHandshakeRejectedAsync (the fatal HandshakeRejectedException wording)
     {
         await using var fx = MeshServerFixture.Create(); // real CoordinationServer + client store, ephemeral ports
         var (cfg, _) = fx.Mint();                        // a REAL record exists — the identity below is deliberately NOT one of them
@@ -100,7 +100,7 @@ public sealed class EngineConnectFailureTests
     }
 
     /// <summary>A revoked device: its record still exists but is revoked, so the server drops the handshake — same message, same fatal class.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Revoked_Client_Handshake_Drop_Fires_Fatal_With_The_Import_A_New_Config_Message()
     {
         await using var fx = MeshServerFixture.Create();
@@ -112,8 +112,8 @@ public sealed class EngineConnectFailureTests
 
     /// <summary>An outdated config (the server's key changed since it was minted): the m1 is sealed to a key the server does not hold, it
     /// cannot authenticate it and closes silently — indistinguishable on the wire from a revocation, so the same message.</summary>
-    [Fact]
-    public async Task Wrong_Server_Key_Handshake_Drop_Fires_Fatal_With_The_Import_A_New_Config_Message()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Wrong_Server_Key_Handshake_Drop_Fires_Fatal_With_The_Import_A_New_Config_Message() // meaningfulness: asserts via AssertHandshakeRejectedAsync (the fatal HandshakeRejectedException wording)
     {
         await using var fx = MeshServerFixture.Create();
         var (cfg, _) = fx.Mint(); // a valid, unrevoked device — only the server key in its config is wrong

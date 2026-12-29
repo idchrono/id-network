@@ -23,7 +23,7 @@ public class TokenFileTests : IDisposable
 
     // ---- the decision (pure) ----------------------------------------------------------------------------
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(true, false, true, ClientHost.TokenFileAction.Clear)]   // --web off
     [InlineData(true, true, false, ClientHost.TokenFileAction.Clear)]   // --web off, whatever the token provenance
     [InlineData(false, true, true, ClientHost.TokenFileAction.Clear)]   // user-supplied token: the operator already knows it
@@ -35,7 +35,7 @@ public class TokenFileTests : IDisposable
 
     // ---- the mechanics (best-effort by contract, failures logged not thrown) -----------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Write_Puts_Url_Then_Token_On_Separate_Lines()
     {
         var path = Path.Combine(_dir, "web-token.txt");
@@ -45,7 +45,7 @@ public class TokenFileTests : IDisposable
         Assert.Equal("http://127.0.0.1:8788\n0123456789abcdef", File.ReadAllText(path));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Write_Failure_Is_Swallowed_And_Logged()
     {
         var path = Path.Combine(_dir, new string(Path.GetInvalidFileNameChars())); // can never be created
@@ -57,7 +57,7 @@ public class TokenFileTests : IDisposable
         Assert.Contains(AppLog.Entries(), e => e.Message.StartsWith("web token file not written", StringComparison.Ordinal) && e.Level == IdNet.Core.Logging.LogLevel.Warn);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Clear_Removes_A_Stale_File()
     {
         var path = Path.Combine(_dir, "web-token.txt");
@@ -69,13 +69,13 @@ public class TokenFileTests : IDisposable
         Assert.Contains("stale web token file removed", AppLog.Snapshot());
     }
 
-    [Fact]
-    public void Clear_An_Absent_File_Is_A_Quiet_No_Op()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void Clear_An_Absent_File_Is_A_Quiet_No_Op() // meaningfulness: the assertion is the absence of a throw — clearing an absent token file is a quiet no-op
     {
         ClientHost.DeleteTokenFile(Path.Combine(_dir, "absent.txt")); // must not throw
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Clear_Failure_Is_Swallowed_And_Logged()
     {
         if (!OperatingSystem.IsWindows())

@@ -66,7 +66,7 @@ public class RekeyFloodTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Rekey_Spam_Is_Refused_While_The_Session_Stays_Live_On_Current_Keys()
     {
         await using var fx = MeshServerFixture.Create(floodGuard: RekeysPerMinute(1, burst: 3));
@@ -90,7 +90,7 @@ public class RekeyFloodTests
         await PingPongAsync(session, cts.Token); // still alive after a second refusal
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Default_Rekey_Budget_Absorbs_The_Burst_Then_Refuses()
     {
         // Spec #236: the --flood-guard flag is gone — production defaults are the only posture. The default per-session

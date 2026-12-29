@@ -23,11 +23,11 @@ public class WinDnsOverrideTests : IDisposable
 
     public void Dispose() { try { Directory.Delete(_dir, true); } catch { /* best effort */ } }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Override_Targets_Loopback_Port_Fifty_Three_Because_An_Interface_Dns_List_Has_No_Ports() =>
         Assert.Equal(53, WinDnsOverride.OverridePort); // apps always ask <server>:53 — there is no other option on this platform
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void ParseServerList_Splits_A_Space_Separated_Reg_Sz_Tolerantly()
     {
         Assert.Null(WinDnsOverride.ParseServerList(null)); // absent value = DHCP-assigned, not an empty static list
@@ -39,7 +39,7 @@ public class WinDnsOverrideTests : IDisposable
         Assert.Equal(["8.8.8.8"], WinDnsOverride.ParseServerList(" 8.8.8.8 ")); // the single-server common case
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void State_Round_Trips_A_Static_Snapshot()
     {
         var path = Path.Combine(_dir, "static.json");
@@ -53,7 +53,7 @@ public class WinDnsOverrideTests : IDisposable
         Assert.Equal(["8.8.8.8", "9.9.9.9"], adapter.PreviousStaticServers); // order preserved — the resolver's forward order depends on it
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void State_Round_Trips_A_Dhcp_Assigned_Snapshot_As_Null()
     {
         var path = Path.Combine(_dir, "dhcp.json");
@@ -67,7 +67,7 @@ public class WinDnsOverrideTests : IDisposable
         Assert.Null(adapter.PreviousStaticServers); // absence IS the "DHCP-assigned" marker — restore must hand DNS back to DHCP, not an empty static list
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void State_Round_Trips_The_Marker_Ip()
     {
         var path = Path.Combine(_dir, "marker.json");
@@ -80,7 +80,7 @@ public class WinDnsOverrideTests : IDisposable
         Assert.Equal(18u, Assert.Single(loaded.Adapters).InterfaceIndex);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void LoadState_Returns_Null_When_Missing_Corrupt_Or_Zero_Indexed()
     {
         Directory.CreateDirectory(_dir);
@@ -99,7 +99,7 @@ public class WinDnsOverrideTests : IDisposable
         Assert.Null(WinDnsOverride.LoadState(zeroed)); // interface 0 is not a real adapter: a zero-indexed list entry invalidates the whole record
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void IsOurMarker_Recognizes_Any_Single_Loopback_Entry()
     {
         Assert.True(WinDnsOverride.IsOurMarker(["127.0.0.1"])); // the override survived a crash + reboot with no state file left — snapshotting it would restore DNS to our dead port forever
@@ -115,7 +115,7 @@ public class WinDnsOverrideTests : IDisposable
     // CaptureUpstreams has no OS gate of its own any more — both its inputs are seam-dispatched, so the fakes below are
     // the whole story on any platform (the live walk + route table answer the same shape; task 02 pinned that boundary).
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Capture_Upstreams_Unions_Every_Adapter_With_The_Default_Route_First()
     {
         WinDnsOverride.AdapterEnumerationOverride = () =>
@@ -133,7 +133,7 @@ public class WinDnsOverrideTests : IDisposable
         finally { WinDnsOverride.AdapterEnumerationOverride = null; WinDnsOverride.DefaultRouteIfIndexOverride = null; }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Capture_Upstreams_Dedupes_Shared_Servers_And_Survives_A_Missing_Default_Route()
     {
         WinDnsOverride.AdapterEnumerationOverride = () =>
@@ -149,7 +149,7 @@ public class WinDnsOverrideTests : IDisposable
         finally { WinDnsOverride.AdapterEnumerationOverride = null; WinDnsOverride.DefaultRouteIfIndexOverride = null; }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Capture_Upstreams_Is_Null_Only_When_Nothing_Anywhere_Resolves()
     {
         WinDnsOverride.AdapterEnumerationOverride = () =>
@@ -174,7 +174,7 @@ public class WinDnsOverrideTests : IDisposable
     // command lines verbatim, then every install/restore test below drives the seam with fakes — no test ever runs the
     // real tool against a real adapter.
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Tool_Commands_Carry_The_Ifindex_The_Whole_List_And_The_Stop_Action()
     {
         // Pinned verbatim: ifindex-keyed (the state file's identifier — restore survives adapter renames, no name quoting),
@@ -191,7 +191,7 @@ public class WinDnsOverrideTests : IDisposable
             WinDnsOverride.ResetDnsArgs(7)); // the null-snapshot restore: hand DNS back to DHCP, never write DHCP servers as static
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Write_Dispatches_Set_Vs_Reset_And_Throws_With_The_Tool_Error()
     {
         var calls = new List<(string Exe, string Args)>();
@@ -226,7 +226,7 @@ public class WinDnsOverrideTests : IDisposable
     // tests feed the EXACT command lines the production code composes (the same builders the pins above use), so a
     // change to a builder breaks the tokenizer test, and a tokenizer change breaks the contract the builders rely on.
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void SplitCommandLine_Keeps_The_Powershell_Command_Payload_As_One_Argument()
     {
         // The shape SetDnsServers composes for the write: five flag tokens, then the whole -Command payload — embedded
@@ -244,7 +244,7 @@ public class WinDnsOverrideTests : IDisposable
             WinDnsOverride.SplitCommandLine(WinDnsOverride.ResetDnsArgs(7)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void SplitCommandLine_Keeps_The_Quoted_Netsh_Interface_Name_As_One_Argument()
     {
         // The marker-alias line WinResolverBind composes: "Loopback Pseudo-Interface 1" is the whole contract — its
@@ -266,7 +266,7 @@ public class WinDnsOverrideTests : IDisposable
     // Proven here as the pure resolver composition ("which key path WOULD be opened") — off-Windows there is no HKLM to
     // open; the live ReadDnsServers wires exactly these four functions (seam resolver, existence probe, scan, error).
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Resolved_Guid_Wins_The_Key_Path_And_The_InterfaceIdx_Scan_Never_Runs()
     {
         var scans = 0;
@@ -276,7 +276,7 @@ public class WinDnsOverrideTests : IDisposable
         Assert.Equal(0, scans);                                       // …and the legacy scan must never run when the primary mapping answered
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Failed_Conversion_Or_A_Missing_Guid_Key_Falls_Back_To_The_InterfaceIdx_Scan()
     {
         // Conversion fails (seam null — the incident-shape precondition) → the scan decides, with the same ifindex.
@@ -293,7 +293,7 @@ public class WinDnsOverrideTests : IDisposable
         Assert.Null(WinDnsOverride.ResolveAdapterSubKey(6, _ => null, _ => false, _ => null));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Guid_Resolver_Seam_Drives_ResolveInterfaceGuid()
     {
         WinDnsOverride.GuidResolverOverride = idx => idx == 42 ? "{SEAM}" : null;
@@ -307,7 +307,7 @@ public class WinDnsOverrideTests : IDisposable
 
     // ---- the adapter-enumeration seam: faked lists flow through the same pure filter the live walk's output does ----
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Faked_Adapters_Flow_Through_The_Ipv4_Only_Non_Empty_Filter_In_Source_Order()
     {
         WinDnsOverride.AdapterEnumerationOverride = () =>
@@ -328,7 +328,7 @@ public class WinDnsOverrideTests : IDisposable
         finally { WinDnsOverride.AdapterEnumerationOverride = null; }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void An_Adapter_Whose_Servers_Are_All_Ipv4_Survives_The_Filter_Untouched()
     {
         WinDnsOverride.AdapterEnumerationOverride = () => [new WinDnsOverride.AdapterDns(12, ["10.10.133.33", "10.8.3.33", "8.8.8.8"])];
@@ -346,7 +346,7 @@ public class WinDnsOverrideTests : IDisposable
     // refusal-by-name is asserted by WinPlatformTests), so these flows can only run on a Windows host — with the exec
     // seam faked, they change nothing on it either.
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Install_Snapshots_And_Overrides_Every_Dns_Carrying_Adapter_Before_Anything_Changes()
     {
         if (!OperatingSystem.IsWindows())
@@ -397,7 +397,7 @@ public class WinDnsOverrideTests : IDisposable
         finally { WinDnsOverride.AdapterEnumerationOverride = null; WinDnsOverride.StaticServersReadOverride = null; WinDnsOverride.ExecOverride = null; }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Install_Targets_Plain_Loopback_By_Default_And_Records_No_Marker()
     {
         if (!OperatingSystem.IsWindows())
@@ -421,7 +421,7 @@ public class WinDnsOverrideTests : IDisposable
         finally { WinDnsOverride.AdapterEnumerationOverride = null; WinDnsOverride.StaticServersReadOverride = null; WinDnsOverride.ExecOverride = null; }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Install_Refuses_A_Wrong_Port_And_A_Host_Without_Dns_Carrying_Adapters()
     {
         if (!OperatingSystem.IsWindows())
@@ -447,7 +447,7 @@ public class WinDnsOverrideTests : IDisposable
         finally { WinDnsOverride.AdapterEnumerationOverride = null; WinDnsOverride.ExecOverride = null; }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Install_Trusts_Recorded_Snapshots_Over_Live_Values_And_Restores_Stale_Records_First()
     {
         if (!OperatingSystem.IsWindows())
@@ -522,7 +522,7 @@ public class WinDnsOverrideTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Stale_Marker_Without_A_Record_Snapshots_As_Dhcp_Assigned()
     {
         if (!OperatingSystem.IsWindows())
@@ -544,7 +544,7 @@ public class WinDnsOverrideTests : IDisposable
         finally { WinDnsOverride.AdapterEnumerationOverride = null; WinDnsOverride.StaticServersReadOverride = null; WinDnsOverride.ExecOverride = null; }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Remove_Replays_Every_Snapshot_And_Deletes_A_Recorded_Marker_Alias()
     {
         if (!OperatingSystem.IsWindows())
@@ -573,7 +573,7 @@ public class WinDnsOverrideTests : IDisposable
         finally { WinDnsOverride.ExecOverride = null; }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Remove_Without_A_Marker_Ip_Never_Touches_Netsh()
     {
         if (!OperatingSystem.IsWindows())
@@ -599,7 +599,7 @@ public class WinDnsOverrideTests : IDisposable
         finally { WinDnsOverride.ExecOverride = null; }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Remove_Keeps_A_Failed_Restore_Pending()
     {
         if (!OperatingSystem.IsWindows())
@@ -647,7 +647,7 @@ public class WinDnsOverrideTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Retry_Restores_Pending_Adapters_By_Guid_And_Leaves_Live_Overrides()
     {
         if (!OperatingSystem.IsWindows())
@@ -723,7 +723,7 @@ public class WinDnsOverrideTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Legacy_Index_Only_Records_Still_Restore()
     {
         if (!OperatingSystem.IsWindows())
@@ -747,7 +747,7 @@ public class WinDnsOverrideTests : IDisposable
         finally { WinDnsOverride.ExecOverride = null; }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void LoadState_Defaults_The_Guid_And_Pending_Fields_For_Legacy_Files()
     {
         Directory.CreateDirectory(_dir);
@@ -762,7 +762,7 @@ public class WinDnsOverrideTests : IDisposable
         Assert.False(adapter.RestorePending); // …exactly as the issue's scope promises
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Failed_Adapter_Write_Rolls_Back_This_Runs_Writes_And_Rethrows_The_First_Error()
     {
         if (!OperatingSystem.IsWindows())
@@ -798,13 +798,13 @@ public class WinDnsOverrideTests : IDisposable
     // host. A drift here silently misreads IfIndex/OperStatus/the DNS chain — pinned exactly like WinNetConfigTests' rows.
     // The addresses mirror is a PREFIX of the native struct (which continues past OperStatus): its sizeof is the raw
     // 108 bytes rounded up to pointer alignment (8), not a native-struct size.
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(typeof(WinDnsOverride.IpAdapterAddressesPrefix), 112)]
     [InlineData(typeof(WinDnsOverride.IpAdapterDnsServerAddress), 32)]
     public void Adapter_Enumeration_Mirrors_Marshal_To_The_Native_Size(Type row, int size) =>
         Assert.Equal(size, Marshal.SizeOf(row));
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(typeof(WinDnsOverride.IpAdapterAddressesPrefix), "IfIndex", 4)]
     [InlineData(typeof(WinDnsOverride.IpAdapterAddressesPrefix), "Next", 8)]
     [InlineData(typeof(WinDnsOverride.IpAdapterAddressesPrefix), "FirstDnsServerAddress", 48)]
@@ -819,7 +819,7 @@ public class WinDnsOverrideTests : IDisposable
     // port owners. No OS gate either — the chain is OS-neutral composition over the two seams (production callers gate
     // on Windows; the live probe is a plain UDP socket bind).
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Bind_Chain_Picks_Plain_Loopback_When_The_Port_Is_Free_And_Never_Touches_Netsh()
     {
         var probes = new List<string>();
@@ -837,7 +837,7 @@ public class WinDnsOverrideTests : IDisposable
         finally { WinResolverBind.BindProbeOverride = null; WinDnsOverride.ExecOverride = null; }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Bind_Chain_Picks_The_Reuse_Bind_When_The_Plain_Bind_Loses()
     {
         WinResolverBind.BindProbeOverride = (_, reuse) => reuse; // the ICS shape: a wildcard holder refuses the plain bind but tolerates a specific-address reuse bind
@@ -853,7 +853,7 @@ public class WinDnsOverrideTests : IDisposable
         finally { WinResolverBind.BindProbeOverride = null; WinDnsOverride.ExecOverride = null; }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Bind_Chain_Takes_The_First_Marker_Alias_Only_After_Both_Loopback_Binds_Lose_Add_Before_Probe()
     {
         var events = new List<string>();
@@ -883,7 +883,7 @@ public class WinDnsOverrideTests : IDisposable
         finally { WinResolverBind.BindProbeOverride = null; WinDnsOverride.ExecOverride = null; }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Bind_Chain_Skips_A_Candidate_Whose_Alias_Add_Fails_And_Tries_The_Next_In_Order()
     {
         var events = new List<string>();
@@ -921,7 +921,7 @@ public class WinDnsOverrideTests : IDisposable
         finally { WinResolverBind.BindProbeOverride = null; WinDnsOverride.ExecOverride = null; }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void An_Already_Assigned_Alias_Is_Success_And_Schedules_No_Delete()
     {
         var events = new List<string>();
@@ -944,7 +944,7 @@ public class WinDnsOverrideTests : IDisposable
         finally { WinResolverBind.BindProbeOverride = null; WinDnsOverride.ExecOverride = null; }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Every_Attempt_Failing_Throws_With_The_Attempts_Listed_And_No_Dnscache_Stub()
     {
         WinResolverBind.BindProbeOverride = (_, _) => false;                       // every bind loses…
@@ -965,7 +965,7 @@ public class WinDnsOverrideTests : IDisposable
         finally { WinResolverBind.BindProbeOverride = null; WinDnsOverride.ExecOverride = null; }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Already_Assigned_Matching_Covers_The_Known_Netsh_Answers_And_Rejects_Real_Failures()
     {
         Assert.True(WinResolverBind.IsAlreadyAssigned("The object already exists."));       // netsh's duplicate-object answer
@@ -977,14 +977,14 @@ public class WinDnsOverrideTests : IDisposable
         Assert.False(WinResolverBind.IsAlreadyAssigned("There are no active interfaces with the specified name.")); // a localized-name mismatch reads as a hard failure — the chain throws loudly with this text
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Marker_Netsh_Command_Lines_Are_Pinned_Verbatim()
     {
         Assert.Equal("interface ip add address \"Loopback Pseudo-Interface 1\" 127.0.0.54 255.255.255.255", WinResolverBind.AddAliasArgs("127.0.0.54"));
         Assert.Equal("interface ip delete address \"Loopback Pseudo-Interface 1\" 127.0.0.54", WinResolverBind.DeleteAliasArgs("127.0.0.54"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void RemoveMarker_Runs_The_Netsh_Delete_Best_Effort_And_Never_Throws()
     {
         var calls = new List<(string Exe, string Args)>();
@@ -1007,7 +1007,7 @@ public class WinDnsOverrideTests : IDisposable
         finally { WinDnsOverride.ExecOverride = null; }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Marker_Candidates_Are_The_Five_Aliases_Around_The_Dnscache_Stub()
     {
         Assert.Equal(["127.0.0.54", "127.0.0.55", "127.0.0.56", "127.0.0.57", "127.0.0.58"], [.. WinResolverBind.MarkerCandidates.Select(c => c.ToString())]); // attempt order pinned — and 127.0.0.53 (Win11's dnscache stub) is NOT among them

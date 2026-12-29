@@ -10,7 +10,7 @@ public class PfAnchorTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "pf-anchor-" + Guid.NewGuid().ToString("N"));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Args_AreTheExactPfctlForms()
     {
         Assert.Equal($"-a {PfAnchor.GuardName} -f /tmp/rules.conf", PfAnchor.LoadArgs(PfAnchor.GuardName, "/tmp/rules.conf"));
@@ -23,7 +23,7 @@ public class PfAnchorTests : IDisposable
         Assert.Equal($"-a {PfAnchor.NatName} -F all", PfAnchor.FlushArgs(PfAnchor.NatName));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Names_AreDistinctChildrenOfApplesWildcard_AndTheGuardSortsFirst()
     {
         var names = new[] { PfAnchor.GuardName, PfAnchor.DnsName, PfAnchor.NatName };
@@ -33,7 +33,7 @@ public class PfAnchorTests : IDisposable
         Assert.True(string.CompareOrdinal(PfAnchor.GuardName, PfAnchor.NatName) < 0, "the guard must be evaluated before the NAT anchor");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Apply_LoadsTheRulesVerbatim_ReadsBackBothSections_AndDeletesA0600TempFile()
     {
         var dir = Path.Combine(_dir, "cfg", "idnet"); // missing on purpose — Apply creates it
@@ -78,7 +78,7 @@ public class PfAnchorTests : IDisposable
         Assert.DoesNotContain(calls, call => call.Contains("-n -f", StringComparison.Ordinal) || call.Contains("-f /etc/pf.conf", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Apply_DeletesTheTempFile_WhenTheLoadThrows()
     {
         Directory.CreateDirectory(_dir);
@@ -96,7 +96,7 @@ public class PfAnchorTests : IDisposable
         Assert.False(File.Exists(loadFile), "a failed load must not leave the rule file behind");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Apply_FlushesAndThrows_WhenARequiredSignatureIsMissing()
     {
         Directory.CreateDirectory(_dir);
@@ -112,7 +112,7 @@ public class PfAnchorTests : IDisposable
         Assert.Empty(Directory.GetFiles(_dir)); // …and the rule file is gone
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Verify_RequiresEverySignature_OrNothing()
     {
         const string observed = "pass out quick on utun5 keep state\nblock drop out quick all\n";

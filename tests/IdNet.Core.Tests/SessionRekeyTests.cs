@@ -17,7 +17,7 @@ public class SessionRekeyTests
 {
     // ---- primitives ------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Rekey_Messages_Have_A_Stable_Shape_And_Parse_As_Known_Types()
     {
         Assert.Equal("""{"t":"rekey-init","M1":"AQID"}""", System.Text.Encoding.UTF8.GetString(ControlFraming.Serialize(new RekeyInit { M1 = "AQID" })));
@@ -31,7 +31,7 @@ public class SessionRekeyTests
         Assert.Equal("BAU=", Assert.IsType<RekeyOk>(await ControlFraming.ReadAsync(ms, CancellationToken.None)).M2);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Rekey_Handshake_Derives_The_Same_Fresh_Keys_On_Both_Sides()
     {
         var client = KeyPair.Generate();
@@ -57,7 +57,7 @@ public class SessionRekeyTests
         Assert.Throws<CryptographicFailure>(() => ControlSession.AcceptRekey(ControlSession.BeginRekey(client.Private, KeyPair.Generate().Public).Message1, server.Private));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Control_Transport_Switches_Keys_Without_Losing_A_Frame()
     {
         var keys = SessionKeys.Derive(RandomNumberGenerator.GetBytes(32), RandomNumberGenerator.GetBytes(32), RandomNumberGenerator.GetBytes(32));
@@ -90,7 +90,7 @@ public class SessionRekeyTests
         Assert.Equal(1, adopted);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task DatagramPlane_Opens_The_Previous_Key_During_The_Grace_Period_Only()
     {
         var old = new SessionKeyPair(RandomNumberGenerator.GetBytes(32), RandomNumberGenerator.GetBytes(32));
@@ -161,7 +161,7 @@ public class SessionRekeyTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Old_Udp_Receive_Keys_Open_During_The_Grace_Period_And_Are_Dropped_After_It()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -205,8 +205,8 @@ public class SessionRekeyTests
         Assert.True(newRx.TryOpen((await ReceiveOrNullAsync(sock, TimeSpan.FromSeconds(5), cts.Token))!, out _));
     }
 
-    [Fact]
-    public async Task A_Replayed_Or_Foreign_Rekey_Closes_The_Connection()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task A_Replayed_Or_Foreign_Rekey_Closes_The_Connection() // meaningfulness: asserts via ReadUntilClosedAsync + ControlClient.WaitUntilAsync (the refusal closes the connection; each wait throws on timeout)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         await using var fx = MeshServerFixture.Create();
@@ -243,7 +243,7 @@ public class SessionRekeyTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Rekey_With_A_Far_Future_Stamp_Is_Refused_And_The_Floor_Is_Unpoisoned()
     {
         // #212: the rekey path enforces the same +5-min bound. The refusal walks the existing rekey-refused path —
@@ -270,7 +270,7 @@ public class SessionRekeyTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Rekey_Inside_The_Past_Window_Recovers_On_The_Same_Floor()
     {
         // #269: a client whose clock stepped backwards below the floor (VM snapshot revert, NTP step) recovers on its
@@ -316,8 +316,8 @@ public class SessionRekeyTests
         }
     }
 
-    [Fact]
-    public async Task A_Rekey_Reusing_An_Accepted_In_Window_Stamp_Is_Refused()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task A_Rekey_Reusing_An_Accepted_In_Window_Stamp_Is_Refused() // meaningfulness: asserts via ReadUntilClosedAsync + ControlClient.WaitUntilAsync (the refusal closes the connection; each wait throws on timeout)
     {
         // #313: the past window admits a fresh stamp below the floor once; a rekey m1 carrying that same, already-accepted
         // stamp again is a replay — no RekeyOk, the connection closes — even though it still lies inside the window.
@@ -346,7 +346,7 @@ public class SessionRekeyTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Rekey_Older_Than_The_Past_Window_Still_Closes_The_Connection()
     {
         // #269: the window is bounded — an m1 older than floor − 5 min keeps the old replay class: no RekeyOk, the
@@ -394,7 +394,7 @@ public class SessionRekeyTests
         }
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(DataTransport.Udp)]
     [InlineData(DataTransport.Tcp)]
     public async Task Traffic_And_Control_Pings_Continue_Without_Loss_Across_Several_Rekeys(DataTransport transport)
@@ -475,7 +475,7 @@ public class SessionRekeyTests
         Assert.NotNull(b.ControlRtt);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Missing_Rekey_Ok_Makes_The_Client_Reconnect_With_A_Full_Handshake()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));

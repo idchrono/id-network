@@ -16,7 +16,7 @@ public class NoiseIKTests
 
     // ---- SymmetricState (Noise spec rev 34 §5.2) ------------------------------------------
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(0)]
     [InlineData(32)]
     [InlineData(33)]
@@ -36,7 +36,7 @@ public class NoiseIKTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void EncryptAndHash_DecryptAndHash_RoundTripBetweenStatesWithIdenticalHistory()
     {
         var (sender, receiver, key) = PairWithKey();
@@ -78,7 +78,7 @@ public class NoiseIKTests
         }
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [MemberData(nameof(VectorIndices))]
     public void Handshake_MatchesOfficialVector(int index)
     {
@@ -128,7 +128,7 @@ public class NoiseIKTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void IdentityCodec_RoundTripWithRandomKeys_KeysMatchCrosswiseAndPayloadsArrive()
     {
         for (var i = 0; i < 16; i++)
@@ -159,7 +159,7 @@ public class NoiseIKTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void IdentityCodec_PutsThePublicKeyOnTheWire()
     {
         var pair = IdentityCodec.Instance.Generate();
@@ -173,7 +173,7 @@ public class NoiseIKTests
         Assert.Equal(pair.Wire, initiator.WriteMessage1([1, 2, 3])[..NoiseIK.EphemeralLength]);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(1, 1)]
     [InlineData(16, 33)]
     [InlineData(1000, 1)]
@@ -194,7 +194,7 @@ public class NoiseIKTests
         Assert.Equal(m2.Length, NoiseIK.Message2Length(payload2Length));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Message1_LargerThanNoiseMaximum_IsRejectedWithoutConsumingTheStep()
     {
         var (initiator, responder) = NewIdentityPair();
@@ -207,7 +207,7 @@ public class NoiseIKTests
         Assert.Equal(maxPayload, responder.ReadMessage1(m1).Payload.Length);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void StepsOutOfOrderOrRepeated_ThrowInvalidOperationException()
     {
         var (initiator, responder) = NewIdentityPair();
@@ -255,7 +255,7 @@ public class NoiseIKTests
         "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", // p + 1 = 1 mod p
     };
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [MemberData(nameof(LowOrderPoints))]
     public void Initiator_LowOrderResponderStatic_ThrowsCryptographicFailureAndStaysPoisoned(string point)
     {
@@ -269,7 +269,7 @@ public class NoiseIKTests
         Assert.Throws<InvalidOperationException>(() => initiator.HandshakeHash);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [MemberData(nameof(LowOrderPoints))]
     public void Responder_LowOrderInitiatorEphemeral_ThrowsCryptographicFailureAndStaysPoisoned(string point)
     {
@@ -284,7 +284,7 @@ public class NoiseIKTests
         Assert.Throws<CryptographicFailure>(() => responder.Split());
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [MemberData(nameof(LowOrderPoints))]
     public void Initiator_LowOrderResponderEphemeral_ThrowsCryptographicFailure(string point)
     {
@@ -297,7 +297,7 @@ public class NoiseIKTests
         Assert.Throws<CryptographicFailure>(() => initiator.Split());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void MismatchedPrologue_FailsMessage1()
     {
         var responderStatic = Crypto.GeneratePrivateKey();
@@ -309,7 +309,7 @@ public class NoiseIKTests
 
     // ---- Elligator2 codec -----------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Elligator2Codec_WireIsARepresentativeThatDecodesToADhEquivalentKey()
     {
         var peer = Crypto.GeneratePrivateKey();
@@ -326,7 +326,7 @@ public class NoiseIKTests
         Assert.Throws<ArgumentException>(() => Elligator2Codec.Instance.Decode(new byte[31]));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Elligator2Codec_RoundTripWithRandomKeys_KeysMatchCrosswiseAndPayloadsArrive()
     {
         for (var i = 0; i < 8; i++)
@@ -369,7 +369,7 @@ public class NoiseIKTests
     // Elligator2Codec_TopTwoBitsOfARepresentative_AreMalleableButChangeNothing). Bit 0 of every byte, including byte
     // 31 of e (bit 248 of r), is significant.
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Elligator2Codec_Message1WithAnyByteTampered_ThrowsCryptographicFailure()
     {
         var h = new ElligatorHandshake();
@@ -385,7 +385,7 @@ public class NoiseIKTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Elligator2Codec_Message2WithAnyByteTampered_ThrowsCryptographicFailure()
     {
         var h = new ElligatorHandshake();
@@ -401,7 +401,7 @@ public class NoiseIKTests
         }
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(0x40)]
     [InlineData(0x80)]
     [InlineData(0xC0)]
@@ -442,7 +442,7 @@ public class NoiseIKTests
         Assert.Throws<CryptographicFailure>(() => h.NewResponder().ReadMessage1(significant));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Elligator2Codec_WrongResponderStaticKey_ThrowsCryptographicFailure()
     {
         var responderStatic = Crypto.GeneratePrivateKey();
@@ -454,7 +454,7 @@ public class NoiseIKTests
         Assert.Throws<CryptographicFailure>(() => responder.Split());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Elligator2Codec_TruncatedMessages_ThrowCryptographicFailure()
     {
         var h = new ElligatorHandshake();
@@ -472,7 +472,7 @@ public class NoiseIKTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Elligator2Codec_RepeatedSteps_ThrowInvalidOperationException()
     {
         var h = new ElligatorHandshake();
@@ -494,7 +494,7 @@ public class NoiseIKTests
         Assert.Throws<InvalidOperationException>(() => responder.Split());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Elligator2Codec_AfterAFailure_ObjectRefusesFurtherUseAndHoldsNoKeyMaterial()
     {
         var h = new ElligatorHandshake();
@@ -525,7 +525,7 @@ public class NoiseIKTests
     // Client static = its server-minted node key, remote static = the server's public key, prologue
     // "idnet-session-v1", Elligator2 ephemerals, m1 payload = TAI64N || padLen || Register JSON || pad.
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Wire_TopBitOfEveryEphemeral_IsRandomWithElligator2_AndAlwaysZeroWithTheIdentityCodec()
     {
         // The reason the Elligator2 codec exists: a raw X25519 public key is < 2^255, so bit 7 of byte 31 of the first
@@ -544,8 +544,8 @@ public class NoiseIKTests
         Assert.Equal((0, 0), identity);
     }
 
-    [Fact]
-    public void ActiveProbe_RandomBytesAsMessage1OrMessage2_OnlyEverThrowCryptographicFailure()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void ActiveProbe_RandomBytesAsMessage1OrMessage2_OnlyEverThrowCryptographicFailure() // meaningfulness: asserts via AssertOnlyCryptographicFailure (only CryptographicFailure may escape the probe)
     {
         // A censor or scanner connects and sends arbitrary bytes. The #17 server must be able to treat every probe as one
         // ordinary failure (close silently), so the responder may throw nothing but CryptographicFailure — no
@@ -576,7 +576,7 @@ public class NoiseIKTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void CodecMismatch_BetweenClientAndServer_FailsMessage1OnTheReadingSide()
     {
         // One side upgraded, the other not: the server must reject m1 (it reads the e token with the wrong codec, so its
@@ -603,7 +603,7 @@ public class NoiseIKTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void ReplayedMessage1_IsAcceptedByAFreshResponder_ButYieldsAnUnrelatedSession()
     {
         // Noise IK gives message 1 no replay protection: a recorded genuine m1 replayed to the server is accepted again,
@@ -637,7 +637,7 @@ public class NoiseIKTests
         Assert.Null(Crypto.Open(replayRecv, 0, [], frame));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void SessionKeys_SealFramesInEachDirection_AndAreUniquePerHandshake()
     {
         // After Split the keys must actually work as #17's transport keys: client -> server frames open under the server's

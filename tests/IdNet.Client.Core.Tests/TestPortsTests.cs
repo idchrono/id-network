@@ -19,7 +19,7 @@ namespace IdNet.Tests;
 [Collection("engine-session")] // runs a real Engine/DesktopApp but shares no process-wide static (spec #617 inventory) — the engine-only lane
 public sealed class TestPortsTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Production_Constructors_Still_Request_LocalDnsPort_15353()
     {
         var dir = Directory.CreateTempSubdirectory("idnet-prodports-").FullName;
@@ -38,7 +38,7 @@ public sealed class TestPortsTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Two_Live_Sessions_Requesting_Port_Zero_Connect_Concurrently_With_Distinct_Ports()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -78,7 +78,7 @@ public sealed class TestPortsTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Live_Session_Resolves_Its_Actual_Port_Consistently_And_Answers_Dns_On_It()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));

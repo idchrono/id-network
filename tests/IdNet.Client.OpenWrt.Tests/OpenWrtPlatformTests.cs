@@ -23,7 +23,7 @@ public class OpenWrtPlatformTests : IDisposable
 
     // ---- refuse-by-name + capability flags ------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Refuses_The_Exit_Role_And_Per_App_Rows_By_Name()
     {
         var p = new OpenWrtPlatform();
@@ -42,7 +42,7 @@ public class OpenWrtPlatformTests : IDisposable
         Assert.Null(p.LocalExitUnsupported);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Dns_Proof_Rides_The_System_Resolver_Through_Dnsmasq()
     {
         var p = new OpenWrtPlatform();
@@ -51,14 +51,14 @@ public class OpenWrtPlatformTests : IDisposable
 
     // ---- LuCI CORS allowlist --------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Web_Cors_Origins_Derive_From_The_Uci_Web_Host()
     {
         var p = new OpenWrtPlatform { WebHostProvider = () => "192.168.1.1" };
         Assert.Equal(["http://192.168.1.1", "https://192.168.1.1"], p.WebCorsOrigins);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("127.0.0.1")]
     [InlineData("localhost")]
     [InlineData("")]
@@ -71,7 +71,7 @@ public class OpenWrtPlatformTests : IDisposable
 
     // ---- self-update restart plan ---------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Self_Restart_Goes_Via_Procd_When_The_Service_Manages_Us()
     {
         var plan = OpenWrtPlatform.PlanSelfRestart("/usr/bin/idnet-client-openwrt", ["--web", "8788"], serviceActive: true);
@@ -79,7 +79,7 @@ public class OpenWrtPlatformTests : IDisposable
         Assert.Equal("/etc/init.d/idnet", plan.ServiceName);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Self_Restart_Reexecs_With_The_Original_Args_When_Not_A_Service()
     {
         var plan = OpenWrtPlatform.PlanSelfRestart("/usr/bin/idnet-client-openwrt", ["--web", "8788"], serviceActive: false);
@@ -143,7 +143,7 @@ public class OpenWrtPlatformTests : IDisposable
 
     private string Target(string prefix) => Path.Combine(prefix, OpenWrtService.InstalledBinaryName);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Dry_Run_Prints_The_Plan_And_Runs_Nothing()
     {
         var runner = new RecordingRunner();
@@ -159,7 +159,7 @@ public class OpenWrtPlatformTests : IDisposable
         Assert.False(File.Exists(platform.InitScriptPath));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fresh_Install_Copies_The_Binary_Writes_Procd_Init_And_Uci_Then_Enables_And_Starts()
     {
         var runner = new RecordingRunner();
@@ -185,7 +185,7 @@ public class OpenWrtPlatformTests : IDisposable
         Assert.True(runner.Ran(platform.InitScriptPath, "start"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Non_Root_Install_Is_Refused_With_Sudo_Hint()
     {
         var runner = new RecordingRunner();
@@ -199,7 +199,7 @@ public class OpenWrtPlatformTests : IDisposable
         Assert.Empty(runner.Calls);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Update_In_Place_Keeps_The_Uci_And_Restarts()
     {
         var runner = new RecordingRunner
@@ -225,7 +225,7 @@ public class OpenWrtPlatformTests : IDisposable
         Assert.True(runner.Ran(platform.InitScriptPath, "start"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Uninstall_Stops_Disables_Drains_And_Removes_The_Unit_Uci_And_Binary()
     {
         var runner = new RecordingRunner();
@@ -250,7 +250,7 @@ public class OpenWrtPlatformTests : IDisposable
         Assert.False(File.Exists(Target(prefix)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Uninstall_Removes_The_Fw4_Zone_And_Reloads_The_Firewall()
     {
         var runner = new RecordingRunner();
@@ -281,7 +281,7 @@ public class OpenWrtPlatformTests : IDisposable
         Assert.Empty(dryRunner.Calls);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("uci commit firewall")]
     [InlineData("/etc/init.d/firewall reload")]
     public async Task Uninstall_Failed_Fw4_Zone_Commit_Or_Reload_Is_Reported_With_The_Manual_Recipe(string failingCommand)
@@ -308,7 +308,7 @@ public class OpenWrtPlatformTests : IDisposable
             && l.Contains("remove it by hand: uci delete firewall.idnet_lan; uci delete firewall.idnet; uci commit firewall; /etc/init.d/firewall reload", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Setup_Full_Tunnel_And_Local_Exit_Base_Run_The_Firewall_Zone_Step_First()
     {
         var routing = new TunnelRouting("idnet0", IPAddress.Parse("203.0.113.7"), IPAddress.Parse("10.0.0.1"), ["192.168.1.0/24"]);
@@ -325,7 +325,7 @@ public class OpenWrtPlatformTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Routing_Leftovers_Count_The_Offload_Snapshot_But_Not_On_A_Keep_Guard_Run()
     {
         var previous = ConfigPaths.OverrideDirectory;
@@ -351,7 +351,7 @@ public class OpenWrtPlatformTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Scrub_Bootstrap_Clears_The_One_Time_Join_Option()
     {
         var runner = new RecordingRunner();

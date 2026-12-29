@@ -18,7 +18,7 @@ public class MacEscapeRefreshTests
     private const string DefaultViaUtun = "route to: default\ndestination: default\n         mask: default\n      interface: utun5\n";
     private const string DefaultNoIpv4Gateway = "route to: default\ndestination: default\n         mask: default\n        gateway: link#8\n      interface: en0\n"; // route(8) prints a scrape like this when the default has no IPv4 gateway to name
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Refresh_Converges_The_Escape_Onto_The_Current_Physical_Gateway_Delete_Then_Add()
     {
         var server = IPAddress.Parse("203.0.113.10");
@@ -29,7 +29,7 @@ public class MacEscapeRefreshTests
             cmds); // delete BEFORE add: converge over any stale line, same idiom as AddDirectRoute
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Refresh_Leaves_The_Escape_Alone_When_The_Default_Route_Is_Not_A_Usable_Physical_Line()
     {
         var server = IPAddress.Parse("203.0.113.10");
@@ -38,7 +38,7 @@ public class MacEscapeRefreshTests
         Assert.Empty(MacNetConfig.RefreshEscapeCommands("", server)); // no route fields at all
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Burst_Of_Network_Events_Fires_One_Notification_After_The_Quiet_Window()
     {
         var gates = new List<(CancellationToken Window, TaskCompletionSource<bool> Gate)>();
@@ -77,7 +77,7 @@ public class MacEscapeRefreshTests
         Assert.Equal(1, Volatile.Read(ref fired)); // exactly one — the superseded windows stay silent forever
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Disposed_Debounce_Swallows_Late_Events()
     {
         var fired = 0;
@@ -88,7 +88,7 @@ public class MacEscapeRefreshTests
         Assert.Equal(0, Volatile.Read(ref fired)); // teardown: platform callbacks still arriving must stay inert
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Host_Wiring_Turns_An_Os_Event_Burst_Into_One_Control_Redial()
     {
         Action? publish = null;

@@ -16,7 +16,7 @@ namespace IdNet.Tests;
 [Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public sealed class DesktopAlwaysSealedTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Desktop_Profile_Connects_Sealed_And_State_Has_No_Stealth_Field()
     {
         await using var fx = MeshServerFixture.Create();

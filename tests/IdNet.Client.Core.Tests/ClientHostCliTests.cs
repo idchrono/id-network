@@ -59,7 +59,7 @@ public class ClientHostCliTests : IDisposable
 
     // ---- trap 1: bare start + help ---------------------------------------------------------------------------
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("-h")]
     [InlineData("--help")]
     public async Task Help_Still_Prints_Usage_And_Exits_Zero(string flag)
@@ -70,7 +70,7 @@ public class ClientHostCliTests : IDisposable
         Assert.Contains(Usage, output);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Parse_Of_No_Args_Yields_The_Default_Start_Options()
     {
         var (opts, error) = CliOptions.Parse([], Usage, _ => null); // what a bare run falls through to — the same defaults the --web desktop path uses
@@ -83,7 +83,7 @@ public class ClientHostCliTests : IDisposable
         Assert.False(opts.WebOff);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Bare_Run_Falls_Through_Usage_Dispatch_To_The_Instance_Gate()
     {
         // The old trap: a bare run printed Usage and exited 0 before anything else. With an instance ahead of the gate a
@@ -102,7 +102,7 @@ public class ClientHostCliTests : IDisposable
 
     // ---- trap 2: bare idnet:// deep link ---------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Parse_Bare_Deep_Link_Is_Rewritten_And_Marked_As_Deep_Link()
     {
         var (opts, error) = CliOptions.Parse([DeepLink], Usage, _ => null);
@@ -112,7 +112,7 @@ public class ClientHostCliTests : IDisposable
         Assert.True(opts.ConfigFromDeepLink);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("--config", DeepLinkUrl)]
     [InlineData("--config", "/etc/idnet/config.json")]
     public void Parse_Explicit_Config_Is_Service_Mode_Not_A_Deep_Link(string flag, string value)
@@ -124,7 +124,7 @@ public class ClientHostCliTests : IDisposable
         Assert.False(opts.ConfigFromDeepLink); // that run IS the instance — it keeps starting
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Deep_Link_With_No_Running_Instance_Exits_Two_Before_The_Host_Starts()
     {
         var dir = Directory.CreateTempSubdirectory("idnet-deeplink-").FullName;
@@ -145,7 +145,7 @@ public class ClientHostCliTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Deep_Link_Hand_Off_To_A_Running_Instance_Is_Unchanged()
     {
         using var owner = new UnixInstanceChannel();
@@ -168,7 +168,7 @@ public class ClientHostCliTests : IDisposable
 
     // ---- trap 3: cleanup-routing verifies ----------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Cleanup_Routing_Reports_Removed_Only_When_Verification_Says_Clean()
     {
         var platform = new DispatchPlatform();
@@ -181,7 +181,7 @@ public class ClientHostCliTests : IDisposable
         Assert.Contains("left behind removed.", output);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Cleanup_Routing_Exits_One_With_A_Sudo_Hint_When_Leftovers_Remain()
     {
         var platform = new DispatchPlatform { RoutingLeftovers = true }; // the unprivileged run: best-effort teardown was not permitted
@@ -199,13 +199,13 @@ public class ClientHostCliTests : IDisposable
     // `ip rule show` on a host where idnet never ran: the kernel's own slots only.
     private const string CleanRules = "0:\tfrom all lookup local\n32766:\tfrom all lookup main\n32767:\tfrom all lookup default\n";
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Leftovers_Are_Absent_On_A_Clean_Host()
     {
         Assert.False(NetConfig.RoutingLeftoversPresent(CleanRules, ["-P OUTPUT ACCEPT\n-N DOCKER\n", "-P OUTPUT ACCEPT\n", null]));
     }
 
-    [Theory] // one rule per idnet-owned slot (Rt.PrioLanBypass..Rt.PrioTunnel), real `ip rule show` shapes
+    [Theory(Timeout = TestTimeouts.DefaultMs)] // one rule per idnet-owned slot (Rt.PrioLanBypass..Rt.PrioTunnel), real `ip rule show` shapes
     [InlineData("96:\tfrom all to 192.168.1.0/24 lookup main")] // LAN bypass
     [InlineData("97:\tfrom all fwmark 0x4945/0xffff lookup 200")] // app tunnel
     [InlineData("98:\tfrom all to 93.184.215.14/32 lookup main")] // direct carve-out / "this device"
@@ -216,7 +216,7 @@ public class ClientHostCliTests : IDisposable
         Assert.True(NetConfig.RoutingLeftoversPresent(CleanRules + leftoverRule + "\n"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Leftovers_Are_Found_In_Chain_Listings_Even_With_Clean_Rules()
     {
         Assert.True(NetConfig.RoutingLeftoversPresent(CleanRules, ["-N IDNETAPPNAT\n-A IDNETAPPNAT -o tun0 -p udp -m mark --mark 0x4945 -j SNAT --to-source 100.64.0.5\n", null, null]));
@@ -224,7 +224,7 @@ public class ClientHostCliTests : IDisposable
         Assert.True(NetConfig.RoutingLeftoversPresent(CleanRules, ["-A OUTPUT -p udp --dport 53 -j IDNETDNS\n", null, "-N IDNETAPP6\n"]));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Exit_Node_Chains_Are_Not_Cleanup_Routing_Leftovers()
     {
         // IDNET/IDFWD belong to the exit-node NAT role — cleanup-routing never claims to remove them, so their presence
@@ -232,7 +232,7 @@ public class ClientHostCliTests : IDisposable
         Assert.False(NetConfig.RoutingLeftoversPresent(CleanRules, ["-N IDNET\n-A IDNET -s 100.64.0.0/16 -j MASQUERADE\n", "-N IDFWD\n", null]));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Missing_Probes_Read_As_Clean()
     {
         // A probe that could not run (no permission, no ip6tables) reads as clean — verification never invents a failure.

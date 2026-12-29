@@ -16,7 +16,7 @@ public class WinNetConfigTests
     private static readonly NetLuid Tun = new() { LowPart = 10 }; // arbitrary LUIDs: the pure functions only compare them
     private static readonly NetLuid Phys = new() { LowPart = 20 };
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void FullTunnel_Is_The_1_Split_Plus_A_Server_Escape_Route()
     {
         var routes = WinNetConfig.FullTunnelRoutes(Tun, Phys, IPAddress.Parse("203.0.113.10"), IPAddress.Parse("192.168.1.1"), null);
@@ -38,7 +38,7 @@ public class WinNetConfigTests
         Assert.Equal("128.0.0.0/1", second.DestCidr);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void FullTunnel_With_Lan_Bypass_Puts_Them_First_On_The_Physical_Egress()
     {
         var routes = WinNetConfig.FullTunnelRoutes(Tun, Phys, IPAddress.Parse("203.0.113.10"), IPAddress.Parse("192.168.1.1"), ["192.168.1.0/24", "  ", "10.0.0.0/8"]);
@@ -49,7 +49,7 @@ public class WinNetConfigTests
         Assert.Equal(["0.0.0.0/1", "128.0.0.0/1"], routes.Skip(3).Select(r => r.DestCidr));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_1_Halves_Are_Always_Ours_Regardless_Of_Interface() // crash recovery: matched by destination alone, on any LUID/gateway
     {
         Assert.True(WinNetConfig.IsOurRoute(IPAddress.Any, 1, null, null));
@@ -58,7 +58,7 @@ public class WinNetConfigTests
         Assert.False(WinNetConfig.IsOurRoute(IPAddress.Parse("64.0.0.0"), 1, IPAddress.Parse("203.0.113.10"), null));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Escape_Matches_Only_Own_Server()
     {
         var server = IPAddress.Parse("203.0.113.10");
@@ -67,13 +67,13 @@ public class WinNetConfigTests
         Assert.False(WinNetConfig.IsOurRoute(server, 32, IPAddress.Parse("198.51.100.7"), null)); // someone else's escape
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("192.168.1.0", "192.168.1.0/24")]   // exact network address + prefix match — what Windows installs for a bypass row
     [InlineData("172.16.0.0", "172.16.0.0/16")]     // the /16's own route: destination is its masked network address
     public void Lan_Bypass_Matches_The_Listed_Cidr(string destAddr, string cidr) =>
         Assert.True(WinNetConfig.IsOurRoute(IPAddress.Parse(destAddr), NetConfig.Prefix(cidr), null, [cidr]));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Lan_Bypass_Does_Not_Match_A_Foreign_Route()
     {
         string[] subnets = ["192.168.1.0/24"];
@@ -81,7 +81,7 @@ public class WinNetConfigTests
         Assert.False(WinNetConfig.IsOurRoute(IPAddress.Parse("192.168.1.5"), 32, null, subnets)); // same network, wrong prefix length
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Direct_Host_Route_Carves_The_Destination_Out_Of_The_Tunnel()
     {
         var ip = IPAddress.Parse("93.184.216.34");
@@ -91,7 +91,7 @@ public class WinNetConfigTests
         Assert.Equal(new WinNetConfig.RouteEntry(Phys.AsUlong, "93.184.216.34/32", gw, 0), WinNetConfig.DirectHostRoute(Phys, ip, gw));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tunnel_Host_Route_Sends_The_Destination_In_To_The_Tunnel()
     {
         var ip = IPAddress.Parse("198.51.100.7");
@@ -100,14 +100,14 @@ public class WinNetConfigTests
         Assert.Equal(new WinNetConfig.RouteEntry(Tun.AsUlong, "198.51.100.7/32", IPAddress.Any, 0), WinNetConfig.TunnelHostRoute(Tun, ip));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tunnel_Prefix_Route_Sends_A_Whole_Cidr_In_To_The_Tunnel()
     {
         // LOCAL-default mode, issue #622: the CIDR goes on the WINTUN LUID with NO next hop — the driver takes whole packets, same as the /32 tunnel rows and the /1 halves; its prefix length beats the /1s by longest-prefix alone.
         Assert.Equal(new WinNetConfig.RouteEntry(Tun.AsUlong, "203.0.113.0/24", IPAddress.Any, 0), WinNetConfig.TunnelPrefixRoute(Tun, "203.0.113.0/24"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Per_Destination_Host_Routes_Are_Not_Swept_By_The_Full_Tunnel_Teardown()
     {
         // LocalExitRouter owns the per-/32 lifecycle: a teardown (live switch or crash recovery) must delete only /1 halves + escape/bypass, never these.
@@ -116,11 +116,11 @@ public class WinNetConfigTests
         Assert.False(WinNetConfig.IsOurRoute(IPAddress.Parse("100.64.0.7"), 32, server, ["192.168.1.0/24"])); // an into-tunnel /32 neither — even with bypasses listed
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Non_Ipv4_Rows_Are_Never_Ours() =>
         Assert.False(WinNetConfig.IsOurRoute(IPAddress.IPv6Any, 1, IPAddress.Parse("203.0.113.10"), ["::/0"]));
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("192.168.1.5/24", "192.168.1.0")] // masked to the network address, like a route table row would be
     [InlineData("10.0.0.0/8", "10.0.0.0")]
     public void TryParseCidr_Masks_To_The_Network_Address(string cidr, string expected)
@@ -130,7 +130,7 @@ public class WinNetConfigTests
         Assert.Equal(IPAddress.Parse(expected), addr);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("")]
     [InlineData("/24")]
     [InlineData("not-an-ip/24")]
@@ -140,7 +140,7 @@ public class WinNetConfigTests
     // Marshalled layouts vs netioapi.h (x64/arm64), MIB_IPFORWARD_ROW2 cross-checked against a raw GetBestRoute2 dump
     // (SOCKADDR_INET aligns to 4, so IP_ADDRESS_PREFIX is 32 bytes). A drift here makes the Set*/Create* calls fail with
     // ERROR_INVALID_PARAMETER(87): BOOLEAN is ONE byte, while the marshaller's default for bool is the 4-byte Win32 BOOL.
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(typeof(WinNetConfig.SockaddrInet), 28)]
     [InlineData(typeof(WinNetConfig.IpAddressPrefix), 32)]
     [InlineData(typeof(WinNetConfig.MibUnicastIpAddressRow), 80)]
@@ -149,7 +149,7 @@ public class WinNetConfigTests
     public void Iphlpapi_Rows_Marshal_To_The_Native_Size(Type row, int size) =>
         Assert.Equal(size, Marshal.SizeOf(row));
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(typeof(WinNetConfig.MibIpInterfaceRow), "RouterDiscoveryBehavior", 52)]
     [InlineData(typeof(WinNetConfig.MibIpInterfaceRow), "DadTransmits", 56)]
     [InlineData(typeof(WinNetConfig.MibIpInterfaceRow), "SitePrefixLength", 144)]
@@ -173,7 +173,7 @@ public class WinNetConfigTests
 
     // Export names are case-sensitive: a typo ("UnicastIPAddress" vs "UnicastIpAddress") only surfaces as an
     // EntryPointNotFoundException mid-connect. System DLLs only — wintun.dll is not in the test output.
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(typeof(WinNetConfig))]
     [InlineData(typeof(WinTun))]
     [InlineData(typeof(WinDnsOverride))] // safe to pin since plan windows-exit-rules-dns-observation task 03: the dead SetCurrentAddressEntries import (absent from Win11 24H2+ iphlpapi) is gone — only documented exports remain
@@ -198,7 +198,7 @@ public class WinNetConfigTests
         Assert.Empty(missing);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Sockaddr_Puts_The_Ipv4_Address_After_The_Port()
     {
         var sa = new WinNetConfig.SockaddrInet();
@@ -211,7 +211,7 @@ public class WinNetConfigTests
 
     // Reads the host's live tables (no elevation needed): with a wrong row stride only row 0 decodes and the rest is
     // garbage — which silently turned full-tunnel teardown into a no-op.
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Live_Route_Table_Decodes_Every_Row()
     {
         if (!OperatingSystem.IsWindows())
@@ -225,7 +225,7 @@ public class WinNetConfigTests
         Assert.Contains(rows, r => r.DestinationPrefix.PrefixLength == 8 && IPAddress.Parse("127.0.0.0").Equals(r.DestinationPrefix.Prefix.Address()));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Best_Route_Resolves_To_An_Interface_In_The_Live_Table()
     {
         if (!OperatingSystem.IsWindows())
@@ -242,7 +242,7 @@ public class WinNetConfigTests
 
     // The bytes CreateIpForwardEntry2 actually reads, laid out as a live GetBestRoute2 row showed them: getting NextHop
     // two bytes early made Windows read family 0 (AF_UNSPEC) and install the server escape as an on-link /32 with metric 256.
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Forward_Row_Marshals_NextHop_And_Metric_At_The_Native_Offsets()
     {
         var row = new WinNetConfig.MibIpForwardRow2
@@ -267,7 +267,7 @@ public class WinNetConfigTests
 
     // The server escape route is installed with exactly this next hop: 0.0.0.0 here would make Windows ARP for the
     // server on the LAN (an on-link /32) and black-hole the control link the moment full tunnel comes up.
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Best_Route_To_The_Internet_Carries_The_Default_Gateway()
     {
         if (!OperatingSystem.IsWindows())
@@ -291,7 +291,7 @@ public class WinNetConfigTests
 
     // LPCWSTR parameters need CharSet.Unicode: the DllImport default (ANSI) hands the callee single-byte text that it
     // reads as UTF-16 — wintun created its adapter under a garbled name that way.
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(typeof(WinNetConfig))]
     [InlineData(typeof(WinTun))]
     [InlineData(typeof(WintunSys))]
@@ -304,7 +304,7 @@ public class WinNetConfigTests
         Assert.Empty(ansi);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Live_Address_Table_Decodes_Every_Row()
     {
         if (!OperatingSystem.IsWindows())
@@ -318,7 +318,7 @@ public class WinNetConfigTests
         Assert.Contains(rows, r => IPAddress.Loopback.Equals(r.Address.Address()));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Tunnel_Mtu_Keeps_Encapsulation_Headroom() =>
         Assert.Equal(1400, WinNetConfig.TunnelMtu); // same as Linux/Mac: mesh packets are UDP-encapsulated + handshake overhead
 }

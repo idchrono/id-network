@@ -9,7 +9,7 @@ namespace IdNet.Tests;
 /// run converges, then the two loop-avoidance RETURNs BEFORE any REDIRECT can see a packet.</summary>
 public class DnsRedirectCommandsTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Install_Flushes_Then_Returns_Marked_Sockets_Before_Any_Redirect()
     {
         var cmds = DnsRedirect.InstallCommands(5353);
@@ -28,11 +28,11 @@ public class DnsRedirectCommandsTests
         Assert.True(list.IndexOf($"-t nat -A {DnsRedirect.Chain} -m mark --mark 0x{MeshNode.SocketMark:x}/0xffffffff -j RETURN") < list.FindIndex(c => c.Contains("REDIRECT")));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Output_Jumps_Cover_Udp_And_Tcp_53() =>
         Assert.Equal(new[] { "-p udp --dport 53 -j IDNETDNS", "-p tcp --dport 53 -j IDNETDNS" }, DnsRedirect.OutputJumps());
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Teardown_Removes_Jumps_Flushes_And_Deletes_The_Chain() =>
         Assert.Equal(new[]
         {

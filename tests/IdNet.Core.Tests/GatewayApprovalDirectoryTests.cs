@@ -39,7 +39,7 @@ public class GatewayApprovalDirectoryTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Unapproved_Claim_Is_Invisible_And_Approval_Flips_The_Live_Entry_Without_Reconnect()
     {
         var log = new List<(IdNet.Core.Logging.LogLevel Level, string Message)>();
@@ -81,7 +81,7 @@ public class GatewayApprovalDirectoryTests
         obsConn.Dispose();
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Approved_But_Not_Claimed_Stays_Plain_Member()
     {
         await using var fx = MeshServerFixture.Create();
@@ -102,7 +102,7 @@ public class GatewayApprovalDirectoryTests
         obsConn.Dispose();
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Claim_Before_Approval_Becomes_Gateway_At_Registration_When_Already_Approved()
     {
         await using var fx = MeshServerFixture.Create();

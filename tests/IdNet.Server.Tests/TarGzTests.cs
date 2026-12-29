@@ -56,7 +56,7 @@ public class TarGzTests
         return sum;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Header_Layout_Magic_Version_Typeflag_And_Checksum()
     {
         var data = new byte[] { 1, 2, 3, 4, 5 };
@@ -76,7 +76,7 @@ public class TarGzTests
         Assert.Equal(Convert.ToString(ChecksumOf(header), 8).PadLeft(6, '0'), entries.ChksumField);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Size_Is_Octal_And_Padding_Aligns_To_512()
     {
         var size = 3 * 512 + 1; // 1537 = 0o27601: a size with more octal digits than the trivial case
@@ -114,7 +114,7 @@ public class TarGzTests
 
     // ---- #277: the mode field is the member's real mode, floored at 0600 for files -------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Mode_Field_Carries_The_Real_Mode_Floors_Files_At_0600_And_Drops_High_Bits()
     {
         var data = new byte[] { 1 };
@@ -136,7 +136,7 @@ public class TarGzTests
         Assert.Equal("000755", entries[4].Mode); // and the historic default when none is given
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Long_Names_Split_Into_Ustar_Prefix()
     {
         var prefix = new string('p', 120);
@@ -148,14 +148,14 @@ public class TarGzTests
         Assert.Equal(prefix, entries.Prefix);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Duplicate_Entry_Names_Are_Rejected()
     {
         Assert.Throws<ArgumentException>(() =>
             TarGz.WriteTar(new MemoryStream(), [TarEntry.Dir("d"), TarEntry.Dir("d")]));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Gzip_Round_Trip_Produces_The_Same_Archive()
     {
         var entries = new[]
@@ -222,7 +222,7 @@ public class TarGzTests
         return stdout;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task System_Tar_Lists_And_Extracts_The_Archive()
     {
         var file1 = Encoding.UTF8.GetBytes("networks here");

@@ -78,7 +78,7 @@ public class ServiceInstallMacTests : IDisposable
 
     private string Target(string prefix) => Path.Combine(prefix, MacPlatform.InstalledBinaryName);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Dry_run_prints_the_plist_and_changes_nothing()
     {
         var runner = new RecordingRunner();
@@ -95,7 +95,7 @@ public class ServiceInstallMacTests : IDisposable
         Assert.False(File.Exists(Target(prefix)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Dry_run_names_the_ensure_start_step_when_the_service_is_not_running()
     {
         var prefix = Prefix();
@@ -112,7 +112,7 @@ public class ServiceInstallMacTests : IDisposable
         Assert.Equal(["print"], runner.Launchctl().Select(c => c[0])); // the dry-run probe READS launchd, it never writes it
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fresh_install_writes_the_tokenless_plist_copies_the_binary_and_bootstraps()
     {
         var runner = new RecordingRunner();
@@ -141,7 +141,7 @@ public class ServiceInstallMacTests : IDisposable
         Assert.DoesNotContain("err.log", web, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Update_bootouts_replaces_and_bootstraps_without_rewriting_the_plist()
     {
         var prefix = Prefix();
@@ -186,7 +186,7 @@ public class ServiceInstallMacTests : IDisposable
         Assert.Contains(result.Lines, l => l.Contains("updated to v2026.11.15.160000", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Same_version_is_up_to_date_and_a_downgrade_refuses()
     {
         var prefix = Prefix();
@@ -218,7 +218,7 @@ public class ServiceInstallMacTests : IDisposable
         Assert.Empty(newerRunner.Launchctl());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Same_version_with_the_job_absent_bootstraps_once_and_says_it_started_it()
     {
         var prefix = Prefix();
@@ -256,7 +256,7 @@ public class ServiceInstallMacTests : IDisposable
         Assert.Equal(["bootstrap", "system", PlistPath()], Assert.Single(runner.Launchctl(), c => c[0] == "bootstrap"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Same_version_with_the_job_absent_and_a_failing_bootstrap_fails_with_the_manual_command()
     {
         var prefix = Prefix();
@@ -285,7 +285,7 @@ public class ServiceInstallMacTests : IDisposable
         Assert.Equal("old-mac", File.ReadAllText(Target(prefix)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Exit_node_applies_forwarding_but_never_appends_next_to_an_unmarked_line()
     {
         // #319: an unmarked net.inet.ip.forwarding=1 is another owner's setting — the marked block must not pile up
@@ -304,7 +304,7 @@ public class ServiceInstallMacTests : IDisposable
         Assert.Contains("<string>--exit-node</string>", File.ReadAllText(PlistPath()), StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Exit_node_writes_the_marked_block_once_even_across_an_update()
     {
         // #319: the persistence step re-runs on every update path — the marked pair goes in exactly once.
@@ -348,7 +348,7 @@ public class ServiceInstallMacTests : IDisposable
         Assert.Equal(1, lines.Count(l => l == "net.inet.ip.forwarding=1")); // … and one forwarding line
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_failed_replace_bootstraps_the_old_daemon_and_says_so()
     {
         if (OperatingSystem.IsWindows()) { return; }
@@ -382,7 +382,7 @@ public class ServiceInstallMacTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Update_waits_until_launchd_has_released_the_old_job_before_bootstrapping()
     {
         var prefix = Prefix();
@@ -424,7 +424,7 @@ public class ServiceInstallMacTests : IDisposable
         Assert.Equal(["bootout", "print", "print", "print", "print", "bootstrap", "print"], runner.Launchctl().Select(c => c[0])); // polls until the job is gone, bootstraps exactly once — AFTER it
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Update_with_a_bootstrap_that_leaves_the_job_absent_fails_with_the_exact_manual_command()
     {
         var prefix = Prefix();
@@ -448,7 +448,7 @@ public class ServiceInstallMacTests : IDisposable
         Assert.Equal(["bootout", "print", "bootstrap", "print"], runner.Launchctl().Select(c => c[0])); // one verified bootstrap, no retry storm
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Update_with_a_teardown_that_never_completes_still_bootstraps_once_and_fails_honestly()
     {
         var prefix = Prefix();
@@ -480,7 +480,7 @@ public class ServiceInstallMacTests : IDisposable
         Assert.Equal("mac-binary", File.ReadAllText(Target(prefix)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Non_root_refuses_and_writes_nothing()
     {
         var runner = new RecordingRunner();
@@ -496,7 +496,7 @@ public class ServiceInstallMacTests : IDisposable
         Assert.False(File.Exists(PlistPath()));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Uninstall_removes_the_daemon_and_keeps_state_unless_purged()
     {
         var prefix = Prefix();
@@ -527,7 +527,7 @@ public class ServiceInstallMacTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(_dir, "etc-idnet")));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Uninstall_drains_and_reverts_marked_forwarding_before_the_deletes()
     {
         // #319 AC: bootout → WaitDaemonGone → drain seam → deletes; the marked sysctl pair leaves with the product
@@ -567,7 +567,7 @@ public class ServiceInstallMacTests : IDisposable
         Assert.Equal(["-w", "net.inet.ip.forwarding=0"], revert.Args); // forwarding reverted exactly because the block was marked
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Uninstall_keeps_an_unmarked_forwarding_line_and_never_calls_sysctl()
     {
         // #319: an unmarked net.inet.ip.forwarding=1 is not idnet's — keeping it and NOT reverting forwarding is
@@ -593,7 +593,7 @@ public class ServiceInstallMacTests : IDisposable
         Assert.False(File.Exists(PlistPath())); // the uninstall itself still completes
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Uninstall_dry_run_lists_the_drain_and_the_forwarding_revert_in_order()
     {
         // #319: the dry-run plan must name the drain and the revert, positioned where the run performs them.
@@ -615,7 +615,7 @@ public class ServiceInstallMacTests : IDisposable
 
     // ---- #277: the plist is born 0600 (it can carry the one-time join token) and the scrub drops --config + value ----
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_plist_is_born_owner_only_and_the_scrub_drops_the_one_time_config_pair()
     {
         var runner = new RecordingRunner();
@@ -647,7 +647,7 @@ public class ServiceInstallMacTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_scrub_finds_a_custom_label_plist_by_the_binary_it_runs()
     {
         // --label NAME breaks a canonical-label lookup — the scrub must discover the plist by its ProgramArguments binary (#277)

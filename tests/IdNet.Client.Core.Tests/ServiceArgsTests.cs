@@ -24,7 +24,7 @@ public class ServiceArgsTests : IDisposable
         return path;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Load_RoundTrips_String_Args_Verbatim_Including_Url_Escapes()
     {
         Assert.Equal(
@@ -32,7 +32,7 @@ public class ServiceArgsTests : IDisposable
             ServiceArgs.Load(WithJson("[\"--config\",\"http://vps.example.com:8787/join/AbC&x=1%20y\",\"--web\",\"8788\"]")));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Load_Missing_File_Names_The_Path_In_The_Error()
     {
         var path = Path.Combine(_dir, "absent.json");
@@ -41,7 +41,7 @@ public class ServiceArgsTests : IDisposable
         Assert.Contains(path, ex.Message);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Load_Malformed_Json_Fails_With_A_Clear_Error()
     {
         var path = WithJson("{\"--config\":");
@@ -50,7 +50,7 @@ public class ServiceArgsTests : IDisposable
         Assert.Contains(path, ex.Message);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Load_Non_Array_Root_Fails_With_A_Clear_Error()
     {
         var path = WithJson("{\"--web\":\"off\"}");
@@ -59,7 +59,7 @@ public class ServiceArgsTests : IDisposable
         Assert.Contains(path, ex.Message);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Load_Non_String_Entries_Fail_With_A_Clear_Error()
     {
         var path = WithJson("[\"--web\",8788]");
@@ -68,7 +68,7 @@ public class ServiceArgsTests : IDisposable
         Assert.Contains(path, ex.Message);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Load_Empty_Array_Yields_No_Args()
     {
         Assert.Empty(ServiceArgs.Load(WithJson("[]")));

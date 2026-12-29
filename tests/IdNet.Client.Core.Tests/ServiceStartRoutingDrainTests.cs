@@ -34,7 +34,7 @@ public sealed class ServiceStartRoutingDrainTests : IDisposable
         try { Directory.Delete(_dir, true); } catch { /* temp cleanup */ }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Service_Start_Drains_Routing_Debris_Once_Before_The_Auto_Connect()
     {
         ConfigPaths.OverrideDirectory = _dir; // profiles, settings, ctl.sock, routing.json — all land here
@@ -82,7 +82,7 @@ public sealed class ServiceStartRoutingDrainTests : IDisposable
     /// so a bootstrapped service (profiles + standing desire on disk, unit carrying no --config any more) must STILL
     /// drain exactly once before its desired-state restore dials. The fake reports the service shape
     /// (<see cref="IClientPlatform.IsServiceProcess"/> — systemd parent PID 1 / the SCM entry).</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Service_Start_Without_Config_Still_Drains_Once_Before_The_Restore_Dials()
     {
         ConfigPaths.OverrideDirectory = _dir;
@@ -118,7 +118,7 @@ public sealed class ServiceStartRoutingDrainTests : IDisposable
     /// <summary>The other half of #319's gate: an interactive start (IsServiceProcess false, no --config) never drains —
     /// an elevated second session or a sudo start must not tear down the LIVE service's state (the plan's rejected
     /// "drain on every start, any mode"). The desire restore still dials; nothing drains.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Interactive_Start_Without_Config_Never_Drains()
     {
         ConfigPaths.OverrideDirectory = _dir;
@@ -156,7 +156,7 @@ public sealed class ServiceStartRoutingDrainTests : IDisposable
     /// drained anything. A bare (interactive) start whose unmatched-traffic target is "this device" removes guard
     /// debris BEFORE the desire restore can dial; a tunnel-target start touches NOTHING (the #148 posture: a standing
     /// block belongs to a standing tunnel desire).</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Local_Target_Start_Drains_Guard_Debris_Before_Anything_Else()
     {
         ConfigPaths.OverrideDirectory = _dir;
@@ -192,7 +192,7 @@ public sealed class ServiceStartRoutingDrainTests : IDisposable
     /// desire on a tunnel target owns its block — such a start touches nothing. (The no-desire twin, where the start
     /// lifts the now-debris block with its reason line, is pinned in LeakGuardLifecycleTests; the AC's service-start
     /// wording is this exact reconcile.)</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Tunnel_Target_With_A_Standing_Desire_Touches_The_Guard_Not()
     {
         ConfigPaths.OverrideDirectory = _dir; // the auto (tunnel) default stands

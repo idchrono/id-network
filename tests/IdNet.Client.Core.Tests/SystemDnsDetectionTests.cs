@@ -7,6 +7,6 @@ namespace IdNet.Tests;
 /// projects; what stays is the interface's own answer when no platform layer is wired.</summary>
 public class SystemDnsDetectionTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void No_Platform_Knows_Nothing() => Assert.Empty(((IClientPlatform)NoClientPlatform.Instance).DetectSystemDns()); // the seam's default answer (DIM — reached through the interface)
 }

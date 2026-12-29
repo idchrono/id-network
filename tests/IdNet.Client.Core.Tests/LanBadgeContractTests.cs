@@ -11,7 +11,7 @@ public class LanBadgeContractTests
 {
     private static JsonElement View(MeshPeer p) => JsonSerializer.SerializeToElement((object)DesktopApp.PeerView(p));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Peer_View_Carries_The_Lan_Fields()
     {
         var row = View(new MeshPeer("aa", "nas", "10.77.0.9", SameSubnet: true, DirectActive: true));
@@ -25,7 +25,7 @@ public class LanBadgeContractTests
 
     // Plan tcp-badge #186: directEligible (grey badge driver) rides the same projection — always present, true only
     // when the view-model says a direct path is possible.
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Peer_View_Carries_Direct_Eligible()
     {
         var eligible = View(new MeshPeer("cc", "laptop", "10.77.0.4", SameSubnet: true, DirectEligible: true));

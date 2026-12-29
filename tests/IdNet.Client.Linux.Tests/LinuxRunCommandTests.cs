@@ -42,14 +42,14 @@ public sealed class LinuxRunCommandTests
         { "%U", [] },
     };
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [MemberData(nameof(ExecCases))]
     public void SplitExec_Strips_Field_Codes_And_Honours_Quoting(string exec, string[] expected) =>
         Assert.Equal(expected, RunCommand.SplitExec(exec));
 
     // ---- unit-name escaping + round-trip -------------------------------------------------------------------------------------
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("org.mozilla.firefox", "org.mozilla.firefox")] // systemd-escape leaves these unchanged (spike finding 6)
     [InlineData("firefox_firefox", "firefox_firefox")]
     [InlineData("my-app", @"my\x2dapp")]                       // '-' would collide with the separators
@@ -64,11 +64,11 @@ public sealed class LinuxRunCommandTests
     [InlineData("a@b", @"a\x40b")]
     public void EscapeId_Matches_SystemdEscape(string id, string expected) => Assert.Equal(expected, RunCommand.EscapeId(id));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void UnitName_Has_The_Idnet_Launcher_Escaped_Id_And_Suffix() =>
         Assert.Equal(@"app-idnet-my\x2dapp-0a1b2c3d.scope", RunCommand.UnitName("my-app", "0a1b2c3d"));
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("org.mozilla.firefox")]
     [InlineData("firefox_firefox")]
     [InlineData("my-app")]
@@ -89,25 +89,25 @@ public sealed class LinuxRunCommandTests
         }
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("")]
     [InlineData("bad\nid")]
     public void UnitName_Rejects_Ids_That_Cannot_Round_Trip(string id) =>
         Assert.Throws<ArgumentException>(() => RunCommand.UnitName(id, "1234"));
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("")]
     [InlineData("12-34")] // a '-' in the suffix would split in the wrong place
     public void UnitName_Rejects_Bad_Suffixes(string suffix) =>
         Assert.Throws<ArgumentException>(() => RunCommand.UnitName("app", suffix));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void UnitName_Rejects_Names_Over_The_Systemd_Limit() =>
         Assert.Throws<ArgumentException>(() => RunCommand.UnitName(new string('-', 80), "1234")); // 80 × "\x2d" = 320 chars
 
     // ---- argument parsing ----------------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void ParseArgs_Id_Only()
     {
         var (id, cmd, err) = RunCommand.ParseArgs(["run", "org.mozilla.firefox"]);
@@ -116,7 +116,7 @@ public sealed class LinuxRunCommandTests
         Assert.Null(cmd);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void ParseArgs_Id_And_Explicit_Command()
     {
         var (id, cmd, err) = RunCommand.ParseArgs(["run", "my-app", "--", "cmd", "a", "b"]);
@@ -125,7 +125,7 @@ public sealed class LinuxRunCommandTests
         Assert.Equal(["cmd", "a", "b"], cmd);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("run")]                       // missing id
     [InlineData("run", "--", "cmd")]          // missing id before the command
     [InlineData("run", "")]
@@ -164,7 +164,7 @@ public sealed class LinuxRunCommandTests
             }), Out, Err);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Run_Launches_The_Entry_Exec_In_An_Idnet_Scope_And_Passes_The_Exit_Code_Through()
     {
         var f = new Fake { ExitCode = 42 };
@@ -182,7 +182,7 @@ public sealed class LinuxRunCommandTests
         Assert.Equal("", f.Err.ToString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Run_Uses_A_Fresh_Random_Suffix_Each_Time()
     {
         var f = new Fake();
@@ -191,7 +191,7 @@ public sealed class LinuxRunCommandTests
         Assert.NotEqual(f.Executed[0][4], f.Executed[1][4]);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Run_With_An_Explicit_Command_Does_Not_Need_A_Desktop_Entry()
     {
         var f = new Fake();
@@ -202,7 +202,7 @@ public sealed class LinuxRunCommandTests
         Assert.Equal("org.mozilla.firefox", AppScopeName.TryParse(argv[4]["--unit=".Length..]));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Run_Uses_The_Canonical_Id_Of_The_Resolved_Entry()
     {
         var f = new Fake();
@@ -211,7 +211,7 @@ public sealed class LinuxRunCommandTests
         Assert.Equal("firefox", AppScopeName.TryParse(Assert.Single(f.Executed)[4]["--unit=".Length..]));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Run_Unknown_Id_Is_A_Clear_Error()
     {
         var f = new Fake();
@@ -220,7 +220,7 @@ public sealed class LinuxRunCommandTests
         Assert.Contains("no visible application with desktop-id 'no.such.app'", f.Err.ToString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Run_Entry_Without_Exec_Is_A_Clear_Error()
     {
         var f = new Fake();
@@ -230,7 +230,7 @@ public sealed class LinuxRunCommandTests
         Assert.Contains("has no Exec line", f.Err.ToString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Run_Without_XDG_RUNTIME_DIR_Explains_The_Missing_User_Manager()
     {
         var f = new Fake();
@@ -240,7 +240,7 @@ public sealed class LinuxRunCommandTests
         Assert.Contains("XDG_RUNTIME_DIR is not set", f.Err.ToString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Run_Without_A_Reachable_User_Manager_Is_A_Clear_Error()
     {
         var f = new Fake();
@@ -250,7 +250,7 @@ public sealed class LinuxRunCommandTests
         Assert.Contains("no systemd user manager reachable", f.Err.ToString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Run_Accepts_The_User_Bus_Instead_Of_The_Private_Socket()
     {
         var f = new Fake();
@@ -260,7 +260,7 @@ public sealed class LinuxRunCommandTests
         Assert.Single(f.Executed);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Run_Without_Systemd_Run_Is_A_Clear_Error()
     {
         var f = new Fake { Missing = true };
@@ -268,7 +268,7 @@ public sealed class LinuxRunCommandTests
         Assert.Contains("could not start systemd-run", f.Err.ToString());
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("run")]
     [InlineData("run", "--", "cmd")]
     [InlineData("run", "id", "cmd")]
@@ -280,7 +280,7 @@ public sealed class LinuxRunCommandTests
         Assert.Contains("usage: idnet-client-linux run <desktop-id> [-- command args…]", f.Err.ToString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Run_Help_Prints_Usage()
     {
         var f = new Fake();

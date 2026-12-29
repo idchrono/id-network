@@ -9,7 +9,7 @@ namespace IdNet.Tests;
 /// which the OS default native search does not cover — the candidate list is what makes both layouts work.</summary>
 public class WintunLocatorTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Candidates_put_the_app_directory_first_then_each_extraction_directory()
     {
         var candidates = WintunLocator.Candidates("/app", ["/tmp/.net/extract", "/app", "", "  "]);
@@ -17,7 +17,7 @@ public class WintunLocatorTests
         Assert.Equal([Path.Combine("/app", "wintun.dll"), Path.Combine("/tmp/.net/extract", "wintun.dll")], candidates);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Candidates_are_case_insensitive_deduplicated_and_keep_nonexistent_paths()
     {
         var candidates = WintunLocator.Candidates("/App", ["/app", "/missing"]);
@@ -25,7 +25,7 @@ public class WintunLocatorTests
         Assert.Equal([Path.Combine("/App", "wintun.dll"), Path.Combine("/missing", "wintun.dll")], candidates);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Default_directories_come_from_the_single_file_host_data()
     {
         var previous = AppContext.GetData(WintunLocator.NativeSearchDirectoriesKey);

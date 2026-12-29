@@ -19,7 +19,7 @@ namespace IdNet.Tests;
 [Collection("engine-session")] // runs a real Engine/DesktopApp but shares no process-wide static (spec #617 inventory) — the engine-only lane
 public sealed class ExitRoleStateTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void State_Reports_The_Process_Role_Also_While_Idle()
     {
         var (app, dir) = CreateApp(out _);
@@ -37,7 +37,7 @@ public sealed class ExitRoleStateTests
         finally { DisposeApp(app, dir); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Exit_Role_Session_Records_Nat_Success_Keeps_The_Role_Across_Disconnect_And_Advertises_The_Gateway()
     {
         await using var fx = MeshServerFixture.Create();
@@ -66,7 +66,7 @@ public sealed class ExitRoleStateTests
         finally { DisposeApp(app, dir); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Throwing_SetupExitNodeNat_Is_Recorded_As_A_Reason_While_The_Session_Keeps_Its_Role()
     {
         await using var fx = MeshServerFixture.Create();
@@ -90,7 +90,7 @@ public sealed class ExitRoleStateTests
         finally { DisposeApp(app, dir); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Next_Full_Tunnel_Session_Clears_The_Last_ExitNat()
     {
         await using var fx = MeshServerFixture.Create();

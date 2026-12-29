@@ -165,7 +165,7 @@ public class ServiceInstallWindowsTests : IDisposable
 
     private string Target(string dir) => Path.Combine(dir, WinPlatform.InstalledName);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Dry_run_prints_the_sc_plan_and_writes_nothing()
     {
         var runner = new RecordingRunner(); // query exits 0 with no STATE line: the service is there but not running
@@ -184,7 +184,7 @@ public class ServiceInstallWindowsTests : IDisposable
         Assert.False(File.Exists(Target(dir)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Dry_run_of_a_running_service_names_no_start_step_and_still_writes_nothing()
     {
         var scm = new FakeScm { Exists = true, Running = true };
@@ -201,7 +201,7 @@ public class ServiceInstallWindowsTests : IDisposable
         Assert.False(File.Exists(Target(dir)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fresh_install_writes_the_args_file_and_registers_the_service()
     {
         var scm = new FakeScm(); // nothing installed yet
@@ -228,7 +228,7 @@ public class ServiceInstallWindowsTests : IDisposable
         Assert.Contains(result.Lines, l => l.Contains("LocalSystem", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Update_stops_replaces_and_starts_keeping_the_args_file()
     {
         var dir = InstallDir();
@@ -249,7 +249,7 @@ public class ServiceInstallWindowsTests : IDisposable
         Assert.Contains(result.Lines, l => l.Contains("updated to v2026.11.15.160000", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Update_waits_for_the_scm_to_report_stopped_before_replacing()
     {
         var dir = InstallDir();
@@ -274,7 +274,7 @@ public class ServiceInstallWindowsTests : IDisposable
         Assert.Equal(["query", "stop", "query", "query", "query", "query", "query", "query", "start", "query"], runner.Sc().Select(c => c[0])); // never replace a running image: 5 polls + the verdict poll, then the verified start
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_service_with_a_missing_args_file_is_repaired_instead_of_left_broken()
     {
         var dir = InstallDir();
@@ -294,7 +294,7 @@ public class ServiceInstallWindowsTests : IDisposable
         Assert.Contains("repaired", result.Lines[0], StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Every_secret_file_write_goes_through_the_acl_helper()
     {
         // #277: a plain write inherits the directory's Users-readable ACL — every first-install and repair write of
@@ -329,7 +329,7 @@ public class ServiceInstallWindowsTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fresh_install_copies_a_sibling_wintun_dll_beside_the_installed_exe()
     {
         var dir = InstallDir();
@@ -345,7 +345,7 @@ public class ServiceInstallWindowsTests : IDisposable
         Assert.Contains(result.Lines, l => l.Contains("wintun", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fresh_install_copies_wintun_from_the_single_file_extraction_directory()
     {
         var dir = InstallDir();
@@ -361,7 +361,7 @@ public class ServiceInstallWindowsTests : IDisposable
         Assert.Equal("extracted-wintun", File.ReadAllText(Path.Combine(dir, "wintun.dll")));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Update_refreshes_the_wintun_beside_the_exe()
     {
         var dir = InstallDir();
@@ -379,7 +379,7 @@ public class ServiceInstallWindowsTests : IDisposable
         Assert.Equal("new-wintun", File.ReadAllText(Path.Combine(dir, "wintun.dll")));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Same_version_and_a_running_service_is_a_true_no_op_and_a_downgrade_refuses()
     {
         var dir = InstallDir();
@@ -402,7 +402,7 @@ public class ServiceInstallWindowsTests : IDisposable
         Assert.DoesNotContain(newerRunner.Sc(), c => c[0] == "stop");
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Same_version_with_the_service_down_starts_it_and_only_then_says_started_it()
     {
         // The incident's shape (#304): the artifact is current but the service is not up — the re-run has to bring it
@@ -422,7 +422,7 @@ public class ServiceInstallWindowsTests : IDisposable
         Assert.Equal("old-win", File.ReadAllText(Target(dir))); // an in-place run still never rewrites the binary (#215)
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_start_the_scm_answers_1056_already_running_counts_as_success()
     {
         var dir = InstallDir();
@@ -440,7 +440,7 @@ public class ServiceInstallWindowsTests : IDisposable
         Assert.True(scm.Running);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Same_version_with_a_service_that_never_comes_up_fails_with_the_manual_start_command()
     {
         var dir = InstallDir();
@@ -459,7 +459,7 @@ public class ServiceInstallWindowsTests : IDisposable
         Assert.Contains("sc.exe start idnet-client-win", result.Error!, StringComparison.Ordinal); // the command the operator runs by hand
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Update_prints_the_success_line_only_once_the_service_reports_running()
     {
         // The binary is already replaced by the time the start is asked for, so a service that stays down is a Fail
@@ -481,7 +481,7 @@ public class ServiceInstallWindowsTests : IDisposable
         Assert.Equal("win-binary", File.ReadAllText(Target(dir))); // the new binary IS in place — the honest answer is the manual start
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task First_install_that_cannot_bring_the_service_up_reports_the_manual_start_not_a_success_line()
     {
         var scm = new FakeScm { StartBringsItUp = false };
@@ -497,7 +497,7 @@ public class ServiceInstallWindowsTests : IDisposable
         Assert.Contains(runner.Sc(), c => c[0] == "create"); // the service IS registered — what failed is the verified start
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Non_admin_refuses_and_writes_nothing()
     {
         var runner = FreshRunner();
@@ -513,7 +513,7 @@ public class ServiceInstallWindowsTests : IDisposable
         Assert.False(File.Exists(Target(dir)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Uninstall_removes_the_service_and_keeps_state_unless_purged()
     {
         var dir = InstallDir();
@@ -537,7 +537,7 @@ public class ServiceInstallWindowsTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(_dir, "local-system-state")));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Uninstall_with_a_confirmed_stop_drains_both_state_dirs_before_sc_delete_and_purges_after()
     {
         // #319 AC: STOPPED confirmed → the drain seam receives BOTH state dirs — the caller's own, and the LocalSystem
@@ -579,7 +579,7 @@ public class ServiceInstallWindowsTests : IDisposable
         Assert.False(Directory.Exists(serviceState)); // the purge deleted it only after the drain
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Uninstall_without_a_confirmed_stop_never_drains_the_service_dir_and_notes_the_remedy()
     {
         // #247 H1 under #319: WaitServiceStopped timing out must never hand the live service's state to the drain —
@@ -623,7 +623,7 @@ public class ServiceInstallWindowsTests : IDisposable
     private static string NewLogLines(string[] baseline) =>
         string.Join('\n', AppLog.Snapshot().Split('\n').Where(l => !baseline.Contains(l)));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void CleanupRouting_elevated_non_service_with_the_service_stopped_drains_both_state_dirs()
     {
         var caller = CallerStateDir();
@@ -642,7 +642,7 @@ public class ServiceInstallWindowsTests : IDisposable
         Assert.DoesNotContain("cleanup-routing", NewLogLines(baseline)); // drained both — no note
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void CleanupRouting_elevated_non_service_with_the_service_running_drains_only_the_callers_dir_and_notes()
     {
         // #247 H1: the live service's routing/DNS state belongs to its live session — a manual cleanup-routing must
@@ -663,7 +663,7 @@ public class ServiceInstallWindowsTests : IDisposable
         Assert.Contains("cleanup-routing", NewLogLines(baseline)); // the note naming the remedy
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void CleanupRouting_not_elevated_never_touches_the_local_system_dir()
     {
         var caller = CallerStateDir();
@@ -691,7 +691,7 @@ public class ServiceInstallWindowsTests : IDisposable
         File.WriteAllText(Path.Combine(stateDir, WinPlatform.GuardStateFileName), """{"FirewallPolicy":"BlockInbound,AllowOutbound"}"""); // a guarded run's restore point, as a crash leaves it
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void CleanupLeakGuardDebris_elevated_non_service_with_the_service_stopped_lifts_the_guard_in_both_state_dirs()
     {
         var caller = CallerStateDir();
@@ -709,7 +709,7 @@ public class ServiceInstallWindowsTests : IDisposable
         Assert.Equal([Path.Combine(caller, WinPlatform.GuardStateFileName), Path.Combine(serviceState, WinPlatform.GuardStateFileName)], lifted); // both dirs, caller first — the routing drain's rule and order, for the guard's own half
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void CleanupLeakGuardDebris_elevated_non_service_with_the_service_running_lifts_only_the_callers_dir_and_the_command_notes()
     {
         // #247 H1: the running service's snapshot belongs to its live guarded session — the guard half stays quiet and
@@ -737,7 +737,7 @@ public class ServiceInstallWindowsTests : IDisposable
     // The seam records the dir AND what sat at the installed-exe path at the moment of the call, proving the grant
     // lands BEFORE the copy / ReplaceExecutable on every path. The real icacls check stays a Windows-host manual.
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_install_dir_grant_lands_on_the_prefix_before_any_binary_write_first_update_repair()
     {
         var calls = new List<(string Dir, string? BinaryAtCall)>();
@@ -778,7 +778,7 @@ public class ServiceInstallWindowsTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_failed_install_dir_grant_fails_the_install_and_writes_no_binary()
     {
         // Spec #319's decision: an escalation-exposed install is worse than none — a seam failure is a failed install.
@@ -800,7 +800,7 @@ public class ServiceInstallWindowsTests : IDisposable
         Assert.DoesNotContain(runner.Sc(), c => c[0] == "create"); // …and the service was never registered
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Uninstall_dry_run_plans_the_guard_drain_and_writes_nothing()
     {
         var dir = InstallDir();
@@ -821,7 +821,7 @@ public class ServiceInstallWindowsTests : IDisposable
 
     // ---- #277: the service-args artifact loses its one-time --config after the first import -----------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Scrubbing_bootstrap_args_drops_the_one_time_config_pair_and_rewrites_under_the_acl()
     {
         var platform = Platform(ExistingRunner());
@@ -847,7 +847,7 @@ public class ServiceInstallWindowsTests : IDisposable
         Assert.Single(applied);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Scrubbing_a_missing_or_unreadable_artifact_stays_silent()
     {
         var platform = Platform(ExistingRunner()); // nothing was installed into the overridden dir — no service-args.json

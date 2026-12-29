@@ -106,7 +106,7 @@ public sealed class ShutdownTeardownCompletionTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Shutdown_Signal_Resolves_Only_After_Platform_Teardown()
     {
         // Spec AC3 (fake platform): the completion signal is tied to the real teardown, not to Task.Run timing.
@@ -129,7 +129,7 @@ public sealed class ShutdownTeardownCompletionTests
         Assert.Equal(TunnelState.Idle, engine.State); // the session is gone when the waiter proceeds
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Wedged_Teardown_Cap_Returns_False_Then_Shutdown_Proceeds()
     {
         // Spec AC4: a teardown that exceeds the cap must not hang the waiting shutdown. The wedge here is the
@@ -148,7 +148,7 @@ public sealed class ShutdownTeardownCompletionTests
         Assert.Equal(1, platform.Count("teardown-full-tunnel")); // the teardown ran to its end
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Shutdown_Rides_A_Teardown_Already_In_Flight()
     {
         // Spec "every shutdown entry point": the teardown owner clears the session BEFORE the kernel removals, so a
@@ -170,7 +170,7 @@ public sealed class ShutdownTeardownCompletionTests
         Assert.Equal(1, platform.Count("teardown-full-tunnel")); // exactly one teardown, completed after the stop waited on it
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Shutdown_Without_Session_Signal_Is_Already_Completed()
     {
         // Idle shutdown (every early-return path: no profile connected, service stopped before `up`): the waiter

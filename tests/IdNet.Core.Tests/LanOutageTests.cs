@@ -46,7 +46,7 @@ public class LanOutageTests
     /// the very gate the outage responder listens behind, so tests wait on exactly that signal.</summary>
     private static Task WaitForOutageAsync(MeshNode node) => WaitUntilAsync(() => node.FormatStatsHeartbeat(false).Contains("control=down"));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Directory_Changes_Land_In_The_Cache_And_An_Orphaned_Start_Restores_Them()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -96,7 +96,7 @@ public class LanOutageTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task In_Outage_A_HsInit_From_A_Recorded_Candidate_Gets_Its_HsReply_On_The_LAN()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -131,7 +131,7 @@ public class LanOutageTests
         conn.Dispose();
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Claimed_Static_That_Is_Not_The_Senders_Is_Silent_And_Leaves_The_Peer_Entry_Intact()
     {
         // #212 (direct LAN path): m1 in IdNet-XK-1 does not prove the initiator's static — a member can claim ANY
@@ -181,7 +181,7 @@ public class LanOutageTests
         conn.Dispose();
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Forged_Claim_Relayed_Through_The_Server_Is_Dropped_At_The_Target()
     {
         // #212 (relay path): the server relays session-sealed frames, so any member can steer an HsInit to a peer
@@ -223,7 +223,7 @@ public class LanOutageTests
         conn.Dispose();
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Outage_Handshakes_Off_Link_Or_Over_Budget_Are_Silent()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -281,7 +281,7 @@ public class LanOutageTests
         conn.Dispose();
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Cold_Peers_Shake_Hands_Over_The_LAN_When_The_Server_Dies()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120)); // #554: the ceiling outlasts the handshake budget below — a loaded box must not cut the wait short
@@ -320,7 +320,7 @@ public class LanOutageTests
         Assert.True(b.DirectFramesReceived >= 1); // the whole exchange — handshake and data — happened on the LAN line with the server gone
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Departed_Member_Vanishes_From_The_Cache_With_Them()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -348,7 +348,7 @@ public class LanOutageTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Member_That_Left_While_Offline_Is_Pruned_On_ReRegistration()
     {
         // #251: the outage cache re-seeds the directory at start, but the registration snapshot is authoritative — a
@@ -422,7 +422,7 @@ public class LanOutageTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task An_Outage_Responder_That_Yields_Delivers_Its_Queued_Packets()
     {
         // #431 (outage path): the same simultaneous open with the control link down. N (lower static key, Direct)

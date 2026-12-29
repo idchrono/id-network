@@ -10,7 +10,7 @@ public class SystemDnsDetectionTests
 {
     // ---- macOS: `scutil --dns` ----------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Mac_Scutil_Resolvers_Keep_Their_Interface_And_Loopback_Goes()
     {
         var servers = MacSystemDns.ParseScutil("""
@@ -30,20 +30,20 @@ public class SystemDnsDetectionTests
         Assert.Equal(new[] { ("192.168.1.1", "en0"), ("8.8.8.8", "en0") }, servers.Select(s => (s.Address, s.Source)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Mac_Scutil_Interface_May_Come_After_The_Nameservers()
     {
         var servers = MacSystemDns.ParseScutil("resolver #1\n  nameserver[0] : 10.9.9.1\n  if_index : 9 (utun5)\n");
         Assert.Equal(("10.9.9.1", "utun5"), (servers.Single().Address, servers.Single().Source));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Mac_Scutil_Without_Interface_Falls_Back_To_A_Plain_Source()
     {
         var servers = MacSystemDns.ParseScutil("resolver #1\n  nameserver[0] : 10.0.0.53\n");
         Assert.Equal(("10.0.0.53", "macOS"), (servers.Single().Address, servers.Single().Source));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Mac_Empty_Scutil_Output_Is_Empty() => Assert.Empty(MacSystemDns.ParseScutil(""));
 }

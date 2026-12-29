@@ -32,7 +32,7 @@ public class PublicAddressTests
     private static HttpResponseMessage Text(HttpStatusCode code, string body)
         => new(code) { Content = new StringContent(body, Encoding.UTF8, "text/plain") };
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Pin_Wins_Over_Http() // xUnit1031: async — the refresh is awaited, never blocked on
     {
         var pa = PublicAddress.Create("203.0.113.9", new HttpClient(new FakeHttp(_ => Text(HttpStatusCode.OK, "198.51.100.1"))));
@@ -43,7 +43,7 @@ public class PublicAddressTests
         Assert.Equal("pin", pa.Source);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Pin_Validation_Rejects_Non_Ipv4_And_Allows_A_Cgnat_Address()
     {
         Assert.Throws<ArgumentException>(() => PublicAddress.Create("not-an-ip"));
@@ -56,7 +56,7 @@ public class PublicAddressTests
 
     // ---- the RUNTIME pin (spec #236 task 02: PUT /api/settings/public-ip) ------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task SetPin_Wins_Live_Replaces_An_Env_Pin_And_Clearing_Resumes_Auto_Detect() // xUnit1031: awaited probe
     {
         var pa = PublicAddress.Create(null, new HttpClient(new FakeHttp(_ => Text(HttpStatusCode.OK, "198.51.100.9"))));
@@ -99,7 +99,7 @@ public class PublicAddressTests
 
     // ---- #315: no address from client traffic, one startup Warn ------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task No_Egress_Leaves_The_Address_Unknown_And_The_Type_Has_No_Observe_Member()
     {
         var pa = PublicAddress.Create(null, new HttpClient(new FakeHttp(_ => throw new HttpRequestException("no egress"))));
@@ -113,7 +113,7 @@ public class PublicAddressTests
             m => m.GetParameters().Any(p => p.ParameterType == typeof(IPEndPoint) || p.ParameterType == typeof(IPAddress)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Program_Wiring_Answers_None_After_An_Authenticated_WhoAmI() // xUnit1031: awaited teardown
     {
         // The Program.cs shape after #315: CoordinationServer built WITHOUT endpointObserved, PublicAddress with no egress.
@@ -164,7 +164,7 @@ public class PublicAddressTests
 
     private const string AdminToken = "test-admin-token";
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task First_Refresh_Pass_Without_An_Address_Warns_Exactly_Once()
     {
         var probes = 0;
@@ -184,7 +184,7 @@ public class PublicAddressTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task First_Refresh_Pass_With_An_Address_Never_Warns()
     {
         var probes = 0;
@@ -204,7 +204,7 @@ public class PublicAddressTests
         Assert.Equal(0, Volatile.Read(ref warns));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Http_Url_Chain_Falls_Back_To_The_Next_On_Error()
     {
         var fake = new FakeHttp(req => req.RequestUri!.Host == "ifconfig.me"
@@ -216,7 +216,7 @@ public class PublicAddressTests
         Assert.Equal("http", pa.Source);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Http_Non_Ipv4_Response_Is_Ignored_And_The_Chain_Continues()
     {
         var fake = new FakeHttp(req => req.RequestUri!.Host == "ifconfig.me"
@@ -227,7 +227,7 @@ public class PublicAddressTests
         Assert.Equal("198.51.100.3", pa.Current);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Stale_Value_Survives_A_Failed_Refresh()
     {
         var fail = false;
@@ -251,7 +251,7 @@ public class PublicAddressTests
         Assert.Equal(0, changes);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Refresh_With_The_Same_Value_Fires_No_Changed()
     {
         var pa = PublicAddress.Create(null, new HttpClient(new FakeHttp(_ => Text(HttpStatusCode.OK, "198.51.100.5"))));
@@ -262,7 +262,7 @@ public class PublicAddressTests
         Assert.Equal(0, changes);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task UdpLoop_Observes_Only_Authenticated_Sources() // xUnit1031: awaited teardown, no blocking task ops
     {
         // #212: Core's observer hook fires only AFTER FindUdpSession + the srcId anti-spoof gate. Spraying garbage UDP

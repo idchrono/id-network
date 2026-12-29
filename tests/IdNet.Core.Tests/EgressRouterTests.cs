@@ -36,7 +36,7 @@ public sealed class EgressRouterTests
 
     private static readonly byte[] WholeDatagram = Packet(1, moreFragments: false, 0, 17, "203.0.113.7", UdpHeader(41000, 443));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Route_DefaultLocal_With_A_Sink_Is_A_Reflection_Verdict_Not_A_Peer()
     {
         var reflected = new List<byte[]>();
@@ -61,7 +61,7 @@ public sealed class EgressRouterTests
         Assert.Equal(0, refusals);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Route_BlockRow_Refuses_And_RefuseFiltered_Actively_Refuses_Exactly_Once()
     {
         var refusals = 0;
@@ -85,7 +85,7 @@ public sealed class EgressRouterTests
         Assert.Equal(WholeDatagram, refusedPacket);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Route_AppRowRefused_FirstFragment_Drops_The_Later_Fragments_Silently()
     {
         var refusals = 0;

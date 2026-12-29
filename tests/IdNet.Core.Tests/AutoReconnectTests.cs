@@ -7,7 +7,7 @@ namespace IdNet.Tests;
 /// <summary>Plan auto-reconnect (Core level): MeshNode exposes its TUN pump task so hosts can observe a NON-cancellation exit — the tunnel-died signal that drives re-establishment on both clients. A mid-session LoopbackTun dispose simulates the system tearing the device away (Android tunnel fd teardown / desktop interface reset).</summary>
 public class AutoReconnectTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task TunPump_completes_when_the_tun_dies_mid_session_without_cancellation()
     {
         await using var fx = MeshServerFixture.Create();
@@ -25,7 +25,7 @@ public class AutoReconnectTests
         Assert.False(cts.IsCancellationRequested); // death is NOT a shutdown: this non-cancellation exit is exactly what hosts arm re-establishment on
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task DeferredTun_pump_survives_swap_but_exits_when_the_inner_device_dies()
     {
         await using var fx = MeshServerFixture.Create();
@@ -51,7 +51,7 @@ public class AutoReconnectTests
         Assert.False(cts.IsCancellationRequested);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Reconnect_backoff_is_doubling_capped_at_30s_for_exactly_10_attempts()
     {
         Assert.Equal(10, MeshNode.MaxReconnectAttempts); // the bounded budget both clients share (plan auto-reconnect)

@@ -15,7 +15,7 @@ public class TotpTests
     // Mid-step so t±30 lands in exactly the adjacent step and t±61 two steps out (see window tests).
     private const long T = 1_111_111_120L;
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(59L, "287082")]            // RFC 6238 App. B row 1 (8-digit 94287082 → last 6)
     [InlineData(1_111_111_109L, "081804")] // 07081804 — pins leading-zero formatting too
     [InlineData(1_111_111_111L, "050471")] // 14050471
@@ -24,7 +24,7 @@ public class TotpTests
     public void Rfc6238_AppendixB_Sha1_Vectors(long unixSeconds, string expected) =>
         Assert.Equal(expected, Totp.Code(RfcSecret, unixSeconds));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void GenerateSecret_Returns_Rfc4226_Length_And_Is_Fresh_Each_Call()
     {
         var a = Totp.GenerateSecret();
@@ -33,11 +33,11 @@ public class TotpTests
         Assert.NotEqual(a, b);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Base32_Encodes_The_RFC_Seed_As_Authenticators_Show_It() =>
         Assert.Equal("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", Totp.Base32Encode(RfcSecret));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Base32_RoundTrips_Every_Length()
     {
         for (int n = 1; n <= 25; n++) // covers every partial-group remainder (n mod 5), i.e. all padding cases
@@ -48,7 +48,7 @@ public class TotpTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Base32_Decode_Tolerates_Lowercase_Spaces_Dashes_And_Padding()
     {
         var enc = Totp.Base32Encode(RfcSecret);
@@ -58,7 +58,7 @@ public class TotpTests
         Assert.Equal(RfcSecret, decoded);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(-30)] // previous step still valid
     [InlineData(0)]   // current step
     [InlineData(30)]  // next step (phone clock ahead)
@@ -66,7 +66,7 @@ public class TotpTests
         Assert.True(Totp.Verify(RfcSecret, Totp.Code(RfcSecret, T + skew), T));
 
     // The matched step is what the replay guard records, so it must be the HOTP counter of the window the code came from.
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(-30, -1)] // previous step
     [InlineData(0, 0)]    // current step
     [InlineData(30, 1)]   // next step
@@ -76,7 +76,7 @@ public class TotpTests
         Assert.Equal(T / Totp.PeriodSeconds + stepOffset, step);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(-61)] // two steps back — outside the ±1 grace window
     [InlineData(61)]  // two steps ahead
     public void Verify_Refuses_Codes_Two_Steps_Outside_The_Window(int skew)
@@ -87,7 +87,7 @@ public class TotpTests
         Assert.Equal(0, step);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(null)]
     [InlineData("")]
     [InlineData("12345")]   // too short
@@ -102,16 +102,16 @@ public class TotpTests
         Assert.Equal(0, step);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Verify_Rejects_Empty_Secret() =>
         Assert.False(Totp.Verify([], "123456", T));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void OtpAuthUri_Has_Provisioning_Shape() =>
         Assert.Equal("otpauth://totp/admin%40idnet?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=idnet&period=30&digits=6", // %40 = encoded '@': reserved chars must not ride raw in the path
             Totp.GetOtpAuthUri(RfcSecret, "admin@idnet"));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void OtpAuthUri_Escapes_Label_And_Custom_Issuer()
     {
         var uri = Totp.GetOtpAuthUri(RfcSecret, "alice@example.com", "My Net");

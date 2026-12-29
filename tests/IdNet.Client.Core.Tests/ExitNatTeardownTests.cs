@@ -47,7 +47,7 @@ public class ExitNatTeardownCommandTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Teardown_nat_emits_the_exact_command_sequence()
     {
         if (!OperatingSystem.IsLinux())
@@ -61,7 +61,7 @@ public class ExitNatTeardownCommandTests
         Assert.Equal(ExpectedCommands, ExitNode.TeardownNatCommands().Select(c => c.ToString())); // execution matches the declared list
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Teardown_nat_is_idempotent_when_the_host_holds_nothing()
     {
         if (!OperatingSystem.IsLinux())
@@ -77,7 +77,7 @@ public class ExitNatTeardownCommandTests
         Assert.Equal(ExpectedCommands.Length * 2, runner.Calls.Count);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Teardown_nat_survives_a_runner_that_throws()
     {
         if (!OperatingSystem.IsLinux())
@@ -99,7 +99,7 @@ public class ExitNatTeardownCommandTests
 [Collection("engine-session")] // runs a real Engine/DesktopApp but shares no process-wide static (spec #617 inventory) — the engine-only lane
 public sealed class ExitNatSessionTeardownTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Ending_an_exit_role_session_tears_the_nat_down_and_a_reconnect_reconverges()
     {
         await using var fx = MeshServerFixture.Create();
@@ -124,7 +124,7 @@ public sealed class ExitNatSessionTeardownTests
         finally { DisposeApp(app, dir); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_full_tunnel_session_never_touches_the_exit_nat()
     {
         await using var fx = MeshServerFixture.Create();

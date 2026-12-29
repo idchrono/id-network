@@ -28,7 +28,7 @@ public sealed class DesiredConnectionSupervisorTests
     /// <summary>The incident scenario end-to-end: a start-up restore whose registration fails transiently against a dead port self-heals by itself.
     /// The only thing that changes afterwards is the ENVIRONMENT — an in-process server comes up on exactly those ports; no human touches the app.
     /// Repeated backoff attempts land in the log until Connected.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Start_Up_Restore_With_A_Transient_Failure_Self_Heals_Until_Connected()
     {
         int tcpPort = FreeLoopbackPort(); // reserved, then released: a DEAD control port (deterministic refused dial) that the server can re-bind later
@@ -67,7 +67,7 @@ public sealed class DesiredConnectionSupervisorTests
     }
 
     /// <summary>A fatal rejection stops retrying after exactly ONE attempt per desire generation, the reason visible in status and log once; a subsequent user Connect starts a fresh generation that is allowed to try again.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fatal_Rejection_Stops_Retrying_For_The_Generation_And_A_Fresh_Connect_Starts_A_New_One()
     {
         await using var server = MeshServerFixture.Create(); // real server; the profile below is NOT one of its records → "unknown client" (the fatal class)
@@ -102,7 +102,7 @@ public sealed class DesiredConnectionSupervisorTests
     /// settling with NO attempt in flight — the 40 ms schedule this replaces let a full-suite-load delay land the press inside a retry's flight (or
     /// inside the supervisor's act, whose stale mark used to resurrect the desire — #589), and the no-post-Disconnect-attempt assertion then raced
     /// the count instead of pinning the cancellation.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Explicit_Disconnect_During_A_Backoff_Wait_Cancels_The_Pending_Retry()
     {
         using var fx = new Fixture(n => TimeSpan.FromSeconds(2)); // the parked-retry schedule: after the first failure settles the next attempt is 2 s out, so the press below lands with no attempt in flight whatever the load (the 40 ms schedule it replaces flaked under full-suite load — #589)
@@ -131,7 +131,7 @@ public sealed class DesiredConnectionSupervisorTests
     /// the supervisor kept retrying after the user said stop (the product race behind this issue's count flake:
     /// attempts kept landing after the disconnect). The act's own in-flight attempt is harmless — it dies against the
     /// dead port and nothing re-arms behind it.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Superseded_Act_Does_Not_Resurrect_A_Replaced_Desire()
     {
         using var fx = new Fixture(n => TimeSpan.FromMilliseconds(40)); // the retry cadence a resurrected desire would pace on — the window below catches several of those periods
@@ -174,7 +174,7 @@ public sealed class DesiredConnectionSupervisorTests
     }
 
     /// <summary>Process teardown cancels the supervisor before its next backoff fires: ClientHost's exact order (Engine.Shutdown, then app.Dispose) leaves no live task and no attempt after it.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Process_Dispose_Cancels_The_Supervisor_Before_Its_Next_Backoff()
     {
         var fx = new Fixture(n => TimeSpan.FromSeconds(1)); // 1 s backoff: the failure is observed within tens of ms, so teardown lands inside its wait window with a >900 ms margin — deterministic on any CI. (No `using`: this test disposes manually mid-flight.)
@@ -203,7 +203,7 @@ public sealed class DesiredConnectionSupervisorTests
     /// microseconds of the first failure settling with NO attempt in flight — the 40 ms schedule this replaces let a
     /// full-suite-load delay land the import inside a retry's flight, and the no-post-replace-attempt assertion then
     /// raced the count instead of pinning the replacement (#604, the same shape #589 fixed in the Disconnect sibling).</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Replacing_The_Desired_Profile_Stops_A_Pending_Retry()
     {
         using var fx = new Fixture(n => TimeSpan.FromSeconds(2)); // the parked-retry schedule: after the first failure settles the next attempt is 2 s out, so the import below lands with no attempt in flight whatever the load
@@ -242,7 +242,7 @@ public sealed class DesiredConnectionSupervisorTests
     /// to the abandoned identity and bumps the generation, so the pending retry for it dies; the next user Connect for the
     /// new profile starts a fresh generation the supervisor retries until its home comes up (proven by reaching Connected
     /// against B's live server after only supervisor actions).</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task An_Import_Retarget_Retires_A_Pending_Retry_And_A_New_Connect_Heals_Its_Own_Profile()
     {
         using var fx = new Fixture(n => TimeSpan.FromSeconds(1)); // 1 s backoff: the user's actions deterministically land INSIDE A's first-retry wait window (>900 ms margin), so no attempt for A can fire after it
@@ -285,7 +285,7 @@ public sealed class DesiredConnectionSupervisorTests
     }
 
     /// <summary>No double-retry: while the engine is Connecting/Connected the supervisor performs ZERO actions even though wake-ups flow constantly then — a pending retry dies with its generation when the user's own connect lands, and every state transition through Connected no-ops on the State gate.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Supervisor_Stays_Idle_Through_Another_Connections_Life_Even_As_Events_Flow()
     {
         using var fx = new Fixture(n => TimeSpan.FromSeconds(1)); // 1 s backoff on A's first retry, so the user's connect deterministically lands INSIDE its wait window (>900 ms margin) — no interleaving can let a supervisor attempt for A fire before it
@@ -325,7 +325,7 @@ public sealed class DesiredConnectionSupervisorTests
     /// <summary>Plan exit-node-role honesty (#181, AC 8), role direction ONE: a standing desire + the launch line carrying the exit role
     /// (the process flag ClientHost stamps before start-up restore) auto-establishes the session IN THE EXIT ROLE — engine session params
     /// carry ExitNode=true and the platform NAT path fires for it. The role flip needs no code: the desire survives, the new launch line decides.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Start_Up_Restore_With_The_Exit_Role_Reconnects_As_Exit_Node()
     {
         await using var server = MeshServerFixture.Create();
@@ -346,7 +346,7 @@ public sealed class DesiredConnectionSupervisorTests
     /// <summary>Plan exit-node-role honesty (#181, AC 8), role direction TWO: the same standing desire WITHOUT the role flag
     /// auto-establishes an ordinary FULL-TUNNEL session — exit role off, no NAT path, the platform full tunnel wired instead.
     /// The pages return to active because /api/state's process-role field reads false (ExitRoleStateTests).</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Start_Up_Restore_Without_The_Role_Reconnects_Full_Tunnel()
     {
         await using var server = MeshServerFixture.Create();
@@ -368,7 +368,7 @@ public sealed class DesiredConnectionSupervisorTests
     /// every retry: the curve was re-armed at step 1 forever, so the whole OS sequence (leak-guard rebuild, TUN recreate, DNS) ran once
     /// per second for as long as the server stayed down. The injected curve is the supervisor's clock here: the attempt numbers it is
     /// asked to pace must walk 1,2,3,… and the real gaps between attempts must grow with them.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Supervisor_Backoff_Doubles_Across_Its_Own_Retries_And_Never_Sticks_At_The_First_Step()
     {
         var steps = new List<(int Attempt, DateTime At)>();   // the supervisor's own scheduling trace: attempt number + when that wait was armed
@@ -420,7 +420,7 @@ public sealed class DesiredConnectionSupervisorTests
     /// flaked this test under fleet load). The failure semantics are unchanged: a pacer that never resets on the press (the pre-#339
     /// storm shape) never re-enqueues 1 and still times out, and a pacer that sticks at the first step still fails the pre-press climb
     /// check below.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_User_Connect_Inside_A_Backoff_Sequence_Resets_Pacing_To_The_First_Step()
     {
         var attempts = new ConcurrentQueue<int>(); // the attempt numbers the supervisor asks to pace, in order
@@ -445,7 +445,7 @@ public sealed class DesiredConnectionSupervisorTests
 
     /// <summary>#339: the supervisor's production curve doubles 2^(n−1) s up to the 300 s ceiling — a dead server is re-dialled at most
     /// once every five minutes instead of every 30 s, while user intent still re-arms the first step.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Supervisor_Production_Curve_Doubles_To_The_300s_Ceiling()
     {
         Assert.Equal([1d, 2d, 4d, 8d, 16d, 32d, 64d, 128d, 256d], Enumerable.Range(1, 9).Select(n => DesktopApp.DesiredReconnectBackoff(n).TotalSeconds).ToArray());

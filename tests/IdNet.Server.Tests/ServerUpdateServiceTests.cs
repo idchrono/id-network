@@ -85,7 +85,7 @@ public class ServerUpdateServiceTests : IDisposable
 
     // ---- the check against a fake official feed ------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Platform_Key_Follows_The_Architecture()
     {
         Assert.Equal("server-linux-x64", ServerUpdateService.PlatformKeyFor(Architecture.X64));
@@ -93,7 +93,7 @@ public class ServerUpdateServiceTests : IDisposable
         Assert.Null(ServerUpdateService.PlatformKeyFor(Architecture.X86));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Newer_Server_Entry_Lands_Update_Available_With_That_Version()
     {
         var fetched = new List<string>();
@@ -117,7 +117,7 @@ public class ServerUpdateServiceTests : IDisposable
         Assert.Contains(log, l => l.StartsWith("Info:", StringComparison.Ordinal) && l.Contains($"server update available: v{Newer}", StringComparison.Ordinal));
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(Current)]
     [InlineData(Older)]
     public async Task An_Equal_Or_Older_Stamp_Is_Up_To_Date_With_Not_Newer(string version)
@@ -132,7 +132,7 @@ public class ServerUpdateServiceTests : IDisposable
         Assert.Equal(version, snap.LastCheck?.Detail); // the newest applicable stamp
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task No_Server_Entry_Is_No_Artifact()
     {
         using var svc = Service(() => Signed(Manifest(Newer, "https://example.invalid/a", new string('b', 64), 10, platform: "server-linux-arm64")));
@@ -149,7 +149,7 @@ public class ServerUpdateServiceTests : IDisposable
         Assert.Contains("no server build is published", none.LastCheck?.Detail, StringComparison.Ordinal);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("foreign", "does not verify")]
     [InlineData("unsigned", "carries no update signature")]
     public async Task A_Manifest_Not_Signed_By_The_Release_Key_Is_An_Error_With_Outcome_Rejected(string kind, string needle)
@@ -166,7 +166,7 @@ public class ServerUpdateServiceTests : IDisposable
         Assert.Equal(ServerUpdateService.OutcomeRejected, snap.LastCheck?.Outcome);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task An_Unreachable_Feed_Is_Up_To_Date_With_Unreachable_And_The_Root_Cause()
     {
         using var svc = Service(() => null);
@@ -186,7 +186,7 @@ public class ServerUpdateServiceTests : IDisposable
         Assert.Equal("HTTP 503 from the feed", nulled.LastCheck?.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Overlapping_Checks_Never_Stack()
     {
         var release = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -202,8 +202,8 @@ public class ServerUpdateServiceTests : IDisposable
         Assert.Equal(1, calls);
     }
 
-    [Fact]
-    public async Task Start_Runs_One_Check_At_Once_Then_On_Its_Interval()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Start_Runs_One_Check_At_Once_Then_On_Its_Interval() // meaningfulness: asserts via ControlClient.WaitUntilAsync (throws if the start + periodic re-checks do not run)
     {
         var calls = 0;
         using var svc = Service(() => null);
@@ -217,7 +217,7 @@ public class ServerUpdateServiceTests : IDisposable
 
     // ---- CanInstall --------------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void CanInstall_Holds_Only_With_Root_Systemd_And_A_Writable_Binary_Dir_Naming_The_First_Failure()
     {
         using var svc = Service(() => null);
@@ -241,7 +241,7 @@ public class ServerUpdateServiceTests : IDisposable
         Assert.Contains(BinDir, reason, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Snapshot_Carries_CanInstall_And_The_Reason()
     {
         using var svc = Service(() => null);
@@ -257,7 +257,7 @@ public class ServerUpdateServiceTests : IDisposable
 
     // ---- apply ------------------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Run_Without_An_Offer_Is_409_And_Downloads_Nothing()
     {
         using var svc = Service(() => null);
@@ -269,7 +269,7 @@ public class ServerUpdateServiceTests : IDisposable
         Assert.Equal("old-server", File.ReadAllText(Exe));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Run_Without_Install_Capability_Is_409_With_The_Reason_And_Downloads_Nothing()
     {
         var payload = new byte[2048];
@@ -287,7 +287,7 @@ public class ServerUpdateServiceTests : IDisposable
         Assert.False(result.Snapshot.CanInstall);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Run_Downloads_Verifies_Replaces_Then_Shuts_Down_And_A_Second_Run_Is_409()
     {
         var payload = new byte[300_000]; // larger than one read buffer — the streamed hash crosses chunks
@@ -327,7 +327,7 @@ public class ServerUpdateServiceTests : IDisposable
         Assert.Equal(ServerUpdateService.StateUpdating, svc.Snapshot().State);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Run_In_Flight_Refuses_A_Second_Press_With_409()
     {
         var payload = new byte[4096];
@@ -347,7 +347,7 @@ public class ServerUpdateServiceTests : IDisposable
         Assert.Equal(202, (await first).Status);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Sha_Mismatch_Leaves_The_Binary_Untouched_Deletes_The_Temp_File_And_Lands_Error()
     {
         var payload = new byte[4096];
@@ -372,7 +372,7 @@ public class ServerUpdateServiceTests : IDisposable
         Assert.Equal(502, retry.Status);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Download_Error_Names_The_Http_Status_And_Changes_Nothing()
     {
         using var cdn = new ReleaseCdn([]); // the asset is gone: 404
@@ -387,7 +387,7 @@ public class ServerUpdateServiceTests : IDisposable
         Assert.Empty(Directory.GetFiles(DataDir, ServerUpdateService.ArtifactPrefix + "*"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Startup_Sweeps_A_Download_A_Killed_Run_Left_In_The_Data_Dir()
     {
         Directory.CreateDirectory(DataDir);
@@ -404,7 +404,7 @@ public class ServerUpdateServiceTests : IDisposable
         Assert.Contains(log, l => l.Contains("removed the leftover update download", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void CleanupLeftovers_Deletes_A_Crashed_Installs_New_And_Old_Files()
     {
         Directory.CreateDirectory(BinDir);

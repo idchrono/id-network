@@ -42,7 +42,7 @@ public class ApkUpdateOfficialFeedTests
         ],
     };
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Official_Feed_Offer_Selects_The_Apk_With_Its_Carried_Url_And_Verifies_Against_The_Release_Key()
     {
         UpdateFeeds.ReleasePublicKeyHexOverride = TestManifests.PinnedHex; // the release seed never ships — the shared test pair stands in
@@ -60,7 +60,7 @@ public class ApkUpdateOfficialFeedTests
         Assert.Null(ApkUpdate.VerifyOffer(json, UpdateFeeds.OfficialRoot, offer, null, UpdateFeeds.ReleasePublicKeyHex));
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("unsigned", "carries no update signature")]
     [InlineData("broken", "does not verify")]
     [InlineData("foreign", "does not verify")]
@@ -86,10 +86,11 @@ public class ApkUpdateOfficialFeedTests
         Assert.Contains("nothing was downloaded", rejection, StringComparison.Ordinal); // …and the fail-closed contract (AC4)
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Manifest_Without_Url_Fields_Keeps_The_Join_Fallback_For_The_Apk()
     {
         // The selection's join {root}/{version}/{file} stays for artifacts without an absolute Url; the release key still decides.
+        UpdateFeeds.ReleasePublicKeyHexOverride = TestManifests.PinnedHex; // stand in for the never-shipped release seed, as every sibling here does — the suite links no module initializer for this assembly, so the test must not ride on another test's ordering
         const string sha = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
         var json = UpdateSigning.Sign(BuildManifest(Newer, sha, withUrl: false), TestManifests.Seed).ToJson();
 

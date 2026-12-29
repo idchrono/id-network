@@ -9,7 +9,7 @@ namespace IdNet.Tests;
 /// (#319 — a restart must not fail-open).</summary>
 public class OpenWrtServiceTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Procd_Init_Reads_Uci_Extracts_To_Flash_And_Keeps_The_Guard_On_Stop()
     {
         var init = OpenWrtService.RenderProcdInit("/usr/bin/idnet-client-openwrt", 8788);
@@ -29,7 +29,7 @@ public class OpenWrtServiceTests
         Assert.Contains("procd_set_param respawn", init, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Procd_Init_With_Web_Off_Disables_The_Ui()
     {
         var init = OpenWrtService.RenderProcdInit("/usr/bin/idnet-client-openwrt", null);
@@ -37,7 +37,7 @@ public class OpenWrtServiceTests
         Assert.DoesNotContain("--web 8788", init, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Uci_Config_Carries_Only_The_Lifecycle_Options()
     {
         var uci = OpenWrtService.RenderUciConfig(enabled: true, "192.168.1.1", "https://srv/join/tok");
@@ -49,7 +49,7 @@ public class OpenWrtServiceTests
             uci);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Uci_Config_Defaults_Are_Disabled_Empty_Host_And_No_Join()
     {
         var uci = OpenWrtService.RenderUciConfig(enabled: false, null, null);
@@ -61,7 +61,7 @@ public class OpenWrtServiceTests
             uci);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Uci_Config_Escapes_Single_Quotes_In_Values()
     {
         // An embedded quote becomes the '\'' splice (the ShQuote escaping) — it can neither close the value nor
@@ -73,7 +73,7 @@ public class OpenWrtServiceTests
         Assert.Contains("option web_host 'host'\\''quote'", host, StringComparison.Ordinal);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("192.168.1.1\noption injected 'x")]
     [InlineData("192.168.1.1\rfoo")]
     public void Uci_Config_Rejects_Newlines_In_Values(string value)

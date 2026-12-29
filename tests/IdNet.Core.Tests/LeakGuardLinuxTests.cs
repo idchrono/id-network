@@ -23,7 +23,7 @@ public class LeakGuardLinuxTests
         LanCidrs: ["192.168.1.0/24", "fd00:beef::/64"],
         IncludeIpv6: v6);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void ChainBody_IsExactlyTheAllowList_OrderLoadBearing()
     {
         var commands = LeakGuard.InstallCommands(Policy());
@@ -49,7 +49,7 @@ public class LeakGuardLinuxTests
         Assert.DoesNotContain(commands, c => c.Contains("2001:db8::9") || c.Contains("fd00:beef::/64"));
     }
 
-    [Fact] // issue #450: the guard is an OUTPUT chain, so the DHCP allow can only match what the CLIENT sends — the
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // issue #450: the guard is an OUTPUT chain, so the DHCP allow can only match what the CLIENT sends — the
     // RENEWING-state unicast DHCPREQUEST from port 68 to the server's 67 (RFC 2131 §4.4.5). Its destination lies in no
     // LAN CIDR when the DHCP server is relayed (campus/enterprise, some ISPs), so without the line every T1 renewal
     // reaches the catch-all DROP and the lease survives only through the T2 broadcast rebind. The old 67→68 line
@@ -70,7 +70,7 @@ public class LeakGuardLinuxTests
         }
     }
 
-    [Fact] // plan dns-forwarding #135: a plain forwarder gets udp AND tcp allows, beside the DoH line and before the DROP
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // plan dns-forwarding #135: a plain forwarder gets udp AND tcp allows, beside the DoH line and before the DROP
     public void ChainBody_PlainForwarders_AllowBothTransports()
     {
         var policy = Policy() with { PlainDnsAddresses = [("192.168.1.1", 5300), ("2001:db8::5", 53)] };
@@ -88,7 +88,7 @@ public class LeakGuardLinuxTests
         Assert.DoesNotContain(v6, c => c.Contains("192.168.1.1"));
     }
 
-    [Fact] // issue #147: with dns-forwarding the nat REDIRECT rewrites the query to 127.0.0.1:<localPort> BEFORE filter/OUTPUT, while the output interface is still the physical NIC — the loopback-dst exception must pass the rewritten query (and only it: ! -o lo keeps loopback-nameserver packets on the unchanged `-o lo` path)
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // issue #147: with dns-forwarding the nat REDIRECT rewrites the query to 127.0.0.1:<localPort> BEFORE filter/OUTPUT, while the output interface is still the physical NIC — the loopback-dst exception must pass the rewritten query (and only it: ! -o lo keeps loopback-nameserver packets on the unchanged `-o lo` path)
     public void ChainBody_LoopbackDstException_PassesRedirectedSystemDns_BeforeTheDrop()
     {
         var commands = LeakGuard.InstallCommands(Policy());
@@ -100,7 +100,7 @@ public class LeakGuardLinuxTests
         Assert.True(i < list.Count - 1);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void BeforeAnySession_NoTunnelRule_InstallStillEndsInDrop()
     {
         var commands = LeakGuard.InstallCommands(Policy(tun: null));
@@ -108,7 +108,7 @@ public class LeakGuardLinuxTests
         Assert.EndsWith("-t filter -A IDNETGUARD -j DROP", commands[^1]);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void V6Twin_GuardsV6EgressKeepsLinkLocalMulticastAndLan()
     {
         var commands = LeakGuard.InstallCommandsV6(Policy());
@@ -123,7 +123,7 @@ public class LeakGuardLinuxTests
         Assert.DoesNotContain(commands, c => c.Contains("192.168.1.0/24")); // v4 stays out of v6
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Teardown_JumpOutBeforeChainDelete()
     {
         // #246: the drain covers BOTH rotation names, every jump out first, then flush + delete — never a stranded jump.
@@ -153,7 +153,7 @@ public class LeakGuardLinuxTests
         ], LeakGuard.TeardownCommandsV6());
     }
 
-    [Fact] // spec #373 AC "Guard shape (Linux)": the carve jump stands IMMEDIATELY before the catch-all DROP, in the
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // spec #373 AC "Guard shape (Linux)": the carve jump stands IMMEDIATELY before the catch-all DROP, in the
     // primary AND the rotation-slot fill, in both families — a fill that forgets the jump fails closed for the
     // carve-outs (drops, not leaks), so the exact position is pinned.
     public void CarveJump_Stands_Immediately_Before_The_CatchAll_In_Both_Fills()
@@ -176,7 +176,7 @@ public class LeakGuardLinuxTests
         }
     }
 
-    [Fact] // issue #418: the "this device" app groups' packets carry Rt.AppLocalMark (0x4946) — IDNETAPP copies the
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // issue #418: the "this device" app groups' packets carry Rt.AppLocalMark (0x4946) — IDNETAPP copies the
     // connmark onto every packet and the rule at 98 routes them out of the physical interface — so the guard must ACCEPT
     // the exact mark beside idnet's own socket mark, or they reach the catch-all DROP while the guard stands. Pinned in
     // all four fills (both rotation slots, both families): immediately after the 0x4944 line, before the carve jump.
@@ -203,7 +203,7 @@ public class LeakGuardLinuxTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void LeftoversProbe_CountsGuardChainsAsMarkers()
     {
         // The `cleanup-routing` verification must report a stranded guard as debris (both families) — and across the
@@ -216,7 +216,7 @@ public class LeakGuardLinuxTests
         Assert.False(NetConfig.RoutingLeftoversPresent(null, ["-P OUTPUT ACCEPT\n-N DOCKER\n", "-P OUTPUT ACCEPT\n", null]));
     }
 
-    [Fact] // spec #373: the carve-out chains are leftovers too when the run was to lift them — carve-out debris
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // spec #373: the carve-out chains are leftovers too when the run was to lift them — carve-out debris
     // without a guard is exactly the state cleanup-routing must report (the --keep-leak-guard gating is pinned in
     // CleanupRoutingCommandTests, where the flag's semantics live)
     public void LeftoversProbe_CountsCarveChainsAsMarkers()
@@ -271,7 +271,7 @@ public class LeakGuardLinuxTests
         }
     }
 
-    [Fact] // AC1: failure injected at the Nth command of a refresh must leave the old chain AND the jump exactly as
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // AC1: failure injected at the Nth command of a refresh must leave the old chain AND the jump exactly as
     // before — the guard stays fail-closed on the complete old chain, no partial state is published
     public void Refresh_FailureMidFill_LeavesOldChainAndJumpUntouched_StillFailClosed()
     {
@@ -293,7 +293,7 @@ public class LeakGuardLinuxTests
         Assert.DoesNotContain(fake.Calls, c => c.Args == "-t filter -A IDNETGUARD2 -j DROP");
     }
 
-    [Fact] // The invariant: the candidate is filled COMPLETE — down to its catch-all DROP — strictly before the jump
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // The invariant: the candidate is filled COMPLETE — down to its catch-all DROP — strictly before the jump
     // re-points to it; the retired chain is deleted only after the swap
     public void Refresh_FillsCandidateCompletely_BeforeRepointingTheJump()
     {
@@ -310,7 +310,7 @@ public class LeakGuardLinuxTests
         Assert.Equal(["-t filter -F IDNETGUARD", "-t filter -X IDNETGUARD"], args.Skip(i + 2 + fill.Count).ToList()); // retire after the jump moved
     }
 
-    [Fact] // Two-chain rotation: with the jump on the slot, the next refresh rebuilds the primary and swaps back
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // Two-chain rotation: with the jump on the slot, the next refresh rebuilds the primary and swaps back
     public void Refresh_SwapsBackToThePrimaryChain()
     {
         var fake = new FakeExec { V4Output = V4JumpAlt };
@@ -325,7 +325,7 @@ public class LeakGuardLinuxTests
         Assert.Equal(["-t filter -F IDNETGUARD2", "-t filter -X IDNETGUARD2"], args.Skip(i + 2 + fill.Count).ToList());
     }
 
-    [Fact] // First install (no guard jump anywhere) keeps the pre-#246 command shape: fill the primary, the jump
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // First install (no guard jump anywhere) keeps the pre-#246 command shape: fill the primary, the jump
     // only gets added last — "first install keeps the same rotation"
     public void FirstInstall_AddsTheJumpLast_OldCommandShapeUnchanged()
     {
@@ -342,7 +342,7 @@ public class LeakGuardLinuxTests
         Assert.Equal(args.Count, i + 3 + fill.Count); // nothing mutates after the jump
     }
 
-    [Fact] // The v6 twin rotates the same way on ip6tables: fill IDNETGUARD62, in-place re-point, retire IDNETGUARD6
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // The v6 twin rotates the same way on ip6tables: fill IDNETGUARD62, in-place re-point, retire IDNETGUARD6
     public void Refresh_V6Twin_RotatesTheSameWay()
     {
         var fake = new FakeExec { Ip6Tables = true, V6Output = "-P OUTPUT ACCEPT\n-A OUTPUT -j IDNETGUARD6\n" };
@@ -358,7 +358,7 @@ public class LeakGuardLinuxTests
         Assert.Equal(["-t filter -F IDNETGUARD6", "-t filter -X IDNETGUARD6"], v6.Skip(i + 2 + fill.Count).ToList());
     }
 
-    [Fact] // No ip6tables host: the v6 half is skipped exactly as today — only the probe ever touches ip6tables
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // No ip6tables host: the v6 half is skipped exactly as today — only the probe ever touches ip6tables
     public void Refresh_NoIp6Tables_V6HalfSkipped()
     {
         var fake = new FakeExec { Ip6Tables = false };
@@ -367,7 +367,7 @@ public class LeakGuardLinuxTests
         Assert.DoesNotContain(fake.Calls, c => c.Program == "ip6tables" && !c.Args.Contains("-S OUTPUT"));
     }
 
-    [Fact] // #449: the v6 half failing AFTER the v4 half was published is a PARTIAL install — the new exception type
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // #449: the v6 half failing AFTER the v4 half was published is a PARTIAL install — the new exception type
     // names the failing ip6tables command, and the v4 OUTPUT jump really was issued first (the block stands, so the
     // caller keeps the arm and the doctor reports the gap). On the pre-fix code the same failure threw a plain
     // exception that read as "nothing was installed".
@@ -388,7 +388,7 @@ public class LeakGuardLinuxTests
         Assert.True(failed > jump, "the v6 failure lands after the v4 publish");
     }
 
-    [Fact] // The pure jump-target parser the doctor (task 02) and the rotation both read
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // The pure jump-target parser the doctor (task 02) and the rotation both read
     public void LiveJump_ParsesBothRotationNames_AndCountsRulePositions()
     {
         Assert.Null(LeakGuard.LiveChain("-P OUTPUT ACCEPT\n"));
@@ -408,7 +408,7 @@ public class LeakGuardLinuxTests
         Assert.Equal(LeakGuard.ChainV6, v6Name);
     }
 
-    [Fact] // The cheap installed-ness probe follows the rotation: a jump to either name answers installed
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // The cheap installed-ness probe follows the rotation: a jump to either name answers installed
     public void IsInstalled_TrueForEitherRotationJumpTarget()
     {
         Assert.True(LeakGuard.IsInstalled(new FakeExec { V4Output = V4JumpPrimary }.Exec));
@@ -416,7 +416,7 @@ public class LeakGuardLinuxTests
         Assert.False(LeakGuard.IsInstalled(new FakeExec().Exec));
     }
 
-    [Fact] // issue #245: the availability fallback's `-w` must be BOUNDED — bare -w waits forever for the xtables lock
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // issue #245: the availability fallback's `-w` must be BOUNDED — bare -w waits forever for the xtables lock
     // (a stuck firewalld / iptables-restore loop used to hang Connect on this exact probe). Pinned on the observable
     // probe list; the real lock-held scenario needs root + a lock holder → manual check (see the task's PROGRESS note).
     public void AvailabilityProbes_LockWaitIsBounded()
@@ -429,7 +429,7 @@ public class LeakGuardLinuxTests
         Assert.InRange(int.Parse(match.Groups[1].Value), 1, 10); // spec: bounded, ~5 — never the unbounded bare -w
     }
 
-    [Fact] // issue #245 review: when BOTH availability probes fail, the thrown message must carry the LAST probe's
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // issue #245 review: when BOTH availability probes fail, the thrown message must carry the LAST probe's
     // failure detail (its stderr, or the timeout note) — the xtables-lock scenario must not read as "is iptables
     // installed and are we root?" alone. The message builder is pure, so it is pinned root-free; driving the probe
     // loop itself needs root + a lock holder → manual (as above).

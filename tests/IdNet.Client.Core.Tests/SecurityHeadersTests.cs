@@ -19,7 +19,7 @@ public sealed class SecurityHeadersTests : IAsyncLifetime
     private ClientWebServer _client = null!;
     private HttpClient _clientHttp = null!;
 
-    public Task InitializeAsync()
+    public ValueTask InitializeAsync()
     {
         Directory.CreateDirectory(_root);
 
@@ -31,10 +31,10 @@ public sealed class SecurityHeadersTests : IAsyncLifetime
         _client = new ClientWebServer(new WebOptions("127.0.0.1", 0, ClientToken, _clientApp));
         _client.Start();
         _clientHttp = NewClient(_client.BaseUrl);
-        return Task.CompletedTask;
+        return ValueTask.CompletedTask;
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         foreach (var d in _cleanup)
         {
@@ -61,17 +61,17 @@ public sealed class SecurityHeadersTests : IAsyncLifetime
         Assert.False(res.Headers.Contains("Content-Security-Policy")); // deliberately no CSP (single-file bundles; spec #279)
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("/api/state")]  // unauthed 401 — the trio must be on the auth failure too
     [InlineData("/")]           // client SPA index
     [InlineData("/missing")]    // client catch-all 404
-    public async Task Client_surface_carries_the_trio(string path)
+    public async Task Client_surface_carries_the_trio(string path) // meaningfulness: asserts via AssertTrio (the three security headers on the answer)
     {
         using var res = await _clientHttp.GetAsync(path);
         AssertTrio(res);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Client_ok_answer_carries_the_trio()
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, "/api/state");

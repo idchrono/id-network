@@ -12,7 +12,7 @@ namespace IdNet.Tests;
 /// dnsmasq's own stub, or the chain loops), deduped in order, and malformed input reads as the honest empty list.</summary>
 public class OpenWrtSystemDnsTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void ResolvConfAuto_Reads_Nameservers_And_Filters_Loopback_Any_And_V6()
     {
         const string content =
@@ -29,18 +29,18 @@ public class OpenWrtSystemDnsTests
         Assert.All(servers, s => Assert.Equal("resolv.conf.auto", s.Source));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void ResolvConfAuto_Strips_The_Zone_Suffix()
     {
         var servers = OpenWrtSystemDns.ParseResolvConfAuto("nameserver 1.2.3.4%eth0\n");
         Assert.Equal(["1.2.3.4"], servers.Select(s => s.Address));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void ResolvConfAuto_All_Loopback_Is_Empty() =>
         Assert.Empty(OpenWrtSystemDns.ParseResolvConfAuto("nameserver 127.0.0.1\nnameserver 127.0.0.53\n"));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Ubus_Status_Reads_Dns_Server_Arrays_And_Filters_Loopback()
     {
         const string json =
@@ -52,14 +52,14 @@ public class OpenWrtSystemDnsTests
         Assert.All(servers, s => Assert.Equal("wan (ubus)", s.Source));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Ubus_Status_Dedupes_Across_Arrays()
     {
         const string json = "{\"dns-server\":[\"1.2.3.4\"],\"inactive\":{\"dns-server\":[\"1.2.3.4\",\"5.6.7.8\"]}}";
         Assert.Equal(["1.2.3.4", "5.6.7.8"], OpenWrtSystemDns.ParseUbusDns(json).Select(s => s.Address));
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("")]
     [InlineData("   ")]
     [InlineData("not json")]
@@ -69,7 +69,7 @@ public class OpenWrtSystemDnsTests
 
     // ---- the operator's dnsmasq upstreams (spec #619 item 6) ------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Dnsmasq_Upstreams_Keep_Https_Dns_Proxy_And_Drop_The_Stub_And_The_Resolvers_Bind()
     {
         // The operator's upstreams — https-dns-proxy's 127.0.0.1#5053/#5054 survive: a loopback entry with a
@@ -84,7 +84,7 @@ public class OpenWrtSystemDnsTests
         Assert.All(servers, s => Assert.Equal("dnsmasq (uci)", s.Source));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Live_Operator_Config_Is_Read_Directly_The_Redirect_Reads_The_Snapshot()
     {
         // The live section decides the source (spec #619 item 6): the operator's own config is read as-is; when the
@@ -112,7 +112,7 @@ public class OpenWrtSystemDnsTests
         Assert.Empty(OpenWrtSystemDns.ParseDnsmasqServers(noSnapshot.Servers, noSnapshot.Source));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Proxy_Operators_Own_Config_Is_Read_When_No_Snapshot_Backs_The_Signature()
     {
         // F1 (spec #619 item 6): a pure https-dns-proxy operator config — noresolv='1' + 127.0.0.1#5053/#5054, the
@@ -142,7 +142,7 @@ public class OpenWrtSystemDnsTests
 [Collection("config-paths")]
 public class OpenWrtSystemDnsSnapshotLogTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Missing_Or_Corrupt_Snapshot_Over_A_Live_Redirect_Logs_One_Debug_Line_And_Reads_The_Honest_Empty_List()
     {
         if (OperatingSystem.IsWindows())

@@ -51,7 +51,7 @@ public class IntegrationTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Per_Domain_Rules_Steer_Full_Tunnel_Egress_To_Matching_Gateways()
     {
         // Plan exit-node-domain-rules under plan one-routing-table #283, end to end at the mesh level: two advertised
@@ -117,7 +117,7 @@ public class IntegrationTests
         Assert.False(col2.Has("unmapped"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Matched_Rules_Outrank_The_Selected_Gateway_And_Unmatched_Traffic_Follows_It()
     {
         // Plan rules-override-gateway-pick: with a real node selected (gw1), a mapped destination whose rule names gw2 still

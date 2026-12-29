@@ -17,7 +17,7 @@ public sealed class ExitProberRttRingTests
         Opt = new MeshNode.Options(new IPEndPoint(IPAddress.Loopback, 1), new IPEndPoint(IPAddress.Loopback, 2)),
     };
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Retargeting_The_Exit_Probe_Drops_The_Old_Ring_And_Its_Outstanding_Stamp()
     {
         var ctx = MakeCtx();
@@ -59,7 +59,7 @@ public sealed class ExitProberRttRingTests
         Assert.Equal(peerB.NodeIdHex, fresh!.NodeIdHex);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Nothing_Measurable_Sends_Nothing_And_Clears_The_Ring()
     {
         var ctx = MakeCtx();

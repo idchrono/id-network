@@ -25,15 +25,15 @@ public class WebApiTests : IAsyncLifetime
     private WebServer _web = null!;
     private HttpClient _http = null!;
 
-    public Task InitializeAsync()
+    public ValueTask InitializeAsync()
     {
         _web = new WebServer(new WebOptions(0, Token, _registry, _clients, _joinLinks));
         _web.Start();
         _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(5) };
-        return Task.CompletedTask;
+        return ValueTask.CompletedTask;
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         _http.Dispose();
         await _web.DisposeAsync();
@@ -66,7 +66,7 @@ public class WebApiTests : IAsyncLifetime
 
     // ---- auth ---------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Missing_Token_Gets_401_Json()
     {
         var res = await SendAsync(HttpMethod.Get, "/api/clients");
@@ -75,7 +75,7 @@ public class WebApiTests : IAsyncLifetime
         Assert.False(string.IsNullOrEmpty(doc.RootElement.GetProperty("error").GetString()));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Wrong_Token_Gets_401()
     {
         var req = new HttpRequestMessage(HttpMethod.Get, "/api/clients")
@@ -87,7 +87,7 @@ public class WebApiTests : IAsyncLifetime
 
     // ---- the multi-network routes are gone (single-network collapse) ------------------------
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("/api/networks")]
     [InlineData("/api/networks/default/devices")]
     [InlineData("/api/networks/default/clients")]
@@ -98,7 +98,7 @@ public class WebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.NotFound, (await AuthAsync(HttpMethod.Get, path)).StatusCode);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("POST", "/api/networks")]
     [InlineData("PATCH", "/api/networks/default")]
     [InlineData("DELETE", "/api/networks/default")]
@@ -112,7 +112,7 @@ public class WebApiTests : IAsyncLifetime
 
     // ---- clients (plan SPLIT T6, now flat) --------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task CreateClient_Returns_201_JoinLink_And_No_Key_Material()
     {
         // The body still carries a `dns` field on purpose: old UIs keep sending it and the server must ignore it
@@ -138,7 +138,7 @@ public class WebApiTests : IAsyncLifetime
         Assert.DoesNotContain("pskHex", body);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task CreateClient_JoinLink_Follows_The_Request_Origin()
     {
         // The link is built from the origin the admin used (scheme + Host as sent), not the WAN address and
@@ -160,7 +160,7 @@ public class WebApiTests : IAsyncLifetime
         Assert.Equal("http://admin.example.com/join/" + token, link);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task CreateClient_Rejects_Bad_Names_With_400_And_Duplicates_With_409()
     {
         foreach (var bad in new[] { "", "UPPER", "bad name", "-lead", "trail-" })
@@ -174,7 +174,7 @@ public class WebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Conflict, (await AuthAsync(HttpMethod.Post, "/api/clients", new { name = "dup" })).StatusCode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Get_Clients_Merges_Records_With_Live_Presence()
     {
         string clientId;
@@ -205,7 +205,7 @@ public class WebApiTests : IAsyncLifetime
         Assert.Equal("udp", row.GetProperty("transport").GetString()); // default data-plane path of a live session
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Get_Clients_Reports_Transport_For_Online_Rows_Only()
     {
         string tcpId, offId;
@@ -232,7 +232,7 @@ public class WebApiTests : IAsyncLifetime
         Assert.False(rows.Single(r => r.GetProperty("clientId").GetString() == offId).TryGetProperty("transport", out _)); // offline: null, omitted
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Delete_Client_Is_204_Marks_Revoked_And_Unknown_Is_404()
     {
         string clientId;
@@ -253,7 +253,7 @@ public class WebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.NotFound, (await AuthAsync(HttpMethod.Delete, "/api/clients/c-deadbe")).StatusCode);
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("server")]
     [InlineData("server-0a1b2c3d")]
     public async Task Delete_Embedded_Server_Node_Is_409_And_Nothing_Is_Revoked(string serverName)
@@ -301,7 +301,7 @@ public class WebApiTests : IAsyncLifetime
         return (clientId, link[(link.Length - 22)..]);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Join_Config_Delivers_The_Config_And_Consumes_The_Link()
     {
         var (clientId, token) = await CreateClientWithLinkAsync("qr-phone");
@@ -322,7 +322,7 @@ public class WebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.NotFound, second.StatusCode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Join_Expired_Link_Is_404()
     {
         var (token, _) = _joinLinks.Create(new ClientConfig
@@ -339,7 +339,7 @@ public class WebApiTests : IAsyncLifetime
         Assert.Contains("expired", await res.Content.ReadAsStringAsync());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Join_Revoked_Before_Redemption_Is_404()
     {
         var (clientId, token) = await CreateClientWithLinkAsync("doomed-qr");
@@ -349,13 +349,13 @@ public class WebApiTests : IAsyncLifetime
         Assert.Contains("revoked", await res.Content.ReadAsStringAsync());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Join_Unknown_Token_Is_404()
     {
         Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Get, "/join/AAAAAAAAAAAAAAAAAAAAAAAA/config")).StatusCode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Join_Page_Is_Public_Html_Without_Key_Material()
     {
         var (_, token) = await CreateClientWithLinkAsync("page-phone");
@@ -371,7 +371,7 @@ public class WebApiTests : IAsyncLifetime
         Assert.DoesNotContain("pskHex", html); // never any key material on the public page
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Join_Page_Viewing_Does_Not_Consume_The_Link()
     {
         // The phone's camera opens the page first; tapping through afterwards must still deliver the config.
@@ -382,7 +382,7 @@ public class WebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, cfg.StatusCode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Join_Page_Is_Served_For_Dead_Tokens_With_A_Stated_Reason()
     {
         // Plan #81 item 2 replaces the old contract ("dead links 404 on the page too"): the phone lands on the join
@@ -419,7 +419,7 @@ public class WebApiTests : IAsyncLifetime
         Assert.Equal("expired", statusDoc.RootElement.GetProperty("reason").GetString()); // swept-out expiry stays honest
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Join_Status_Probe_Reports_Live_And_Does_Not_Consume()
     {
         // The page's (and anything holding the url's) cheap liveness question: public, no Bearer, no-store, and
@@ -449,7 +449,7 @@ public class WebApiTests : IAsyncLifetime
         Assert.Equal("already used", afterDoc.RootElement.GetProperty("reason").GetString()); // redeemed -> honest why
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Join_Config_Ignores_A_Bearer_Token()
     {
         // "No Bearer is accepted" on the /join routes: the URL token is the credential, an admin token neither helps nor hurts.
@@ -462,7 +462,7 @@ public class WebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Concurrent_Config_Fetches_Deliver_Exactly_One_Config()
     {
         // Two importers racing (phone + desktop, or two tabs) — the private key leaves exactly once.
@@ -484,7 +484,7 @@ public class WebApiTests : IAsyncLifetime
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Join_Endpoints_Report_Not_Wired_As_503()
     {
         // A server started without the store (JoinLinks = null) must fail loudly, not hand out dead links.
@@ -519,7 +519,7 @@ public class WebApiTests : IAsyncLifetime
         finally { await web.DisposeAsync(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Join_Ttl_From_Options_Is_Honored()
     {
         // WebOptions.JoinLinkTtl overrides the store's 10-min default (injectable per the plan).
@@ -551,7 +551,7 @@ public class WebApiTests : IAsyncLifetime
 
     // ---- server address (plan auto-server-address) --------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Server_Address_Endpoint_Reports_The_Detector_And_401_Without_A_Token()
     {
         // Unwired (this fixture): host omitted (null-omission convention), source "none" — the request-Host
@@ -565,7 +565,7 @@ public class WebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, (await SendAsync(HttpMethod.Get, "/api/server/address")).StatusCode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Server_Address_Endpoint_Reports_A_Wired_Detector()
     {
         var web = new WebServer(new WebOptions(0, Token, _registry, _clients,
@@ -587,7 +587,7 @@ public class WebApiTests : IAsyncLifetime
         finally { await web.DisposeAsync(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task CreateClient_Stamps_The_Detected_Address_And_Ignores_A_ServerHost_Body_Field()
     {
         // The config's server is the detected WAN address — it beats the request Host (the test client dials
@@ -617,7 +617,7 @@ public class WebApiTests : IAsyncLifetime
         finally { await web.DisposeAsync(); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task ServerHost_Body_Field_Is_Ignored_When_No_Detector_Is_Wired()
     {
         var post = new HttpRequestMessage(HttpMethod.Post, "/api/clients")
@@ -631,7 +631,7 @@ public class WebApiTests : IAsyncLifetime
         Assert.StartsWith(_web.BaseUrl.TrimEnd('/') + "/join/", doc.RootElement.GetProperty("joinLink").GetString()!); // request Host, as before
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Sse_Stream_Delivers_An_Address_Event_When_The_Detector_Changes()
     {
         var detector = PublicAddress.Create(null); // no http in tests — drive it through the pin
@@ -668,7 +668,7 @@ public class WebApiTests : IAsyncLifetime
 
     // ---- SSE -----------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Sse_Stream_Delivers_Presence_Event()
     {
         using var sseClient = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = Timeout.InfiniteTimeSpan };
@@ -700,7 +700,7 @@ public class WebApiTests : IAsyncLifetime
         Assert.False(e.TryGetProperty("networkId", out _)); // no network dimension on the event anymore
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Sse_Without_Token_Is_401()
     {
         using var res = await SendAsync(HttpMethod.Get, "/api/events");
@@ -709,7 +709,7 @@ public class WebApiTests : IAsyncLifetime
 
     // ---- static UI ------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Index_Page_Is_Served_Without_Auth()
     {
         using var res = await SendAsync(HttpMethod.Get, "/");
@@ -721,7 +721,7 @@ public class WebApiTests : IAsyncLifetime
         Assert.DoesNotContain("app.js", html); // the vanilla siblings are gone from the served page
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Favicon_Is_Served_As_A_Valid_Icon()
     {
         // Browsers request /favicon.ico on every page load — until plan #83 item 8 that was a silent 404 on every

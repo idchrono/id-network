@@ -37,9 +37,9 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         _profilesPath = Path.Combine(_dir, "profiles.json");
     }
 
-    public Task InitializeAsync() => Task.CompletedTask;
+    public ValueTask InitializeAsync() => ValueTask.CompletedTask;
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         AppLog.DetachStore(); // never leave a store from this class attached behind the tests.
         _http?.Dispose();
@@ -56,7 +56,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
 
     // ---- levels + legacy compatibility ---------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Add_Renders_The_Legacy_Line_Unchanged_And_Maps_To_Info()
     {
         var mark = Mark();
@@ -71,7 +71,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         Assert.InRange(entry.TimestampUtc, DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow.AddMinutes(1));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Warn_And_Error_Carry_Their_Level_Structurally_But_Not_In_The_Legacy_Snapshot()
     {
         var mark = Mark();
@@ -89,7 +89,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Message_Without_Spaces_Still_Renders_As_One_Legacy_Line()
     {
         var mark = Mark();
@@ -99,7 +99,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
 
     // ---- store sink ------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Attached_Store_Lands_Canonical_Entries_In_Idnet_Db_And_No_Day_File_Appears()
     {
         var dir = TmpDir("store");
@@ -131,7 +131,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         DeleteDir(dir);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Console_Minimum_Info_Keeps_Debug_Off_Stderr_But_In_Ring_And_Store_At_The_Default_Level()
     {
         Assert.Equal(LogLevel.Debug, AppLog.MinimumLevel); // default while stabilizing (no --log-level / IDNET_LOG_LEVEL in tests).
@@ -165,7 +165,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         DeleteDir(dir);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Level_Switch_At_Info_Drops_Debug_From_Ring_And_Store()
     {
         // Only debug is filtered here, and no production code logs at debug yet — parallel classes counting info lines are unaffected.
@@ -193,7 +193,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         DeleteDir(dir);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Detached_AppLog_Writes_Nothing_And_Keeps_Buffer_Behavior()
     {
         var dir = TmpDir("nostore");
@@ -225,7 +225,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         DeleteDir(dir);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Reattach_Flushes_The_Previous_Writer_And_Routes_New_Lines_To_The_New_Store()
     {
         var dirA = TmpDir("sinka");
@@ -258,7 +258,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
 
     // ---- GET /api/logs --------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Logs_Endpoint_Without_Params_Returns_Legacy_Lines_Payload()
     {
         var mark = Mark();
@@ -271,7 +271,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         Assert.False(doc.RootElement.TryGetProperty("entries", out _));      // no query-mode fields leak in.
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Logs_Endpoint_Level_And_Q_Filter_Merge_Buffer_And_Store_Deduping()
     {
         var dir = TmpDir("q");
@@ -306,7 +306,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         DeleteDir(dir);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Logs_Endpoint_From_To_Window_Is_Inclusive_And_Exact()
     {
         var mark = Mark();
@@ -327,7 +327,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, inverted.StatusCode);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Logs_Endpoint_Bad_Filter_Params_400()
     {
         foreach (var path in new[] { "/api/logs?level=verbose", "/api/logs?from=yesterday" })
@@ -339,7 +339,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Logs_Endpoint_Unauthorized_Requests_Still_401_Filtered_Or_Not()
     {
         foreach (var path in new[] { "/api/logs", "/api/logs?level=warn&q=x" }) // the legacy gate is untouched by the query mode.
@@ -353,7 +353,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
 
     // ---- phase 2 (log-search-console task 04): additive params mirroring the server contract ------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Logs_Endpoint_Levels_Is_A_Set_And_Wins_Over_The_Floor()
     {
         var dir = TmpDir("lv");
@@ -393,7 +393,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Logs_Endpoint_Debug_Level_Flows_Through_Floor_Set_And_400_Text()
     {
         var dir = TmpDir("dbg");
@@ -433,7 +433,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Logs_Endpoint_Qnot_Ci_Re_Filter_Messages_And_Bad_Regex_Is_400()
     {
         var dir = TmpDir("tx");
@@ -465,7 +465,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         }
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(@"(a)\1")]           // backreference
     [InlineData("(?=a)b")]          // positive lookahead
     [InlineData("(?<!debug)error")] // negative lookbehind
@@ -486,7 +486,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Logs_Endpoint_Bad_Cursor_Limit_And_Sort_Are_400s_With_Established_Wording()
     {
         async Task<string> Assert400Async(string path)
@@ -509,7 +509,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         Assert.Empty(clamped.RootElement.GetProperty("entries").EnumerateArray());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Logs_Endpoint_Newest_Pages_Backward_Without_Dupes_Gaps_While_Appending_Midwalk()
     {
         var dir = TmpDir("pg");
@@ -563,7 +563,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Logs_Endpoint_Newest_Ring_Entry_Lands_Once_On_First_Page_Now_And_Never_On_Cursor_Pages()
     {
         var dir = TmpDir("rm");
@@ -599,7 +599,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Logs_Endpoint_Legacy_Shapes_Provably_Unchanged_And_Paging_Keys_Additive()
     {
         var mark = Mark();
@@ -631,7 +631,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Logs_Endpoint_No_Store_Attached_Answers_Ring_Only()
     {
         // Android posture / explicit NO-store parity (AC): with AppLog.Store null, both filtered modes answer from the ring alone —
@@ -651,7 +651,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         Assert.False(newest.RootElement.TryGetProperty("nextCursor", out _));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Logs_Endpoint_Download_Streams_Filtered_Rendered_Lines_And_Requires_Auth()
     {
         var dir = TmpDir("dl");
@@ -707,7 +707,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
 
     // ---- fixture hygiene (#578): the three state paths sit in a TestTempDir subdir, so a store save's chmod-on-save (#211) aims at the owned subdir, never at the temp root ----
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Profile_Routing_And_Update_Settings_Saves_Land_In_The_Owned_TestTempDir_Subdir()
     {
         var profile = new Profile { Name = "applog", Host = "vps.example.com", NodeKeyHex = new string('a', 64) };

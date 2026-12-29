@@ -24,7 +24,7 @@ public sealed class PeerDirectoryTests
     private static PeerEntry SnapshotEntry(string nodeIdHex, string overlayIp) =>
         new() { NodeIdHex = nodeIdHex, PubKeyHex = Convert.ToHexString(new byte[32]), OverlayIp = overlayIp };
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void ApplySnapshot_Prunes_The_Sessionless_Zombie_With_Its_Mapping_And_A_Presence_Left()
     {
         var presence = new List<MeshPresence>();
@@ -45,7 +45,7 @@ public sealed class PeerDirectoryTests
         Assert.False(left.Joined);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void ApplySnapshot_Keeps_An_Absent_Peer_With_An_Established_Session()
     {
         var presence = new List<MeshPresence>();
@@ -65,7 +65,7 @@ public sealed class PeerDirectoryTests
         Assert.Empty(presence); // no spurious departure — the guarded entry self-heals via the peer's PeerJoined
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void ApplySnapshot_Reconfirms_A_Snapshot_Member_Without_Touching_Its_Session()
     {
         var presence = new List<MeshPresence>();
@@ -95,7 +95,7 @@ public sealed class PeerDirectoryTests
 
     private static string MemberId(int i) => i.ToString("x64");
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_50_Member_Snapshot_Writes_The_Outage_Cache_Once_And_A_Single_Join_Once_More()
     {
         var path = Path.Combine(TestTempDir.Create("mesh-cache"), $"idnet-mesh-cache-{Guid.NewGuid():N}.json");
@@ -119,7 +119,7 @@ public sealed class PeerDirectoryTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Restoring_A_50_Member_Cache_Writes_It_Back_Once()
     {
         var path = Path.Combine(TestTempDir.Create("mesh-cache"), $"idnet-mesh-cache-{Guid.NewGuid():N}.json");

@@ -26,7 +26,7 @@ public sealed class DiagExitNatTests
             },
             CancellationToken.None);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Role_Off_And_Unknown_Intent_Skip()
     {
         var off = await Run(AllGood, exitRole: false);
@@ -39,7 +39,7 @@ public sealed class DiagExitNatTests
         Assert.Contains("intent unknown", unknown.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Forwarding_Off_Warns_Naming_Ip_Forward()
     {
         var r = await Run(AllGood with { IpForwardOn = false, Detail = "ip_forward=0; nat chain IDNET present; filter chain IDFWD present" });
@@ -48,7 +48,7 @@ public sealed class DiagExitNatTests
         Assert.Contains("reinstall", r.Hint);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Missing_Chain_Warns_With_The_Failing_Command_Reason_Verbatim()
     {
         var observed = AllGood with
@@ -61,7 +61,7 @@ public sealed class DiagExitNatTests
         Assert.Contains("`iptables -t nat -S IDNET` failed: chain/add/del error", r.Detail); // the failing command's reason, verbatim (AC)
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Everything_Standing_Passes_Quoting_The_Probe_Facts()
     {
         var r = await Run(AllGood);
@@ -69,7 +69,7 @@ public sealed class DiagExitNatTests
         Assert.Equal(AllGood.Detail, r.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Platform_Without_The_Probe_Skips_As_Unknown_Never_As_Healthy()
     {
         var r = await Run(probe: null);
@@ -79,7 +79,7 @@ public sealed class DiagExitNatTests
 
     // ---- the pure kernel reading ---------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void AssessExitNat_All_Facts_Present()
     {
         var (forward, nat, fwd, detail) = LinuxProbe.AssessExitNat("1\n", "-N IDNET\n-A IDNET -s 100.64.0.0/10 -j MASQUERADE\n", null, "-N IDFWD\n-A IDFWD -s 100.64.0.0/10 -j ACCEPT\n", null);
@@ -91,7 +91,7 @@ public sealed class DiagExitNatTests
         Assert.Contains("filter chain IDFWD present", detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void AssessExitNat_Names_Each_Missing_Part_With_Its_Reason()
     {
         var (forward, nat, fwd, detail) = LinuxProbe.AssessExitNat(
@@ -103,7 +103,7 @@ public sealed class DiagExitNatTests
         Assert.Contains("nat chain IDNET absent (`iptables -t nat -S IDNET` failed: chain/add/del error)", detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void AssessExitNat_Unreadable_Forward_Is_Missing_Not_Healthy()
     {
         var (forward, _, _, detail) = LinuxProbe.AssessExitNat(null, "-N IDNET\n", null, "-N IDFWD\n", null);
@@ -113,7 +113,7 @@ public sealed class DiagExitNatTests
 
     // ---- registration ----------------------------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Registered_Last_In_TunRouting_And_Never_A_Gate()
     {
         var suite = DiagSuite.Create(DiagContext.Empty);

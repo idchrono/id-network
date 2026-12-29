@@ -30,7 +30,7 @@ public class UpdateNotifyFramingTests
         return await ControlFraming.ReadAsync(ms, CancellationToken.None);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task UpdateNotify_Framing_RoundTrips_With_And_Without_Announcement()
     {
         var back = Assert.IsType<UpdateNotify>(await RoundTripAsync(new UpdateNotify { Announcement = Announcement }));
@@ -47,7 +47,7 @@ public class UpdateNotifyFramingTests
         Assert.Null(cleared.Announcement); // null = downloads switched off (the client clears its offer)
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task UpdateNotify_Is_Parseable_And_Unknown_Discriminators_Still_Skip_On_A_Live_Stream()
     {
         // This build's side of the mixed-version contract: "update-notify" is in KnownTypes (parsed, not skipped), while a

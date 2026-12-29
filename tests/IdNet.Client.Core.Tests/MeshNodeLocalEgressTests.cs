@@ -51,7 +51,7 @@ public sealed class MeshNodeLocalEgressTests
         new("local-app-overlay", 6, LocalAppPort, StrayOverlay, Via.Selection, Via.Selection),      // nor is the overlay space
     ];
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(true)]
     [InlineData(false)]
     public async Task Local_Verdicts_Are_Reflected_Only_While_The_Sink_Is_Wired(bool withEgress)
@@ -110,7 +110,7 @@ public sealed class MeshNodeLocalEgressTests
     /// replaces it; a dead default node falls through to the first gateway. #347: the preference is no longer switched live —
     /// the scenarios ride the same tail slot through the policy's default (the closure reads it per packet; the engine freezes
     /// it at connect). Switched live on one client — the closures read the policy per packet.</summary>
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(true)]
     [InlineData(false)]
     public async Task A_Local_Default_Reflects_Unmatched_Traffic(bool withEgress)
@@ -169,7 +169,7 @@ public sealed class MeshNodeLocalEgressTests
     /// <summary>Only the first fragment carries the ports the hook reads: when it gets a local verdict (its app's, or a local rule's),
     /// the later fragments of that datagram are reflected too; a datagram with another verdict, and later fragments whose first
     /// fragment never came by, take the usual order.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fragments_Follow_A_Local_First_Fragment()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -226,7 +226,7 @@ public sealed class MeshNodeLocalEgressTests
     /// <summary>Issue #286: an app row's REFUSAL of a first fragment is remembered like a peer or the local verdict — the later
     /// fragments of that datagram drop with it: never reflected, never riding the tail, and with no refusal answer of their own
     /// (the first fragment already got the host's RST / ICMP).</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fragments_Of_A_Refused_Datagram_Drop_With_Its_First()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -279,7 +279,7 @@ public sealed class MeshNodeLocalEgressTests
     /// reflection block is installed — long after the options were fixed — and clears it on teardown. Unwired → a local verdict falls
     /// through to the pick; wired live → reflected; cleared → falls through again. A node built without any hook gets its fragment table
     /// when the sink is wired.</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Sink_Can_Be_Wired_And_Cleared_Live()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -319,7 +319,7 @@ public sealed class MeshNodeLocalEgressTests
         Assert.Contains(", reflected=1", client.FormatStatsHeartbeat(tcp: false));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Local_Sentinel_Is_The_Clients_Gateway_Local()
     {
         Assert.Equal(Gateway.Local, MeshNode.LocalGatewayId); // the hooks hand over the client's value; the node compares to its own

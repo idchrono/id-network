@@ -55,7 +55,7 @@ public class DroidDownloadBridgeTests
 
     // ---- the happy path: chunked session reassembles byte-exact at the save seam ------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Open_Append_Commit_Reassembles_The_Bytes_Exactly()
     {
         var (saved, done) = WireHook();
@@ -83,7 +83,7 @@ public class DroidDownloadBridgeTests
 
     // ---- contract guards: each 400 of the bridge text --------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Out_Of_Order_Chunks_Are_Rejected_And_Never_Double_Applied()
     {
         var (saved, done) = WireHook();
@@ -102,7 +102,7 @@ public class DroidDownloadBridgeTests
         Assert.True(new byte[] { 1, 2, 3, 4, 5 }.SequenceEqual(Assert.Single(saved).Bytes));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Unknown_Id_And_Count_Mismatch_Are_Rejected_And_Never_Hand_Bytes_Out()
     {
         var (saved, done) = WireHook();
@@ -121,7 +121,7 @@ public class DroidDownloadBridgeTests
         Assert.Equal("application/octet-stream", got.Mime); // absent mime → contract default
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Abort_Discards_The_Session_And_Later_Commits_Deliver_Nothing()
     {
         var (saved, done) = WireHook();
@@ -135,7 +135,7 @@ public class DroidDownloadBridgeTests
         Assert.False(done.WaitHandle.WaitOne(TimeSpan.FromMilliseconds(50))); // nothing ever reached the seam
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Over_Cap_Is_Rejected_And_The_Session_Discarded()
     {
         var (saved, done) = WireHook();
@@ -161,7 +161,7 @@ public class DroidDownloadBridgeTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Reopening_An_Id_Replaces_The_Live_Session()
     {
         var (saved, done) = WireHook();
@@ -177,7 +177,7 @@ public class DroidDownloadBridgeTests
 
     // ---- name/mime sanitization at open (contract: strip separators + control chars, trim, cap 200, default) ---------
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("../etc/passwd", "..etcpasswd")]         // '/' stripped — a name is ONE path element, never a traversal
     [InlineData(@"downloads\file.gz", "downloadsfile.gz")] // '\' stripped too
     [InlineData("  padded name.txt  ", "padded name.txt")] // trimmed, inner spaces kept
@@ -195,7 +195,7 @@ public class DroidDownloadBridgeTests
         Assert.Equal(expected, Assert.Single(saved).Name);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Control_Chars_Are_Stripped_And_Overlong_Names_Truncated_At_200()
     {
         var (saved, done) = WireHook(2);
@@ -214,7 +214,7 @@ public class DroidDownloadBridgeTests
         Assert.True(overlong.All(c => c == 'a'));
     }
 
-    [Theory]
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(null, "application/octet-stream")] // absent mime → contract default
     [InlineData("", "application/octet-stream")]   // empty mime → contract default
     [InlineData("application/x-ndjson", "application/x-ndjson")] // otherwise verbatim
@@ -230,7 +230,7 @@ public class DroidDownloadBridgeTests
 
     // ---- lifecycle hygiene: stale collection, the unwired save seam, hook failure, concurrency -----------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Stale_Sessions_Are_Collected_On_Open()
     {
         var lines = CaptureLog();
@@ -254,7 +254,7 @@ public class DroidDownloadBridgeTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Commit_Without_A_Save_Handler_Logs_The_Loss_And_Keeps_The_Answer_Ok()
     {
         var lines = CaptureLog(); // CommitHook stays null — exactly the pre-task-06 state of a build
@@ -269,7 +269,7 @@ public class DroidDownloadBridgeTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Commit_Hands_The_Hook_Off_The_Interceptor_Thread_And_Logs_Hook_Failures()
     {
         var lines = CaptureLog();
@@ -295,7 +295,7 @@ public class DroidDownloadBridgeTests
         await WaitUntilLoggedAsync(lines, "disk full"); // a throwing save is logged, not swallowed and never escapes to crash the process
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Concurrent_Sessions_Append_From_Many_Threads_And_All_Commit_Clean()
     {
         var (saved, done) = WireHook(8); // WebView network threads hit the store concurrently — the design says thread-safe
@@ -336,7 +336,7 @@ public class DroidDownloadBridgeTests
 
     // ---- the bridge text pinned as code ---------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Contract_Constants_Match_The_Bridge_Text()
     {
         Assert.Equal(256L * 1024 * 1024, DownloadBridge.DefaultMaxTotalBytes); // total size cap: 256 MiB

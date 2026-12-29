@@ -22,7 +22,7 @@ public sealed class AppVpnMembershipTests
     private static readonly AppRoutes TunnelOnly = AppRoutes.FromRules([new RoutingSettings.RuleRecord("r1", "app", "org.example.video", "gateway", "gw-eu")]);
     private static readonly AppRoutes LocalOnly = AppRoutes.FromRules([new RoutingSettings.RuleRecord("r1", "app", "org.example.maps", "local")]);
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void An_Apps_Only_Vpn_Allows_Exactly_The_Tunnel_Apps()
     {
         var (allowed, disallowed) = AppVpnMembership.For(appsOnlyVpn: true, Mixed);
@@ -31,7 +31,7 @@ public sealed class AppVpnMembershipTests
         Assert.Null(disallowed); // the "this device" apps stay outside simply by not being allowed
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Any_Other_Session_Disallows_Exactly_The_This_Device_Apps()
     {
         var (allowed, disallowed) = AppVpnMembership.For(appsOnlyVpn: false, Mixed);
@@ -41,8 +41,8 @@ public sealed class AppVpnMembershipTests
         Assert.Equal(["org.example.bank", "org.example.maps"], disallowed.Order(StringComparer.Ordinal));
     }
 
-    [Fact]
-    public void Nothing_To_List_Restricts_Nothing()
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void Nothing_To_List_Restricts_Nothing() // meaningfulness: asserts via AssertUnrestricted (Allowed/Disallowed both null)
     {
         AssertUnrestricted(AppVpnMembership.For(true, AppRoutes.Empty));  // mesh-only and exit-node sessions get no routes
         AssertUnrestricted(AppVpnMembership.For(false, AppRoutes.Empty));
@@ -50,7 +50,7 @@ public sealed class AppVpnMembershipTests
         AssertUnrestricted(AppVpnMembership.For(false, TunnelOnly));      // a node / auto target without "this device" apps: every app in the tunnel
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Never_Both_Lists()
     {
         foreach (var appsOnlyVpn in new[] { true, false })

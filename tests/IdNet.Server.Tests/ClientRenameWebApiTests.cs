@@ -24,15 +24,15 @@ public class ClientRenameWebApiTests : IAsyncLifetime
     private WebServer _web = null!;
     private HttpClient _http = null!;
 
-    public Task InitializeAsync()
+    public ValueTask InitializeAsync()
     {
         _web = new WebServer(new WebOptions(0, Token, _registry, _clients, _joinLinks));
         _web.Start();
         _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(5) };
-        return Task.CompletedTask;
+        return ValueTask.CompletedTask;
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         _http.Dispose();
         await _web.DisposeAsync();
@@ -73,7 +73,7 @@ public class ClientRenameWebApiTests : IAsyncLifetime
         return row.Clone(); // detach: the doc dies with this method, the element must outlive it
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Rename_Patch_204_Then_Get_Shows_New_Name_Same_Identity()
     {
         var clientId = await AddDeviceAsync("old-phone");
@@ -99,7 +99,7 @@ public class ClientRenameWebApiTests : IAsyncLifetime
         Assert.False(after.GetProperty("revoked").GetBoolean());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Rename_Rejects_Missing_Unknown_Duplicate_And_Revoked_With_400_404_409()
     {
         var alpha = await AddDeviceAsync("alpha");

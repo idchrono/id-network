@@ -135,7 +135,7 @@ public class TcpTransportTests
     private static string? TransportOf(MeshServerFixture fx, Raw m) =>
         fx.Server.SnapshotMembers().FirstOrDefault(x => x.NodeIdHex == m.Id)?.Transport;
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Registered_Carries_A_Fresh_DataToken_Per_Registration()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -149,7 +149,7 @@ public class TcpTransportTests
         Assert.NotEqual(a.Reg.DataToken, b.Reg.DataToken);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Good_Hello_Is_Accepted_And_Transport_Flips_To_Tcp_And_Back()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -168,7 +168,7 @@ public class TcpTransportTests
         Assert.Contains(fx.Server.SnapshotMembers(), x => x.NodeIdHex == a.Id);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Wrong_Token_And_Unknown_Node_Are_Refused()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -185,7 +185,7 @@ public class TcpTransportTests
         Assert.NotNull(await OpenLinkAsync(fx.Server, a, cts.Token)); // the refusals left a's session usable
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Hello_Under_A_Wrong_Key_Is_Closed_Silently()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -202,7 +202,7 @@ public class TcpTransportTests
         await ControlClient.WaitUntilAsync(() => TransportOf(fx, a) == "tcp", cts.Token);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Foreign_Token_Under_Another_Session_Is_Closed_Silently()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -222,7 +222,7 @@ public class TcpTransportTests
         Assert.Equal("udp", TransportOf(fx, a));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Replayed_Hello_Is_Closed_Silently()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -237,7 +237,7 @@ public class TcpTransportTests
         await AssertClosedSilentlyAsync(fx.Server, hello, cts.Token); // the same bytes again: the session's replay window refuses them
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Oversized_Opening_Is_Not_Opened_And_Leaves_The_Replay_Window_Untouched()
     {
         var key = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
@@ -256,7 +256,7 @@ public class TcpTransportTests
         Assert.IsType<DataLinkHello>(DataLinkFraming.OpenOpening(rx, legal.AsSpan(4))); // same seq: the refusal never marked the window
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Oversized_Hello_Under_The_Right_Key_Is_Closed_Silently()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -274,7 +274,7 @@ public class TcpTransportTests
         Assert.NotNull(ok);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Link_Is_Bound_To_Its_Session_And_Closes_With_It()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -292,7 +292,7 @@ public class TcpTransportTests
         Assert.Equal(0, await ControlClient.ReadUntilClosedAsync(link!));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Stale_Token_From_A_Previous_Registration_Is_Refused()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -311,7 +311,7 @@ public class TcpTransportTests
         Assert.NotNull(ok);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Hello_After_Register_On_The_Same_Connection_Closes_It()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -327,7 +327,7 @@ public class TcpTransportTests
         await ControlClient.WaitUntilAsync(() => fx.Server.SnapshotMembers().All(x => x.NodeIdHex != a.Id), cts.Token);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Frames_Relay_From_Link_To_Udp_And_From_Udp_To_Link()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -352,7 +352,7 @@ public class TcpTransportTests
         Assert.Equal(b.Kp.Id, atA.SrcId);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Link_To_Link_Relay_Works()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -371,7 +371,7 @@ public class TcpTransportTests
         Assert.Equal(b.Kp.Id, atA.SrcId);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Udp_Keyed_Frame_On_A_Link_Is_Dropped()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -387,7 +387,7 @@ public class TcpTransportTests
         Assert.Equal("link-keyed", Body(await ReceiveUdpAsync(b, udpB, cts.Token))); // processed in order: the first never relayed
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Spoofed_SrcId_On_A_Link_Is_Dropped()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -406,7 +406,7 @@ public class TcpTransportTests
         Assert.Equal("genuine", Body(await ReceiveUdpAsync(b, udpB, cts.Token)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Stalled_Link_Consumer_Does_Not_Block_Relay_To_Others()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));

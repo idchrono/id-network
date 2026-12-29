@@ -84,7 +84,7 @@ public sealed class LocalExitRouterTests : IDisposable
 
     // ---- mode selection + per-destination carving ---------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void TunDefault_Mode_Carves_Only_Local_Rule_Ips_Out_Of_The_Tunnel()
     {
         var p = new FakePlatform();
@@ -103,7 +103,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.False(r.IsLocalDefault);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void LocalDefault_Mode_Carves_Real_Node_Rule_Ips_Into_The_Tunnel()
     {
         var p = new FakePlatform();
@@ -119,7 +119,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.Equal(0, p.Count("remove-global-default"));   // no global default exists in local mode — nothing to remove twice
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Hand_Edited_Local_Default_In_Any_Case_Switches_To_Local_Default_Mode()
     {
         // #317: the router compares the default against "local" ordinally — the store must hand it the canonical word,
@@ -139,7 +139,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.Equal(1, p.Count("remove-global-default")); // TUN → LOCAL: the catch-all came down
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void First_Matching_Rule_Wins_Across_An_Ips_Several_Domains()
     {
         var p = new FakePlatform();
@@ -157,7 +157,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.DoesNotContain("add-direct", string.Join("\n", p.Calls));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Real_Pick_Restores_The_Global_Default_But_Keeps_Local_Rule_Bypass_Routes()
     {
         // Plan rules-override-gateway-pick: matched rules outrank the Connection-page selection — a real pick only replaces the default.
@@ -188,7 +188,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.True(r.IsLocalDefault);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Switching_A_Real_Pick_On_And_Off_Under_A_Real_Default_Keeps_Bypass_Routes_Untouched()
     {
         var p = new FakePlatform();
@@ -206,7 +206,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.Equal(0, p.Count("install-global-default") + p.Count("remove-global-default")); // TUN base throughout
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Picking_Local_Live_Switches_A_Full_Tunnel_Session_To_The_Local_Base()
     {
         var p = new FakePlatform();
@@ -227,7 +227,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.True(r.IsLocalDefault);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void No_Rules_And_No_Local_Default_Installs_Nothing_At_All()
     {
         var p = new FakePlatform();
@@ -241,7 +241,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.DoesNotContain("add-tunnel", string.Join("\n", p.Calls));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Runtime_Local_Pick_Flips_The_Base_Even_With_No_Policy_At_All()
     {
         var p = new FakePlatform();
@@ -259,7 +259,7 @@ public sealed class LocalExitRouterTests : IDisposable
 
     // ---- delta application + retry -------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Apply_Is_A_No_Op_When_Nothing_Changed()
     {
         var p = new FakePlatform();
@@ -275,7 +275,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.Equal(before, p.Calls.Count);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Failed_Add_Stays_Out_Of_Applied_And_Retries_On_The_Next_Change()
     {
         var p = new FakePlatform();
@@ -294,7 +294,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.Contains("add-tunnel 203.0.113.42", p.Calls);       // ...and this time it lands (the failure was one-shot)
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void An_Expired_Mapping_Removes_Its_Route_Again()
     {
         var p = new FakePlatform();
@@ -310,7 +310,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.Contains("remove-tunnel 203.0.113.42", p.Calls);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Changed_Event_Drives_Apply_Without_A_Call()
     {
         var p = new FakePlatform();
@@ -326,7 +326,7 @@ public sealed class LocalExitRouterTests : IDisposable
 
     // ---- spec #373: the carve-out allow + the grace window --------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Direct_Carve_Out_Rides_With_Its_Guard_Allow()
     {
         var p = new FakePlatform();
@@ -343,7 +343,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.True(r.HasDirectRoute(RuIp));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void AppliedDirect_Exposes_The_Live_Direct_Set_Including_Grace_Retained_Departures()
     {
         // Spec #373: the leak guard's arm/refresh re-syncs the platform's carve-out surface from the router's applied
@@ -370,7 +370,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.Equal([RuIp], r.AppliedDirect);     // the live set is untouched by the copy the caller holds
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void An_Expired_Carve_Out_Outlives_Its_Mapping_For_The_Grace_Window()
     {
         var p = new FakePlatform();
@@ -394,7 +394,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.DoesNotContain("remove-direct 198.51.100.7", string.Join("\n", p.Calls)); // still under the refreshed window
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Carve_Out_The_New_Mode_Wants_In_The_Other_Set_Goes_Immediately()
     {
         var p = new FakePlatform();
@@ -419,7 +419,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.False(r.HasDirectRoute(RuIp));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Mode_Switch_Reconverges_On_Its_Pass_No_Grace_Holds_Routes()
     {
         var p = new FakePlatform();
@@ -439,7 +439,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.True(r.IsLocalDefault);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Grace_Expiry_Fires_On_Its_Own_Timer_Without_A_New_Map_Event()
     {
         var p = new FakePlatform();
@@ -458,7 +458,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.False(r.HasDirectRoute(RuIp));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void With_No_Grace_An_Expired_Carve_Out_Goes_In_The_Same_Pass()
     {
         var p = new FakePlatform();
@@ -477,7 +477,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.False(r.HasDirectRoute(RuIp));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Teardown_And_Cleanup_Remove_Carve_Allows_With_The_Routes()
     {
         // session end: the allow is session-scoped — it goes with its route...
@@ -518,7 +518,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.False(File.Exists(_statePath));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Post_Dispose_Apply_Readds_Nothing_And_Recreates_No_State_File()
     {
         // Spec #373: a grace-timer callback that fires just before Dispose waits on the gate — by the time it gets it,
@@ -546,7 +546,7 @@ public sealed class LocalExitRouterTests : IDisposable
 
     // ---- issue #622: the ip rows' prefix rules (LOCAL base) ----------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Local_Default_Installs_The_Prefix_Rule_For_An_Ip_Gateway_Row()
     {
         // LOCAL base + the row: the CIDR rides the tunnel as a PREFIX rule — no /32 needed (the prefix carries the whole CIDR)
@@ -560,7 +560,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.True(r.IsLocalDefault);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tun_Default_Installs_No_Prefix_Rule_The_Catch_All_Supersedes_It()
     {
         var p = new FakePlatform();
@@ -571,7 +571,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.DoesNotContain("add-tunnel-prefix", string.Join("\n", p.Calls)); // TUN base: everything already enters the tunnel
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Hot_Adding_An_Ip_Gateway_Row_Installs_Its_Prefix_Rule_Without_Reconnect()
     {
         // the row saved mid-session: the policy hot-reload's re-apply installs the prefix rule on the next pass
@@ -586,7 +586,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.Contains("add-tunnel-prefix 203.0.113.0/24", p.Calls);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Removing_The_Row_Removes_The_Prefix_Rule_On_The_Same_Pass()
     {
         // table-derived: no grace window — a deleted (or disabled) row's rule goes immediately
@@ -601,7 +601,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.Contains("remove-tunnel-prefix 203.0.113.0/24", p.Calls);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void A_Mode_Switch_Installs_And_Removes_The_Prefix_Rule_With_The_Base()
     {
         var p = new FakePlatform();
@@ -623,7 +623,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.Equal(1, p.Count("remove-tunnel-prefix 203.0.113.0/24")); // and exactly one removal
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void An_Observed_Ip_Under_A_Leading_Local_Row_Over_A_Prefix_Cidr_Get_A_32_Direct_Override()
     {
         // the shadow edge: a domain→local row ABOVE the ip→gateway CIDR — the observed IP's first match is local,
@@ -645,7 +645,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.DoesNotContain("add-tunnel 203.0.113.5", p.Calls);     // never into the tunnel — no blackhole
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void An_Ip_Gateway_Cidr_Contained_In_A_Leading_Ip_Local_Row_Get_No_Prefix_Rule()
     {
         // the table says local over that space — under LOCAL base it is direct anyway, so no rule
@@ -671,7 +671,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.Contains("add-tunnel-prefix 203.0.113.0/24", p2.Calls);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void An_Observed_Ip_Inside_A_Prefix_Cidr_Skips_The_Redundant_32_Tunnel_Route()
     {
         // the /32 set stays walk-consistent: a real-node rule's IP inside a prefix CIDR is already carried — no /32
@@ -690,7 +690,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.DoesNotContain("add-tunnel 203.0.113.42", p.Calls); // the prefix rule already carries the whole CIDR
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void HasTunnelPrefixRoute_Asked_About_An_Ip_The_Applied_Prefix_Rule_Carries()
     {
         // Issue #622 Q1 + the route trace's kernel-local reason (spec #300): the prefix set is the third applied set —
@@ -715,7 +715,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.False(r2.HasTunnelPrefixRoute(IPAddress.Parse("203.0.113.42")));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Prefix_Rules_Are_Tunnel_Bound_And_Need_No_Carve_Allow()
     {
         // parity with the /32 tunnel set: a prefix rule sends INTO the tunnel — nothing to allow out past the guard
@@ -728,7 +728,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.DoesNotContain("add-carve", string.Join("\n", p.Calls));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Teardown_And_Cleanup_Remove_The_Prefix_Rules()
     {
         var policy = new RoutePolicy([new RouteRule("i1", true, RouteMatchKind.Ip, "203.0.113.0/24", RouteActionKind.Gateway, "gw-1")], Gateway.Local);
@@ -758,7 +758,7 @@ public sealed class LocalExitRouterTests : IDisposable
 
     // ---- teardown + crash recovery -------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Dispose_Removes_Everything_Clears_The_State_File_And_Stops_Listening()
     {
         var p = new FakePlatform();
@@ -777,7 +777,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.Equal(1, p.Count("add-tunnel"));       // exactly one install ever: from the initial Apply only
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_State_File_Mirrors_The_Applied_Sets()
     {
         var p = new FakePlatform();
@@ -795,7 +795,7 @@ public sealed class LocalExitRouterTests : IDisposable
         r.Dispose();
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void CleanupLeftovers_Removes_What_A_Killed_Run_Left_Behind_And_Clears_The_File()
     {
         var live = new FakePlatform();
@@ -813,7 +813,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.False(File.Exists(_statePath));                        // ...and the mirror is cleared so a second run finds nothing
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void CleanupLeftovers_Is_A_Quiet_No_Op_Without_A_State_File()
     {
         var p = new FakePlatform();
@@ -821,7 +821,7 @@ public sealed class LocalExitRouterTests : IDisposable
         Assert.Empty(p.Calls);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void CleanupLeftovers_Survives_A_Corrupt_State_File()
     {
         File.WriteAllText(_statePath, "{ this is not json"); // a half-written file from a crash mid-rename (should be rare — the write is atomic)
@@ -843,7 +843,7 @@ public sealed class LocalExitRouterTests : IDisposable
 [Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public sealed class LocalExitRouterTestsKernelLocal
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Prefix_Carved_Destination_Is_Not_Answered_The_Local_Default()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60)); // headroom for full-suite starvation; every wait below is condition-bounded

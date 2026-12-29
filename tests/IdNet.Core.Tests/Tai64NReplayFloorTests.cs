@@ -6,7 +6,7 @@ namespace IdNet.Tests;
 /// the new floor makes room (or the window prunes) before it is added, so no observed table state exceeds it.</summary>
 public class Tai64NReplayFloorTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tai64N_Replay_Floor_Keeps_At_Most_MaxSeen_Entries_While_Newer_Stamps_Flood_In()
     {
         // An abusive key holder keeps issuing strictly newer stamps inside one window: every accept runs the

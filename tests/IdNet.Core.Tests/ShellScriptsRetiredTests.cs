@@ -19,7 +19,7 @@ public class ShellScriptsRetiredTests
 
     private static readonly string[] SkippedDirectories = [".git", ".tmp", "knowledge-base", "node_modules", "bin", "obj", "artifacts"];
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Retired_scripts_do_not_exist()
     {
         var root = RepositoryRoot();
@@ -30,7 +30,7 @@ public class ShellScriptsRetiredTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void No_live_reference_to_a_retired_script_remains()
     {
         var root = RepositoryRoot();

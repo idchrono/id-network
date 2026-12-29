@@ -25,7 +25,7 @@ public class JoinLinkTests
 
     private static bool AlwaysUsable(string clientId) => true;
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Create_Redeems_Once_With_The_Stored_Config()
     {
         var store = new JoinLinkStore();
@@ -46,7 +46,7 @@ public class JoinLinkTests
         Assert.Equal(0, store.Count);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Redeem_Unknown_Token_Fails()
     {
         var store = new JoinLinkStore();
@@ -55,7 +55,7 @@ public class JoinLinkTests
         Assert.Equal("unknown join link", error);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Expired_Link_Fails_And_Is_Dropped()
     {
         var store = new JoinLinkStore();
@@ -67,7 +67,7 @@ public class JoinLinkTests
         Assert.Equal(0, store.Count); // expiry is consuming, not probe-able
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Revoked_Client_Is_Rejected_And_The_Link_Is_Consumed()
     {
         var store = new JoinLinkStore();
@@ -83,7 +83,7 @@ public class JoinLinkTests
         Assert.Equal(0, store.Count);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Sweep_Drops_Expired_Entries()
     {
         var store = new JoinLinkStore();
@@ -94,7 +94,7 @@ public class JoinLinkTests
         Assert.Equal(1, store.Count);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Cap_Rejects_Create_At_MaxPending_And_Sweep_Frees_A_Slot()
     {
         var store = new JoinLinkStore();
@@ -116,7 +116,7 @@ public class JoinLinkTests
         Assert.Equal(JoinLinkStore.MaxPending, store.Count);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Tokens_Are_Unique()
     {
         var store = new JoinLinkStore();
@@ -129,7 +129,7 @@ public class JoinLinkTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Concurrent_Redeems_Deliver_The_Key_Exactly_Once()
     {
         // The token hands over a PRIVATE key — "single-use (atomic)" is a security property, not a nicety:
@@ -143,7 +143,7 @@ public class JoinLinkTests
         Assert.Equal(0, store.Count); // the key is gone from RAM after the race, whoever won it
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task IsLive_Is_Non_Consuming_And_Tracks_Expiry()
     {
         var store = new JoinLinkStore();
@@ -160,7 +160,7 @@ public class JoinLinkTests
         Assert.False(store.IsLive(expired)); // expired -> dead (without consuming)
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void ReplaceFor_Burns_The_Clients_Links_And_Mints_For_The_New_Config()
     {
         // #197: the destructive re-issue. The rotation hands the store a config for the NEW identity, so every pending
@@ -187,7 +187,7 @@ public class JoinLinkTests
         Assert.Equal(("c-phone", "203.0.113.7", ServerPub), (cfg.ClientId, cfg.Server, cfg.ServerPubHex));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void ReplaceFor_Answers_An_Already_Expired_Link_As_Expired()
     {
         var store = new JoinLinkStore();
@@ -224,7 +224,7 @@ public class JoinLinkTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Config_Redemption_Carries_No_Update_Sign_Key()
     {
         await using var ex = new WebHost();

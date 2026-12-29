@@ -57,7 +57,7 @@ public class UpdateServiceOffMeshTests
 
     // ---- landing an offer from the update source's manifest ------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Newer_Manifest_Release_Lands_Update_Available_With_The_Manifest_Hash_And_Url()
     {
         const string source = "https://dl.example.test/downloads/"; // the update source (normalized: ends with /)
@@ -84,7 +84,7 @@ public class UpdateServiceOffMeshTests
         Assert.Equal(Newer, svc.LastCheck?.Detail);                    // …naming the version it offered
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Throwing_Fetch_Records_The_Root_Cause_Not_The_Wrapper()
     {
         // #203 + #301: the fetch can fail before any answer exists (TLS/DNS/timeout). The recorded outcome must carry the
@@ -106,7 +106,7 @@ public class UpdateServiceOffMeshTests
         Assert.Equal(1, fired); // one frame per check (spec #301) — the recorded outcome is the only change
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Connect_Phase_Timeout_Records_The_Timeout_Not_The_Bare_Cancel()
     {
         // #376: when the TCP connect never completes, HttpClient.Timeout cancels the request and its chain bottoms out at a bare
@@ -124,7 +124,7 @@ public class UpdateServiceOffMeshTests
         Assert.DoesNotContain("A task was canceled.", svc.LastCheck?.Detail, StringComparison.Ordinal); // …not the bare cancel it used to show
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Response_Phase_Timeout_Records_The_Timeout_Not_The_Socket_Cancel()
     {
         // #376's neighbour: a connection that establishes but never answers times out at the response phase. Its chain bottoms out
@@ -142,7 +142,7 @@ public class UpdateServiceOffMeshTests
         Assert.DoesNotContain("Operation canceled", svc.LastCheck?.Detail, StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Machine_With_No_Published_Platform_Records_No_Artifact_Naming_The_Platform_Limit()
     {
         // An Intel Mac / ARM Windows machine: no RID at all, whatever the source publishes. The panel must be able to say
@@ -161,7 +161,7 @@ public class UpdateServiceOffMeshTests
         Assert.Equal($"no client build is published for this machine's platform ({os} {arch})", svc.LastCheck?.Detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Silence_Matrix_Every_Case_Stays_Up_To_Date_Without_Error_And_Records_Its_Outcome()
     {
         // Spec #301: these are the outcomes the panel renders — each stays silent in STATE and readable in LastCheck.
@@ -202,7 +202,7 @@ public class UpdateServiceOffMeshTests
         Assert.DoesNotContain(AppLog.Entries(), e => e.Level == LogLevel.Error && cases.Any(c => e.Message.Contains(c.Name)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Repeated_Identical_Checks_Keep_The_Offer_And_Raise_One_Frame_Each()
     {
         var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => "https://dl.example.test/downloads/" };
@@ -223,7 +223,7 @@ public class UpdateServiceOffMeshTests
         Assert.Equal(UpdateService.OutcomeOk, svc.LastCheck?.Outcome);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Source_Change_While_The_Fetch_Runs_Drops_The_Old_Sources_Offer()
     {
         // The (test-seam) source moves to B while A's manifest is still in flight: A's answer must not land an offer that B never published —
@@ -327,7 +327,7 @@ public class UpdateServiceOffMeshTests
         });
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Http_Source_Offer_Downloads_And_Stages_Verified_Bytes()
     {
         var payload = Payload();
@@ -362,7 +362,7 @@ public class UpdateServiceOffMeshTests
         finally { Directory.Delete(tempDir, true); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Source_Offer_Hash_Mismatch_Errors_And_Deletes_The_Staged_File()
     {
         var payload = Payload(); // served bytes…
@@ -384,7 +384,7 @@ public class UpdateServiceOffMeshTests
         finally { Directory.Delete(tempDir, true); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Tls_Failure_Names_The_Real_Reason_And_Url_Not_The_Generic_Wrapper()
     {
         // The 2026-11 macOS report: "download failed: The SSL connection could not be established, see inner exception. — try again…" —
@@ -420,7 +420,7 @@ public class UpdateServiceOffMeshTests
         finally { Directory.Delete(tempDir, true); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Per_Platform_Source_Offer_Resolves_Per_Client_And_Downloads_The_Owned_Bytes()
     {
         // The plan #132 retention shape over the real /downloads layout: latest v2 (Newer) carries linux-x64 only, v1 (Middle) retains the android APK.
@@ -479,7 +479,7 @@ public class UpdateServiceOffMeshTests
         finally { Directory.Delete(tempDir, true); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Auto_Update_On_Lands_From_A_Check_Unattended_To_The_Install_Seam()
     {
         var payload = Payload();
@@ -507,7 +507,7 @@ public class UpdateServiceOffMeshTests
         finally { Directory.Delete(tempDir, true); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Auto_Update_Failure_Line_Names_The_Root_Reason_Not_The_Wrapper()
     {
         // #203: the unattended pipeline's "auto-update failed: …" line follows the same root-cause rule as the manual download failure.
@@ -533,7 +533,7 @@ public class UpdateServiceOffMeshTests
 
     // ---- spec #210 / #461: the release key is the only vouch — every signature failure fails closed ----------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Release_Key_Rejects_Unsigned_Foreign_And_Corrupt_Manifests_Naming_The_Signature_Failure()
     {
         const string sha = "aa";
@@ -562,7 +562,7 @@ public class UpdateServiceOffMeshTests
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task An_Invalid_Pinned_Key_Rejects_The_Offer_Instead_Of_Throwing()
     {
         // #429: the key is valid hex and 32 bytes but NOT a valid Ed25519 point — BouncyCastle throws
@@ -592,7 +592,7 @@ public class UpdateServiceOffMeshTests
 [Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public class UpdateServiceTlsSilenceTests
 {
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Check_Over_Tls_Broken_Source_Stays_Silent_But_Logs_The_Real_Reason()
     {
         using var endpoint = new NoTlsEndpoint();

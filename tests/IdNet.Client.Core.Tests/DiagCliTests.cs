@@ -44,7 +44,7 @@ public class DiagCliTests
 
     // ---- pure rendering (ParseReport) ---------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void ParseReport_Projects_Rows_In_Layer_Order_With_Status_And_Detail()
     {
         var view = DiagCommand.ParseReport(ReportWithFail);
@@ -55,7 +55,7 @@ public class DiagCliTests
         Assert.True(view.HasFail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void ParseReport_Attaches_Hints_Only_Under_Failed_Rows()
     {
         var view = DiagCommand.ParseReport(ReportWithFail);
@@ -66,7 +66,7 @@ public class DiagCliTests
         Assert.Null(view.Notes[3]); // the warn row carries a hint in JSON — it must NOT render under non-fail rows
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void ParseReport_Exit_Flag_Matrix_AllPass_Zero_OneFail_One_WarnsOnly_Zero()
     {
         static int ExitCode(string body) => DiagCommand.ParseReport(body).HasFail ? 1 : 0;
@@ -78,7 +78,7 @@ public class DiagCliTests
 
     // ---- usage errors ---------------------------------------------------------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task BadWebPort_Is_A_Usage_Error_Exit_2()
     {
         var (_, err, code) = await RunCli(["doctor", "--web-port", "not-a-number"]);
@@ -88,7 +88,7 @@ public class DiagCliTests
 
     // ---- end-to-end smoke against a loopback stub of the running instance ------------------------------------
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Doctor_Prints_Checklist_Table_With_Hint_Under_Failed_Row_And_Exits_1()
     {
         using var stub = new StubDiagApi(token: "tok", body: ReportWithFail);
@@ -109,7 +109,7 @@ public class DiagCliTests
         Assert.DoesNotContain("a warn never renders a hint line", o);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Doctor_Exits_0_On_AllPass_And_On_WarnsOnly()
     {
         using var passStub = new StubDiagApi(token: "tok", body: ReportAllPass);
@@ -123,7 +123,7 @@ public class DiagCliTests
         Assert.DoesNotContain("reconnect to re-install doh", warnOut); // …but no hint line under them
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Doctor_Json_Prints_Raw_Body_Verbatim_And_Keeps_Fail_Exit_Code()
     {
         using var stub = new StubDiagApi(token: "tok", body: ReportWithFail);
@@ -135,7 +135,7 @@ public class DiagCliTests
         Assert.Equal("r1", doc.RootElement.GetProperty("runId").GetString());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Doctor_Unauthorized_Mirrors_Peers_Wording_And_Exits_1()
     {
         using var stub = new StubDiagApi(token: "right", body: ReportAllPass);
@@ -149,7 +149,7 @@ public class DiagCliTests
         Assert.EndsWith("web-token", err.Split('\n').Single(l => l.StartsWith("error: unauthorized", StringComparison.Ordinal)).TrimEnd('\r'));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Doctor_Unreachable_Instance_Mirrors_Peers_Message_And_Exits_1()
     {
         var deadPort = FreePort(); // bound once then released — nothing listens there

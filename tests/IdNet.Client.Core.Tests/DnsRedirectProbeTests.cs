@@ -38,7 +38,7 @@ public class DnsRedirectProbeTests
         -A IDNETGUARD -o idnet0 -j ACCEPT
         """;
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Linux_Healthy_Redirect_Points_At_The_Resolver_And_The_Guard_Allows_It()
     {
         var (present, points, toPort, allows, _) = LinuxProbe.AssessDnsRedirect(ChainOk, OutputJump, GuardWithLoopbackAllow, resolverPort: 15353);
@@ -48,7 +48,7 @@ public class DnsRedirectProbeTests
         Assert.True(allows); // the #147 twin is in place
     }
 
-    [Fact] // #175, the evidence shape: the REAL save-dialect jump (per-protocol, -m-inserted) must read as healthy —
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // #175, the evidence shape: the REAL save-dialect jump (per-protocol, -m-inserted) must read as healthy —
     // the field runs showed "REDIRECT → :15353, OUTPUT jump MISSING" forever while DNS actually worked
     public void Linux_Real_Save_Dialect_Jump_Reports_Ok()
     {
@@ -59,7 +59,7 @@ public class DnsRedirectProbeTests
         Assert.Contains("OUTPUT jump ok", detail);
     }
 
-    [Fact] // the leniency by design: a bare jump an older installer left routes :53 into the chain too (it filters by
+    [Fact(Timeout = TestTimeouts.DefaultMs)] // the leniency by design: a bare jump an older installer left routes :53 into the chain too (it filters by
     // dport itself) — the probe asks "does OUTPUT send its DNS into the chain", not "in exactly which spelling"
     public void Linux_Bare_Jump_Still_Counts()
     {
@@ -67,7 +67,7 @@ public class DnsRedirectProbeTests
         Assert.True(LinuxProbe.AssessDnsRedirect(ChainOk, bare, null, 15353).PointsAtResolver);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Linux_Absent_Chain_Is_An_Explicit_No_Not_An_Error()
     {
         var (present, points, toPort, allows, detail) = LinuxProbe.AssessDnsRedirect(null, "-P OUTPUT ACCEPT", null, 15353);
@@ -78,7 +78,7 @@ public class DnsRedirectProbeTests
         Assert.Contains("IDNETDNS", detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Linux_Redirect_On_A_Stale_Port_Does_Not_Point_At_The_Resolver()
     {
         // The resolver rebound on its ephemeral port but the chain still rewrites to :53 — the machine would answer
@@ -91,7 +91,7 @@ public class DnsRedirectProbeTests
         Assert.Contains(":15353", detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Linux_Missing_Output_Jump_Breaks_The_Story_Even_With_A_Right_Port()
     {
         var (present, points, _, _, detail) = LinuxProbe.AssessDnsRedirect(ChainOk, "-P OUTPUT ACCEPT", null, 15353);
@@ -100,7 +100,7 @@ public class DnsRedirectProbeTests
         Assert.Contains("MISSING", detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Linux_Guard_Without_The_Loopback_Accept_Is_The_Pre147_Silence()
     {
         // Chain healthy, resolver home — but the armed guard has no `-d 127.0.0.0/8 ... -j ACCEPT` twin, so it eats
@@ -113,7 +113,7 @@ public class DnsRedirectProbeTests
         Assert.Contains("#147", detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Linux_Unarmed_Guard_Allows()
     {
         // Guard not installed at all (-S fails → null) or an empty chain: nothing is allowed *in*, but nothing
@@ -122,7 +122,7 @@ public class DnsRedirectProbeTests
         Assert.True(LinuxProbe.AssessDnsRedirect(ChainOk, OutputJump, "-P IDNETGUARD ACCEPT", 15353).GuardAllowsRedirected);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Windows_All_Carrying_Adapters_On_The_Marker_Point()
     {
         var adapters = new (string, IReadOnlyList<string>)[]
@@ -139,7 +139,7 @@ public class DnsRedirectProbeTests
         Assert.Contains("2 DNS-carrying", detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Windows_One_Stray_Adapter_Is_The_Churn_Gap()
     {
         // The shape from the field: override applied, a NIC (re)connected afterwards and kept the DHCP servers —
@@ -156,7 +156,7 @@ public class DnsRedirectProbeTests
         Assert.Contains("192.168.1.1", detail);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Windows_Nothing_Carrying_Is_Absent_Redirection()
     {
         var adapters = new (string, IReadOnlyList<string>)[] { ("Wi-Fi", []), ("Ethernet", []) };
@@ -179,7 +179,7 @@ public class DnsRedirectProbeTests
         public LeakGuardObserved? LeakGuardProbe(GuardPolicy? expected) => null;
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Platforms_Without_A_Probe_Answer_Null_Not_Healthy()
     {
         Assert.Null(((IClientDiagnostics)new NoProbePlatform()).DnsRedirectProbe("127.0.0.1", 15353)); // DIM members are interface members — reached through the interface

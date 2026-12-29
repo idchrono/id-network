@@ -86,7 +86,7 @@ public class ServiceInstallLinuxTests : IDisposable
 
     private string UnitFile(string prefix) => Path.Combine(_dir, "units", LinuxPlatform.InstalledBinaryName + ".service");
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Dry_run_prints_the_unit_and_runs_nothing()
     {
         var runner = new RecordingRunner();
@@ -104,7 +104,7 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.False(File.Exists(UnitFile(prefix)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Fresh_install_copies_the_binary_writes_the_unit_and_enables_it()
     {
         var runner = new RecordingRunner();
@@ -137,7 +137,7 @@ public class ServiceInstallLinuxTests : IDisposable
 
     // ---- #321 item 13: the client never shares /etc/idnet (the server's admin-token directory) ----
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_production_unit_reads_the_clients_own_env_file_not_the_servers()
     {
         var runner = new RecordingRunner();
@@ -153,7 +153,7 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.Empty(runner.Calls);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task With_the_servers_web_env_present_the_client_neither_reads_nor_purges_it()
     {
         // a host running both: the server's pinned admin token sits in its /etc/idnet/web.env (modelled under _dir/etc)
@@ -184,7 +184,7 @@ public class ServiceInstallLinuxTests : IDisposable
 
     // ---- #277: the unit is born 0600 (it can carry the one-time join token) and the scrub drops --config + value ----
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_unit_is_born_owner_only_and_the_scrub_drops_the_one_time_config_pair()
     {
         var runner = new RecordingRunner();
@@ -224,7 +224,7 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.Empty(runner2.Calls);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_scrub_finds_a_custom_unit_by_the_binary_it_runs()
     {
         // --unit NAME breaks a name-derived lookup — the scrub must discover the unit by its ExecStart binary instead (#277)
@@ -254,7 +254,7 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.Equal(foreignUnitBefore, File.ReadAllText(foreignUnitPath)); // runs another binary — its --config is none of our business
     }
 
-    [Theory] // the scrub's tokenizer mirrors the renderer: single-space joins, '"…"' runs carry spaces, \x never ends a quote
+    [Theory(Timeout = TestTimeouts.DefaultMs)] // the scrub's tokenizer mirrors the renderer: single-space joins, '"…"' runs carry spaces, \x never ends a quote
     [InlineData("ExecStart=/usr/bin/idnet-client --config https://s.test/j/t --web 8788", "ExecStart=/usr/bin/idnet-client --web 8788")]
     [InlineData("ExecStart=/usr/bin/idnet-client --config \"https://s.test/j?a=b c\" --web 8788", "ExecStart=/usr/bin/idnet-client --web 8788")]
     [InlineData("ExecStart=/usr/bin/idnet-client --config \"C:\\\\Program Files\\\\join.json\" --web off", "ExecStart=/usr/bin/idnet-client --web off")]
@@ -273,7 +273,7 @@ public class ServiceInstallLinuxTests : IDisposable
         + $"ExecStart={target} --web 8788\nExecStopPost={target} cleanup-routing\nRestart=always\nRestartSec=3\n"
         + "User=root\nGroup=root\nKillSignal=SIGINT\nTimeoutStopSec=10\n\n[Install]\nWantedBy=multi-user.target\n";
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_stop_hook_is_quoted_and_keeps_the_leak_guard()
     {
         var runner = new RecordingRunner();
@@ -296,7 +296,7 @@ public class ServiceInstallLinuxTests : IDisposable
     /// log lines (DetachStore never ran). Pins the value the platform actually renders into the installed unit: no test
     /// pinned it before (ServiceInstallCoreTests' golden pins the fixture descriptor, and the LegacyUnit above is the
     /// pre-#319 migration fixture, which correctly stays at 10).</summary>
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_installed_client_unit_gives_the_stop_path_room()
     {
         var runner = new RecordingRunner();
@@ -306,7 +306,7 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.Contains("TimeoutStopSec=30\n", File.ReadAllText(UnitFile(prefix)), StringComparison.Ordinal);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Service_start_migrates_a_legacy_stop_hook_and_idempotently_afterwards()
     {
         var prefix = Prefix();
@@ -352,7 +352,7 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.Empty(runner2.Calls);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Service_start_migration_leaves_foreign_and_hand_edited_units_untouched()
     {
         var prefix = Prefix();
@@ -374,7 +374,7 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.Empty(runner.Calls); // nothing rewritten — not even a daemon-reload
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Update_stops_replaces_starts_and_never_rewrites_the_unit()
     {
         var prefix = Prefix();
@@ -400,7 +400,7 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.Contains(result.Lines, l => l.Contains("updated to v2026.11.15.160000", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Same_version_active_unit_reports_running_and_issues_no_start()
     {
         // #304 AC1: the binary matches AND the unit is up — say so, never issue a start.
@@ -426,7 +426,7 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.Equal(["is-active"], runner.SystemctlVerbs()); // a probe, but never a start
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Same_version_inactive_unit_is_started_and_verified()
     {
         // #304 AC2: the binary matches but the unit is down — start it (with the service-lifecycle bound), then only
@@ -474,7 +474,7 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.DoesNotContain(result.Lines, l => l.Contains("nothing to do", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Same_version_start_failure_fails_and_names_the_manual_start()
     {
         // #304 AC3 (start fails): never print a success line — the failure carries the manual start command.
@@ -515,7 +515,7 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.Empty(result.Lines);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Same_version_start_accepted_but_never_active_fails()
     {
         // #304 AC3 (probe never goes active): systemd accepts the start, but the unit never comes up — Fail, not a false success.
@@ -552,7 +552,7 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.Single(runner.Systemctl(), a => a.Length > 0 && a[0] == "start"); // exactly one start, then the bounded probes
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Update_started_but_never_active_fails_and_names_the_manual_start()
     {
         // #304 AC4: the "updated … and restarted" line only prints after the active probe confirms; a unit that never
@@ -589,7 +589,7 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.DoesNotContain(result.Lines, l => l.Contains("updated to", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task First_install_started_but_never_active_fails_and_names_the_manual_start()
     {
         // #304 AC5: "installed … and started" is only honest once the active probe confirms the enable --now brought it up.
@@ -612,7 +612,7 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.Contains(runner.SystemctlVerbs(), v => v == "is-active"); // the probe ran before the verdict
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Dry_run_names_the_ensure_start_step_only_when_the_installed_unit_is_down()
     {
         // #304 AC6: re-running install-service against an installed-but-stopped unit — the plan names the ensure-start
@@ -641,7 +641,7 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.Equal(["is-active"], up.SystemctlVerbs());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Older_binary_refuses_without_force_and_updates_with_it()
     {
         var prefix = Prefix();
@@ -668,7 +668,7 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.Equal(["stop", "start", "is-active"], runner.SystemctlVerbs());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Join_exit_node_auto_update_and_web_flags_land_in_the_unit()
     {
         var prefix = Prefix();
@@ -692,7 +692,7 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.Contains(runner.Calls, c => c.File == "sysctl" && c.Args.Contains("net.ipv4.ip_forward=1"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Web_off_and_custom_unit_are_honoured()
     {
         var prefix = Prefix();
@@ -709,7 +709,7 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.Contains("custom.service", runner.Systemctl()[1][^1]);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Non_root_refuses_and_writes_nothing()
     {
         var runner = new RecordingRunner();
@@ -725,7 +725,7 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.False(File.Exists(Target(prefix)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_failed_replace_restarts_the_old_binary_and_says_so()
     {
         if (OperatingSystem.IsWindows()) { return; }
@@ -757,7 +757,7 @@ public class ServiceInstallLinuxTests : IDisposable
         }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Uninstall_removes_the_service_but_keeps_state_unless_purged()
     {
         var prefix = Prefix();
@@ -782,7 +782,7 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(_dir, "etc-idnet-client")));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Uninstall_drains_the_guard_lift_between_disable_and_the_unit_delete()
     {
         // #319 AC: disable --now → routing drain + guard lift → unit delete → daemon-reload. The seam stands in for
@@ -812,7 +812,7 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.Contains(result.Lines, l => l.Contains("leak guard", StringComparison.Ordinal)); // the drain is reported, not silent
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Uninstall_dry_run_prints_and_changes_nothing()
     {
         var platform = Platform(new RecordingRunner());
@@ -837,7 +837,7 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.Empty(((RecordingRunner)platform.ServiceRunner!).Calls);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Uninstall_removes_the_exit_role_host_state_with_the_product()
     {
         // AC1 (fake-process seam): install with the exit role, then uninstall — the sysctl.d file gone, ip_forward
@@ -865,7 +865,7 @@ public class ServiceInstallLinuxTests : IDisposable
         Assert.False(File.Exists(Target(prefix)));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Uninstall_without_the_sysctl_drop_in_leaves_ip_forward_to_the_host()
     {
         // Ownership gate (#247): no drop-in = idnet never persisted forwarding on this host — the revert must not fire.

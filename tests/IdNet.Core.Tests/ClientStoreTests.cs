@@ -19,7 +19,7 @@ public class ClientStoreTests
     private static ClientConfig CreateIn(ClientStore store, string name = "phone") =>
         store.CreateClient(name, serverHost: "vps.example.com");
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void CreateClient_Generates_NodeKey_Stamped_With_Server_Key_And_Parsable_Config()
     {
         var store = NewStore(null);
@@ -45,7 +45,7 @@ public class ClientStoreTests
         Assert.Equal(cfg.ClientId, record.ClientId);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Minted_Configs_Carry_The_Server_Public_Key_And_PubKey_Lookup_Finds_The_Record()
     {
         // Plan per-client-keys #17: every minted config names the server's static public key (the client's session
@@ -68,11 +68,11 @@ public class ClientStoreTests
         Assert.True(store.FindByPubKey(kpA.Public)!.Revoked); // a revoked record is still found — admission refuses it
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Constructor_Rejects_A_Server_Public_Key_That_Is_Not_32_Bytes()
         => Assert.Throws<ArgumentException>(() => new ClientStore(null, new byte[31]));
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Minted_Config_Carries_No_Stealth_Field()
     {
         // Sealing is unconditional on every client, so the config has no stealth switch to mint.
@@ -80,7 +80,7 @@ public class ClientStoreTests
         Assert.DoesNotContain("stealth", cfg.ToJson());
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void EnsureClient_Registers_Existing_Keypair_Idempotently()
     {
         // An existing keypair not minted through CreateClient (e.g. generated elsewhere and persisted) is registered
@@ -117,7 +117,7 @@ public class ClientStoreTests
         Assert.Throws<ArgumentException>(() => store.EnsureClient("Bad Name", nodeId, pub));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void CreateClient_Rejects_Duplicate_Active_Name_But_Allows_Reuse_After_Revoke()
     {
         var store = NewStore(null);
@@ -132,7 +132,7 @@ public class ClientStoreTests
         Assert.True(store.RevokeClient(cfg.ClientId!));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void GetClients_Returns_Records_Without_Secrets_In_Creation_Order()
     {
         var store = NewStore(null);
@@ -146,7 +146,7 @@ public class ClientStoreTests
         Assert.All(list, r => Assert.False(r.Revoked));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Revoke_Is_Idempotent_And_Fires_Once()
     {
         var store = NewStore(null);
@@ -168,7 +168,7 @@ public class ClientStoreTests
     private static string FindNodeId(ClientStore store, string clientId) =>
         Assert.Single(store.GetClients(), r => r.ClientId == clientId).NodeIdHex;
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Persistence_Survives_Reload()
     {
         var path = TempPath();
@@ -193,7 +193,7 @@ public class ClientStoreTests
 
     private static string PubKeyOf(string nodeKeyHex) => KeyPair.FromPrivate(Convert.FromHexString(nodeKeyHex)).Public.ToHex();
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Persisted_File_Matches_Spec_Flat_Format_No_Per_Client_Secret()
     {
         var path = TempPath();
@@ -221,7 +221,7 @@ public class ClientStoreTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Old_File_With_Network_Fields_Loads_And_Works()
     {
         // An old clients.json rows carry a "network" field — tolerated on load (the field is dropped on the next
@@ -248,7 +248,7 @@ public class ClientStoreTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Ctor_Rejects_Corrupt_Or_Garbage_Files()
     {
         var path = TempPath();
@@ -269,7 +269,7 @@ public class ClientStoreTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void SetAssignedIp_Persists_And_Survives_Reload()
     {
         var path = TempPath();
@@ -291,7 +291,7 @@ public class ClientStoreTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void SetAssignedIp_Skips_The_Write_When_The_Address_Is_Unchanged()
     {
         // #432: a reconnect reuses the address its record already holds — rewriting clients.json for it would put
@@ -319,7 +319,7 @@ public class ClientStoreTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Rotate_Of_A_Joined_Record_Keeps_Metadata_And_Assigned_Ip_And_Fires_Once()
     {
         // #197: a joined identity may be rotated on purpose (the admin confirmed the replacement). The record keeps what
@@ -361,7 +361,7 @@ public class ClientStoreTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Rotate_Refuses_A_Revoked_Record_And_Fires_No_Event()
     {
         var store = NewStore(null);
@@ -376,7 +376,7 @@ public class ClientStoreTests
         Assert.Empty(events);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void GetClients_Reports_EverConnected_From_The_Persisted_Assigned_Ip()
     {
         var store = NewStore(null);
@@ -387,7 +387,7 @@ public class ClientStoreTests
         Assert.True(store.GetClients().Single().EverConnected); // a registration persisted its address
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Revoke_Clears_AssignedIp()
     {
         var path = TempPath();
@@ -409,7 +409,7 @@ public class ClientStoreTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void GetAssignedIps_Returns_Non_Revoked_Only()
     {
         var store = NewStore(null);
@@ -429,7 +429,7 @@ public class ClientStoreTests
         Assert.Equal(e2.NodeIdHex, ips[0].NodeIdHex);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Old_Format_File_Without_AssignedIp_Loads()
     {
         var path = TempPath();
@@ -444,7 +444,7 @@ public class ClientStoreTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void OverlaySubnet_OffsetOf_Validates_Bounds()
     {
         var subnet = OverlaySubnet.Parse("100.64.0.0/16");
@@ -455,7 +455,7 @@ public class ClientStoreTests
         Assert.Null(subnet.OffsetOf("not-an-ip"));
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Rename_Persists_Survives_Reload_And_Frees_The_Old_Name()
     {
         // The rename use case (plan #83): an admin renames a device and the record comes back renamed after a server
@@ -485,7 +485,7 @@ public class ClientStoreTests
         finally { File.Delete(path); }
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Rename_Refuses_Duplicate_Active_Name_Unknown_Id_And_Revoked_Record()
     {
         var store = NewStore(null);
@@ -506,7 +506,7 @@ public class ClientStoreTests
         Assert.Equal(b.NodeIdHex, Assert.Single(store.GetClients(), r => r.ClientId == b.ClientId).NodeIdHex);
     }
 
-    [Fact]
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Saved_File_Is_Born_0600_And_Republish_Keeps_It()
     {
         if (OperatingSystem.IsWindows())
