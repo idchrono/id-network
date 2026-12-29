@@ -4,7 +4,7 @@ title: Full tunnel (the only connection shape)
 description: Every desktop connection is a full tunnel (or an exit-node-role session) — the rule order is the ONE routing rule table (app/domain/ip rows, first enabled match wins, local rows lead, the Default catches the rest), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows, openwrt]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-28T17:32:00+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-29T03:25:00+05:00 }
 ---
 
 # Purpose
@@ -795,8 +795,10 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
   (builders with hand-computed checksums, parse round-trips, malformed rejection, own-frame identity, rx records at the
   kernel-reported `bh_hdrlen`),
    `MeshNodeLocalEgressTests` (local app beats node rule, node app beats local rule, defaults, fragments — local
-   follow-through and the refusal drop —, destinations never
-   handed to the sink, live wiring), `FullTunnelEngineTests` (app mode with a `ReflectingPlatform`: TUN base, no carve-outs,
+   follow-through —, destinations never
+   handed to the sink) and `MeshLocalEgressSinkTests` (IdNet.Core.Tests — the sink's fragment/refusal bookkeeping: a
+   refused datagram's later fragments drop with its first, the sink can be wired and cleared live),
+   `FullTunnelEngineTests` (app mode with a `ReflectingPlatform`: TUN base, no carve-outs,
    install / rollback / teardown, `ConnectAppMode` gating), `AppFlowGatewayResolverTests` (owner TTL, flow-cache TTL and eviction).
 - Row switches & the one table: `RoutingSettingsTests`
   (row round-trip, lenient load, both order laws, disabled rows, the seed row, hot reload, an `ip → gateway` row

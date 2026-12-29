@@ -1,8 +1,5 @@
 using System.Diagnostics;
-using System.Net;
-using System.Runtime.InteropServices;
 using IdNet.Client.Windows;
-using IdNet.Core.Net;
 using Xunit;
 
 namespace IdNet.Tests;
@@ -14,9 +11,10 @@ public sealed class WinNetworkMonitorCollection { }
 
 /// <summary>The Windows network-change watch (#407): <see cref="WinNetworkMonitor"/> rides the documented
 /// <c>NotifyRouteChange2</c> callback contract (no thread parked on the registration handle — that spun a core at 100%),
-/// cancels through <c>CancelMibChangeNotify2</c>, and reports only default-route changes
-/// (<see cref="WinNetConfig.IsDefaultRouteChange"/>), so idnet's own /1, /32 escape and /32 host-route writes never drop
-/// a healthy control link. Arming tests are Windows-only; the row filter runs on any OS.</summary>
+/// cancels through <c>CancelMibChangeNotify2</c>, and reports only default-route changes, so idnet's own /1, /32 escape
+/// and /32 host-route writes never drop a healthy control link. Arming tests are Windows-only; the row filter
+/// (<c>WinNetConfig.IsDefaultRouteChange</c>) is Core's code and its tests live in IdNet.Core.Tests
+/// (<c>WinNetConfigRowFilterTests</c>) — spec #624's ownership-by-where-the-code-lives move.</summary>
 [Collection("win-network-monitor")]
 public class WinNetworkMonitorTests
 {
@@ -76,32 +74,4 @@ public class WinNetworkMonitorTests
         Assert.Null(Record.Exception(monitor.Dispose)); // cancels the registration
         Assert.Null(Record.Exception(monitor.Dispose)); // the handle is already gone — a no-op
     }
-
-    [Theory]
-    [InlineData("0.0.0.0", 0, true)]       // a default route added / removed / re-metricked: a handover
-    [InlineData("0.0.0.0", 1, false)]      // idnet's /1 halves
-    [InlineData("128.0.0.0", 1, false)]
-    [InlineData("203.0.113.10", 32, false)] // the server escape and per-destination host routes
-    public void Only_A_Default_Route_Row_Signals(string dest, int prefixLength, bool signals)
-    {
-        var row = new WinNetConfig.MibIpForwardRow2
-        {
-            DestinationPrefix = new WinNetConfig.IpAddressPrefix { Prefix = new WinNetConfig.SockaddrInet(), PrefixLength = (byte)prefixLength },
-            NextHop = new WinNetConfig.SockaddrInet(),
-        };
-        row.DestinationPrefix.Prefix.SetAddress(IPAddress.Parse(dest));
-        row.NextHop.SetAddress(IPAddress.Parse("192.168.1.1"));
-
-        var mem = Marshal.AllocHGlobal(Marshal.SizeOf<WinNetConfig.MibIpForwardRow2>());
-        try
-        {
-            Marshal.StructureToPtr(row, mem, false);
-            Assert.Equal(signals, WinNetConfig.IsDefaultRouteChange(mem));
-        }
-        finally { Marshal.FreeHGlobal(mem); }
-    }
-
-    [Fact]
-    public void A_Callback_Without_Row_Data_Signals() =>
-        Assert.True(WinNetConfig.IsDefaultRouteChange(IntPtr.Zero)); // nothing to rule the change out with
 }

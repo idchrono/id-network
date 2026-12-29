@@ -618,14 +618,6 @@ public sealed class DiagChecksLeakGuardTests
         Assert.False(WinProbe.ParseGuard(blocked, WinRules(false), state, winPolicy).AllowListMatches); // missing pair = drift
     }
 
-    [Fact] // plan dns-doh-failover-cache AC12: the provider-route union reaches the guard — exactly one DoH ACCEPT per address, both providers stay reachable under an armed guard
-    public void Guard_Commands_Expose_Exactly_One_Accept_Per_Provider_Address()
-    {
-        var union = new[] { "192.0.2.1", "192.0.2.8", "198.51.100.9" }; // provider A's two pins + provider B's re-pinned one
-        var cmds = LeakGuard.InstallCommands(new GuardPolicy("idnet0", ["203.0.113.9"], 7098, 7099, union, []));
-        foreach (var ip in union)
-        {
-            Assert.Single(cmds, c => c.Contains($"-d {ip} -p tcp --dport 443 -j ACCEPT"));
-        }
-    }
+    // The provider-route-union guard-command case (Guard_Commands_Expose_Exactly_One_Accept_Per_Provider_Address) moved
+    // to IdNet.Core.Tests' LeakGuardInstallCommandsTests — LeakGuard.InstallCommands is Core's code (spec #624).
 }

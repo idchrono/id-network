@@ -56,6 +56,34 @@ public sealed class TestProjectBoundaryGuard
         }
     }
 
+    /// <summary>Spec #624's literal invariant: <c>IdNet.Core</c>'s internals are visible to its own pair — and to no
+    /// other test project. The grant set is pinned here so a re-grant, a newly reachable Core internal, or a grant that
+    /// a resolved site no longer needs is a visible red test rather than a silent csproj edit. <para/>
+    /// #624's migration kept three grants for sites with no relocation-clean path:
+    /// <c>IdNet.Client.Core.Tests</c> — DohClient's internal handler ctor (the Engine DNS-mode matrix hermeticity: the
+    /// loopback-listener restructure would rewrite ~30 tests' provider plumbing) and the MeshNode local-egress cases
+    /// steering through the Engine-shaped IpDomainMap/Gateway fixtures; <c>IdNet.Server.Tests</c> —
+    /// CoordinationServer.AcceptCall (the missing-tun test's accepted-connection count, which has no public observable);
+    /// <c>IdNet.Client.Mac.Tests</c> — PfAnchor's internal DefaultTempDirectory (the root-pin test's pf-temp-dir consumer
+    /// assertion, whose only production caller is the equally internal Apply). The invariant's target is exactly
+    /// {IdNet.Core.Tests}: shrinking this list is the goal, growing it is a regression.</summary>
+    [Fact]
+    public void IdNet_Core_Internals_Visible_To_Only_The_Pinned_Test_Assemblies()
+    {
+        var csproj = Path.Combine(RepositoryRoot(), "src", "IdNet.Core", "IdNet.Core.csproj");
+        Assert.True(File.Exists(csproj), $"{csproj} not found — the guard reads IdNet.Core's grant set from the repo tree");
+
+        var grants = XDocument.Load(csproj).Descendants("InternalsVisibleTo")
+            .Select(e => (string?)e.Attribute("Include"))
+            .Where(include => include is not null)
+            .Select(include => include!)
+            .OrderBy(g => g, StringComparer.Ordinal)
+            .ToList();
+
+        // Sorted, so a re-ordering alone does not go red — the SET is what is pinned.
+        Assert.Equal(new[] { "IdNet.Client.Core.Tests", "IdNet.Client.Mac.Tests", "IdNet.Core.Tests", "IdNet.Server.Tests" }, grants);
+    }
+
     /// <summary>The repository root: the first ancestor of the test binary holding <c>IdNet.slnx</c>.</summary>
     private static string RepositoryRoot()
     {

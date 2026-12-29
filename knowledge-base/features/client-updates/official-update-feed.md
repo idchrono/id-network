@@ -4,7 +4,7 @@ title: Official update feed (GitHub Releases)
 description: 'A release is built and published by GitHub Actions: pushing a version tag builds every release platform in one pass and publishes a GitHub Release whose signed manifest.json is the OFFICIAL UPDATE FEED — the ONLY update source: every client check and the server''s own self-update check fetch it and verify it against the built-in release key (UpdateFeeds.OfficialRoot + ReleasePublicKeyHex, the signature rule fail-closed; no announcement, no per-server key). This page also holds the manifest shape and the signature format (moved here from the retired downloads-endpoint page). The manifest carries absolute releases/download URLs (DownloadArtifact.Url); tools/IdNet.ReleaseManifest signs it in CI with the IDNET_RELEASE_SIGN_KEY secret; it lists the desktop/Android clients, the OpenWrt arm64 client and the Linux x64 server, and the static GitHub install scripts under install/ + INSTALL.md read it. The repository must stay public.'
 tags: [client, server, updates, releases, ci, github-actions, security]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-28T05:21:34+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-29T03:25:00+05:00 }
 ---
 
 # Purpose
@@ -37,8 +37,18 @@ The server hosts no client downloads, announces nothing about updates and has no
   OfficialReleasePublicKeyHex`. It replaces the older `PinFor(root, pinnedKeyHex)`, which resolved the release
   key for the official feed and the profile's pinned per-server key for every other root — there is no other root
   and no pin any more.
-- **`ReleasePublicKeyHexOverride`** — the test seam: null in production; the suite cannot sign with the real release
-  seed (never committed), so it swaps in the shared test key pair.
+- **`ReleasePublicKeyHexOverride`** — the release-key hook: null in production; the suite cannot sign with the real
+  release seed (never committed), so official-feed manifests are signed with the shared test key pair.
+- **The test seam — `UpdateTestSupport`** (`src/IdNet.Core/Updates/UpdateTestSupport.cs`): the narrow PUBLIC,
+  guarded entry — the only path tests have to the two internal hooks, `ReleasePublicKeyHexOverride` above and
+  `UpdateHttp.FetchGuard`. `UseTestReleaseKey(publicKeyHex)` swaps the verifying key; `RefuseOfficialFeed(reason)`
+  answers every fetch of the official-feed root with the refusal instead of touching the network. The suite's module
+  initializer (`tests/Testing/TestReleaseKeyInit.cs`, linked into every test project that builds an app) installs
+  both for every app it builds, keeping the suite off the real feed. Every entry refuses a caller outside a
+  `*.Tests` assembly — a product assembly wiring it in fails loudly instead of silently overriding the feed's trust
+  anchor — so the seam cannot become a runtime hole; a feed a test WANTS to serve rides the existing public seams
+  (`UpdateHttp.FetchManifestAsync`'s `handler` parameter or the caller's manifest-fetcher seam), never this class.
+  Because the seam is public, no test project needs an internals grant for the feed.
 - `IsOfficial(root)` (internal) recognizes the root after the shared `UpdateOffers.CanonicalRoot` canonicalization
   (scheme/host case, default port, trailing slash).
 

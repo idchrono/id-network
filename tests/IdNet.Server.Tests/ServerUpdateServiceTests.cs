@@ -10,7 +10,7 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>The server's self-update (spec #461, <see cref="ServerUpdateService"/>) against a fake official feed: manifests
-/// are signed with the suite's stand-in release key (<see cref="UpdateFeeds.ReleasePublicKeyHexOverride"/>, set once by the
+/// are signed with the suite's stand-in release key (<see cref="UpdateTestSupport.UseTestReleaseKey"/>, set once by the
 /// module initializer), the artifact is served by a loopback stand-in for GitHub's release CDN at the absolute
 /// <c>releases/download/&lt;tag&gt;/&lt;file&gt;</c> URL the manifest carries, and every host condition (euid, systemd's
 /// <c>INVOCATION_ID</c>, the binary's directory) rides an injectable seam — nothing here replaces a real binary or

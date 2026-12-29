@@ -17,19 +17,18 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Spec #621: internals are visible per test-assembly pair. IdNet.Core.Tests is the own pair; the extra
-         grants are mapped to actual internals usage (the spec's IVT audit): the update-feed test seams
-         (UpdateFeeds.ReleasePublicKeyHexOverride / UpdateHttp.FetchGuard — set by tests/Testing/TestReleaseKeyInit.cs
-         and by a few tests directly) and a handful of internal types (ControlPlaneLink, AdapterSnapshot,
-         SockaddrInet) reached from the owning project's neighbours' tests. -->
+    <!-- Spec #621: internals are visible per test-assembly pair; spec #624 shrank this set to the own pair plus the three
+         test projects whose remaining Core-internal usages have no relocation-clean path (exact sites in
+         TestProjectBoundaryGuard's grant-set assertion): IdNet.Client.Core.Tests (DohClient's internal
+         handler ctor — the Engine DNS-mode matrix hermeticity — and the MeshNode local-egress cases steering through the
+         Engine-shaped IpDomainMap/Gateway fixtures), IdNet.Server.Tests (CoordinationServer.AcceptCall — the missing-tun
+         test's accepted-connection count, which has no public observable) and IdNet.Client.Mac.Tests (PfAnchor's internal
+         DefaultTempDirectory — the root-pin test's pf-temp-dir consumer assertion). The invariant's target is exactly
+         {IdNet.Core.Tests}; the guard pins this set so any drift is a visible red test. -->
     <InternalsVisibleTo Include="IdNet.Core.Tests" />
     <InternalsVisibleTo Include="IdNet.Client.Core.Tests" />
     <InternalsVisibleTo Include="IdNet.Server.Tests" />
-    <InternalsVisibleTo Include="IdNet.Client.Linux.Tests" />
     <InternalsVisibleTo Include="IdNet.Client.Mac.Tests" />
-    <InternalsVisibleTo Include="IdNet.Client.Windows.Tests" />
-    <InternalsVisibleTo Include="IdNet.Client.OpenWrt.Tests" />
-    <InternalsVisibleTo Include="IdNet.Client.Droid.Tests" />
   </ItemGroup>
 
 </Project>
