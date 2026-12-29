@@ -10,8 +10,7 @@ using IdNet.Storage;
 // Client.Core): the router joins the mesh as an ordinary member and acts as a FULL-TUNNEL GATEWAY for its home LAN —
 // LAN devices without a client egress through the mesh exit selected by the one rules table, with the desktop
 // kill-switch promise extended to forwarded traffic (the FORWARD leak guard). Administered the OpenWrt way: a procd
-// service, UCI lifecycle config (/etc/config/idnet) and a hybrid LuCI app (native status/connect/service pages, deep
-// pages embed the existing SPA).
+// service, UCI lifecycle config (/etc/config/idnet) and the shared embedded web UI.
 //
 // Everything above the operating system lives in IdNet.Client.Core (ClientHost + DesktopApp + Engine + web UI),
 // shared with the Linux/macOS clients; this project is the OpenWrt layer — OpenWrtPlatform (TUN, the reused NetConfig
@@ -42,5 +41,5 @@ try { logStore = new SqliteLogStore(Path.Combine(ConfigPaths.Directory, "idnet.d
 catch (Exception ex) { AppLog.Warn($"log storage unavailable ({ex.Message}) — keeping this run's logs in memory + stderr only"); }
 
 // A generated web token persists 0600 to <config dir>/web-token — the file the one-shot commands authenticate from
-// and the next start reads back instead of minting a new secret. The LuCI view reads it through rpcd (root-only ACL).
+// and the next start reads back instead of minting a new secret.
 return await ClientHost.RunAsync(args, new ClientHostOptions(Binary, usage, new OpenWrtPlatform(), ConfigPaths.File("web-token")) { LogStore = logStore });

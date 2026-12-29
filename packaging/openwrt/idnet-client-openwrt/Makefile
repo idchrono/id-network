@@ -28,7 +28,7 @@ define Package/idnet-client-openwrt/description
   The idnet mesh client for OpenWrt 24.10+ on powerful aarch64 hardware. The router joins the
   mesh as an ordinary member and full-tunnels its home LAN: forwarded LAN traffic is SNATed to the
   router's overlay IP and egresses through the selected mesh exit, with a FORWARD leak guard (v4+v6)
-  while a connect desire stands. procd service + UCI lifecycle config; administer via LuCI or the CLI.
+  while a connect desire stands. procd service + UCI lifecycle config; administer via the CLI.
 endef
 
 define Build/Prepare

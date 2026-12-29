@@ -333,14 +333,6 @@ public interface IClientPlatform
     /// artifacts to migrate today.</summary>
     void ConvergeServiceArtifacts() { }
 
-    // ---- web control plane: cross-origin allowlist (spec #380) ----------------------------------------------------
-
-    /// <summary>The cross-origin origins the embedded web control plane should allow for THIS platform's native admin
-    /// shell (spec #380: the OpenWrt LuCI view speaks the same <c>/api/*</c> with the same Bearer token from the
-    /// router's own LuCI origin). Default empty — no cross-origin allow is offered (the desktop SPAs are same-origin).
-    /// The per-request Bearer check is unchanged; this only widens the browser CORS boundary for an explicit allowlist.</summary>
-    IReadOnlyList<string> WebCorsOrigins => [];
-
     // ---- leak-guard opt-in (issue #490) ----------------------------------------------------------------------------
 
     /// <summary>True when this host's leak guard cannot be switched OFF — the OS block IS the tunnel mechanism itself

@@ -40,7 +40,7 @@ Build self-contained idnet binaries into ./artifacts/:
   idnet-client-linux       — the Linux mesh client: local web UI, or a headless service (`idnet-client-linux --help`)
   idnet-client-mac           — the macOS (osx-arm64, Apple Silicon) mesh client: local web UI, or a headless launchd service (utun; `idnet-client-mac --help`)
   idnet-client-win.exe       — the Windows 10/11 x64 mesh client as ONE single file (wintun.dll embedded, self-extracted at startup): local web UI, or a headless service (`idnet-client-win --help`, run elevated)
-  idnet-client-openwrt-arm64 — the OpenWrt 24.10+ mesh client (linux-musl, aarch64): full-tunnel gateway for the home LAN, procd/UCI service + LuCI (`idnet-client-openwrt --help`)
+  idnet-client-openwrt-arm64 — the OpenWrt 24.10+ mesh client (linux-musl, aarch64): full-tunnel gateway for the home LAN, procd/UCI service (`idnet-client-openwrt --help`)
 Also builds the Android APK (artifacts/idnet-client-android.apk) when an android toolchain is detected;
 use --android to make it mandatory, --no-android to skip even if available.
 

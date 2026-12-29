@@ -276,10 +276,10 @@ check "e: the formatter was never invoked" "test ! -s '$LOG'"
 
 # ---- (f) JavaScript-only commit ----------------------------------------------------------------------------
 make_sandbox
-mkdir -p "$D/repo/packaging/openwrt/luci-app-idnet/htdocs/luci-static/resources/view/idnet"
-printf 'L.view.extend({ render: function () { return uiDivElement(); } });\n' \
-  > "$D/repo/packaging/openwrt/luci-app-idnet/htdocs/luci-static/resources/view/idnet/overview.js"
-git -C "$D/repo" add -- packaging/openwrt/luci-app-idnet/htdocs/luci-static/resources/view/idnet/overview.js
+mkdir -p "$D/repo/web/ui"
+printf 'export function render() { return document.createElement("div"); }\n' \
+  > "$D/repo/web/ui/app.js"
+git -C "$D/repo" add -- web/ui/app.js
 run_hook
 check "f: JS-only commit -> exit 0" "test '$RC' -eq 0"
 check "f: the skip line is printed" "grep -q 'skipping dotnet format' '$OUT'"
