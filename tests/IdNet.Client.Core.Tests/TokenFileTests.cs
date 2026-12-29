@@ -70,9 +70,14 @@ public class TokenFileTests : IDisposable
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
-    public void Clear_An_Absent_File_Is_A_Quiet_No_Op() // meaningfulness: the assertion is the absence of a throw — clearing an absent token file is a quiet no-op
+    public void Clear_An_Absent_File_Is_A_Quiet_No_Op()
     {
-        ClientHost.DeleteTokenFile(Path.Combine(_dir, "absent.txt")); // must not throw
+        var path = Path.Combine(_dir, "absent.txt");
+
+        ClientHost.DeleteTokenFile(path); // must not throw
+
+        Assert.False(File.Exists(path));                // still absent — the no-op left nothing behind
+        Assert.DoesNotContain(path, AppLog.Snapshot()); // quiet — no removed/not-removed line was logged for it
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]

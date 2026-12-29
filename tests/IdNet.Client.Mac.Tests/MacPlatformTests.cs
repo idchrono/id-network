@@ -612,9 +612,15 @@ public class MacPlatformTests
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
-    public void Remove_App_Direct_Never_Throws() // meaningfulness: the assertion is the absence of a throw — RemoveAppDirect never throws, with the failing remover or the off-macOS no-op
+    public void Remove_App_Direct_Never_Throws()
     {
-        new MacPlatform { AppDirectRemover = () => throw new IOException("pf.conf is read-only") }.RemoveAppDirect();
+        var stripAttempts = 0;
+        var platform = new MacPlatform { AppDirectRemover = () => { stripAttempts++; throw new IOException("pf.conf is read-only"); } };
+
+        platform.RemoveAppDirect(); // the failing pf strip is swallowed — the teardown still runs to completion
+
+        Assert.Equal(1, stripAttempts); // the strip was attempted exactly once: the failure was absorbed AT the strip step, not before it
+
         new MacPlatform().RemoveAppDirect(); // the real remover (PfAppDirect.Remove) off-macOS: a quiet no-op
     }
 

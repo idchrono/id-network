@@ -42,10 +42,16 @@ public class SelfUpdateInstallTests : IDisposable
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
-    public void Cleanup_Leftovers_Is_Quiet_When_Nothing_Was_Left() // meaningfulness: the assertion is the absence of a throw — cleaning a never-installed / unresolvable exe path stays quiet (startup must not fail on it)
+    public void Cleanup_Leftovers_Is_Quiet_When_Nothing_Was_Left()
     {
+        var installed = Path.Combine(_dir, "idnet-client-linux");
+        File.WriteAllBytes(installed, new byte[] { 1 }); // the only thing in the dir — an install the quiet pass must leave alone
+
         SelfInstall.CleanupLeftovers(Path.Combine(_dir, "never-installed")); // absence is the normal case — no throw
         SelfInstall.CleanupLeftovers(null);                                 // exotic hosts without a resolvable exe — still quiet (startup must not fail on it)
+
+        Assert.Equal(new byte[] { 1 }, File.ReadAllBytes(installed));             // the quiet pass left the install byte-for-byte
+        Assert.Equal(installed, Assert.Single(Directory.GetFiles(_dir))); // …and it created no leftover of its own — exactly the one untouched file stands
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]

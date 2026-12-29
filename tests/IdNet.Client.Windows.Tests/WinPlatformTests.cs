@@ -66,7 +66,21 @@ public class WinPlatformTests
         Platform.TeardownFullTunnel(new TunnelRouting("idnet", null, null, ["192.168.1.0/24"])); // no LUID needed: routes match by destination
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
-    public void Cleanup_Routing_Is_Best_Effort_And_Never_Throws() => Platform.CleanupRouting(); // crash recovery calls it unconditionally // meaningfulness: the assertion is the absence of a throw — cleanup-routing is best-effort (crash recovery calls it unconditionally)
+    public void Cleanup_Routing_Is_Best_Effort_And_Never_Throws() // crash recovery calls it unconditionally
+    {
+        var drained = 0;
+        Platform.CarveDrain = () => drained++; // record the sweep's carve drain instead of touching the firewall store
+        try
+        {
+            Platform.CleanupRouting();
+        }
+        finally
+        {
+            Platform.CarveDrain = null; // the production seam back for the next test
+        }
+
+        Assert.Equal(1, drained); // the unconditional sweep ran through to the carve drain — it did not return early without doing its job
+    }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Cleanup_Routing_Drains_The_Carve_Out_Group_Through_Its_Seam()
@@ -114,8 +128,17 @@ public class WinPlatformTests
         Platform.RemoveGlobalTunnelDefault(); // null context = never connected → quiet no-ops, even off-Windows (the P/Invoke layer swallows its own failures)
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
-    public void Local_Exit_Base_Needs_No_Kernel_Work_And_Survives_Off_Platforms() => // meaningfulness: the assertion is the absence of a throw — the local-exit base needs no kernel work and survives off-platform
+    public void Local_Exit_Base_Needs_No_Kernel_Work_And_Survives_Off_Platforms()
+    {
         Platform.SetupLocalExitBase(new TunnelRouting("idnet", null, IPAddress.Parse("100.64.3.4"), ["192.168.1.0/24"])); // without a /1 split everything already exits directly; the egress capture is skipped when there is no server IP
+
+        // The base installed no kernel state and captured no egress: the platform is exactly as session-less as before —
+        // the live switch and the direct routes still refuse for want of a session.
+        var ex = Assert.Throws<Exception>(() => Platform.InstallGlobalTunnelDefault());
+        Assert.Contains("active session", ex.Message);
+        var ex2 = Assert.Throws<Exception>(() => Platform.AddDirectRoute(IPAddress.Parse("93.184.216.34")));
+        Assert.Contains("active session", ex2.Message);
+    }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Dns_Redirection_Refuses_Off_Windows_By_Name()
