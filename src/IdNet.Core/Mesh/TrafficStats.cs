@@ -23,7 +23,9 @@ internal sealed class TrafficCounters
     private long _dropSpoofedSource;                   // inbound source-IP anti-spoofing said no
     private long _refusedFilterBlocked;                // a block row refused it, the sink answered (plan internet-filter #161)
     private long _linkFramesSent, _linkFramesReceived; // frames carried by the TCP data-link (plan tcp-data-transport) — their bytes go into the wire totals too
-    private long _dropDataLink;                        // tcp transport: frame lost because the data-link was down or its queue overflowed
+    private long _dropDataLink;                        // tcp transport: frame lost because the data-link was down (or closed underneath the send)
+    private long _dropDataLinkQueue;                   // #631: frame evicted from the link's FULL send queue (drop-oldest) — split out of _dropDataLink so the storm attribution can name the stage
+    private long _linkRxDrops;                         // #631: frame that ARRIVED on the TCP data-link but no live session key opened/parsed it (stale rekey generation, replay or foreign) — the receive/drain drop stage, previously silent
     private long _reflected;                           // full-tunnel packets handed to Options.LocalEgress (plan macos-app-groups) — delivered, not dropped
     private long _directFramesSent, _directBytesSent;   // plan lan-direct #178: bare envelopes sent straight to a peer's LAN endpoint (never counted as UDP relay wire bytes — a separate line in the stats heartbeat)
     private long _directFramesReceived, _directBytesReceived; // bare envelopes that failed the server-plane open and parsed as ours on the direct line (counted before the AEAD decision, like the UDP line)
@@ -67,8 +69,17 @@ internal sealed class TrafficCounters
     /// <summary>One parsed frame arrived on the TCP data-link; its bytes count as wire bytes like a UDP datagram's.</summary>
     public void LinkFrameReceived(int wireBytes) { Interlocked.Increment(ref _linkFramesReceived); Interlocked.Add(ref _udpRxBytes, wireBytes); }
 
-    /// <summary>Tcp transport: a frame was dropped because the data-link was down, or evicted from its full send queue (drop-oldest).</summary>
+    /// <summary>Tcp transport: a frame was dropped because the data-link was down (or closed underneath the send).
+    /// Queue-overflow evictions count separately (<see cref="DropDataLinkQueue"/>), #631's stage attribution.</summary>
     public void DropDataLink() => Interlocked.Increment(ref _dropDataLink);
+
+    /// <summary>Tcp transport: a frame was evicted from the link's full send queue (drop-oldest, #213's bound biting on
+    /// COUNT) — the send-queue stage of #631's per-stage attribution, split out of the down-link counter.</summary>
+    public void DropDataLinkQueue() => Interlocked.Increment(ref _dropDataLinkQueue);
+
+    /// <summary>Tcp transport: a frame arrived on the data-link but no live session key opened or parsed it — a stale
+    /// rekey generation, a replay or foreign bytes on the link (#631's receive/drain stage; previously dropped silently).</summary>
+    public void LinkRxDrop() => Interlocked.Increment(ref _linkRxDrops);
 
     /// <summary>One bare envelope went straight to a peer's LAN endpoint (plan lan-direct #178) — counted separately from the
     /// relay's UDP frames: an unpinned dual-copy frame appears on both lines.</summary>
@@ -102,8 +113,15 @@ internal sealed class TrafficCounters
     /// <summary>Frames received over the TCP data-link since start.</summary>
     public long LinkFramesReceived => Interlocked.Read(ref _linkFramesReceived);
 
-    /// <summary>Frames lost to a down/overflowing data-link since start.</summary>
+    /// <summary>Frames lost to a down data-link since start (send-queue evictions count separately, #631).</summary>
     public long DataLinkDrops => Interlocked.Read(ref _dropDataLink);
+
+    /// <summary>Frames evicted from the link's full send queue (drop-oldest) since start — #631's send-queue stage.</summary>
+    public long DataLinkQueueDrops => Interlocked.Read(ref _dropDataLinkQueue);
+
+    /// <summary>Frames that arrived on the TCP data-link but no live session key opened since start — #631's
+    /// receive/drain stage (stale rekey generation, replay or foreign).</summary>
+    public long LinkRxDrops => Interlocked.Read(ref _linkRxDrops);
 
     /// <summary>UDP frames sent since start (the WhoAmI heartbeat log line).</summary>
     public long UdpFramesSent => Interlocked.Read(ref _udpFramesSent);

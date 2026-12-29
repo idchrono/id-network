@@ -55,10 +55,10 @@ public class SessionSoakTests
     public async Task Relayed_Load_Survives_Repeated_Rekeys_Without_Loss(DataTransport transport)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(300)); // #617 follow-up: the ceiling outlasts every wait below (the tail drain widened to 240 s) — a loaded box must not cancel the soak mid-stream
-        await using var fx = MeshServerFixture.Create(); // ephemeral ports — fixed ones collide with live instances/parallel runs
+        var diags = new List<string>(); // #631: BOTH sides' diag lines — a loss under storm must be nameable from the failure tail alone (client nodes + the server's relay stages)
+        await using var fx = MeshServerFixture.Create(serverDiag: m => { lock (diags) { diags.Add($"{DateTime.Now:HH:mm:ss.fff} server: {m}"); } }); // ephemeral ports — fixed ones collide with live instances/parallel runs
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var (tunB, obsB) = LoopbackTun.CreatePair();
-        var diags = new List<string>();
         var reconnects = 0;
         MeshNode.Options Soak(MeshNode.Options o) => o with
         {

@@ -4,7 +4,7 @@ title: Wire protocol (v1) normative spec
 description: Byte-level wire protocol specification for second implementations, pinned by golden test vectors — the client ↔ server session layer (Noise IK, session-sealed control / UDP / data-link) and the inner relay envelope.
 tags: [protocol, wire-format, spec, session, noise-ik]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-28T05:21:34+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-29T22:25:00+05:00 }
 ---
 
 # idnet wire protocol (v1) — normative spec for second implementations
@@ -135,13 +135,13 @@ Key switch — lossless in both directions:
 
 | Step | Server | Client |
 |---|---|---|
-| 1 | installs the new udp / link **receive** keys (the previous ones keep opening for the 10 s grace) | — |
+| 1 | installs the new udp / link **receive** keys (every previously installed generation keeps opening until its own 10 s grace ends) | — |
 | 2 | arms the new tcp receive key: frames keep opening under the old key until one fails it and opens under the new one (seq 0) | — |
-| 3 | writes `rekey-ok` under the old tcp send key and switches the tcp send key in the same gate hold | reads `rekey-ok`: switches the tcp receive key, rekeys the udp / link planes (new send key now; previous receive key in grace for 10 s), switches the tcp send key |
+| 3 | writes `rekey-ok` under the old tcp send key and switches the tcp send key in the same gate hold | reads `rekey-ok`: switches the tcp receive key, rekeys the udp / link planes (new send key now; prior receive generations keep opening until their own graces end), switches the tcp send key |
 | 4 | switches the udp / link **send** keys when the armed tcp key opens its first frame | sends a `ping` — the first frame under the new tcp key, i.e. the confirmation |
 
-- New ciphers start at `seq = 0` with a fresh window. Only one previous receive generation is kept per plane (`DatagramPlane`).
-- **Grace period:** 10 s for the previous udp / link receive key. The tcp key has no grace (TCP is ordered: the switch is positional).
+- New ciphers start at `seq = 0` with a fresh window. Every receive generation installed within the grace keeps opening per plane (`DatagramPlane`), capped at `MaxReceiveGenerations` = 64 — over the cap the oldest generation is evicted early and frames sealed under it fail to open (counted at the drop stage).
+- **Grace period:** 10 s **per** udp / link receive generation — each generation's grace is earned when it is replaced, so a rekey cadence faster than the grace does not shorten it. The tcp key has no grace (TCP is ordered: the switch is positional).
 - **Timeout:** no `rekey-ok` within 30 s (`RekeyTimeout`) → the client reports link loss `rekey-timeout`, tears the control connection down and reconnects (full handshake). An unsolicited `rekey-ok` also triggers a reconnect.
 
 ### Session vectors

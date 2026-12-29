@@ -4,7 +4,7 @@ title: Node agent (MeshNode)
 description: Core mesh engine (MeshNode) owning TUN, encrypted sessions, packet forwarding over the relay-first data plane (with the LAN-direct lane for same-subnet peers), control-heartbeat RTT and active exit-peer RTT probing.
 tags: [core, engine, mesh]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T21:04:12+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-29T22:25:00+05:00 }
 ---
 
 # Node agent (`MeshNode`)
@@ -101,7 +101,7 @@ A same-subnet peer can be reached without the server. The node keeps, per peer, 
 - **Effective transport.** `ActiveTransport` follows `Options.Transport` once registered (every `Registered` carries the required `DataToken` that opens the link); before the first registration it reads `Udp`. It is settled in `ApplyRegistration` BEFORE `OverlayIp` is published, so hosts that wait for the overlay IP read a final value.
 - **No UDP at all.** `SendFrameAsync` picks the link whenever `ActiveTransport == Tcp`, and `WhoAmILoopAsync` skips its probe, so a tcp node sends **zero UDP datagrams** (pinned by tests). The LAN-direct lane is part of that rule: `SendFrameAsync` only ever dual-copies or pins when `ActiveTransport == Udp`, so a tcp node's traffic to peers and exits always transits the server.
 - **Link lifecycle.** After every successful (re)registration `RestartDataLink` tears down the old link and starts a supervisor bound to the new token: dial `ServerControlTcp` (socket `TryMark`ed on Linux full tunnel and passed to `ProtectSocket` on Android, both before connect — like the control socket; `NoDelay`, `SO_KEEPALIVE`), send `DataLinkHello` in a sealed opening frame under the session's link-c2s key (`DataLinkFraming.SealOpening`), await a `DataLinkAccepted` that opens under link-s2c (10 s budget for dial + hello + accept), then run a reader (`HandleDatagramAsync` per frame) and a single writer draining a bounded send queue (1024 frames, drop-oldest — producers never block). A link lost while control stays up is re-dialled with the same token, backoff 1→2→4…30 s; a refusal (close instead of accept) ends the supervisor until the next registration brings a fresh token. Control loss stops the link (it belongs to the dead registration); `DisposeAsync` closes it. While the link is down, frames are dropped and counted — handshake retries and keepalives heal the session.
-- **Diagnostics.** Event lines only: `transport: tcp data-link up to …`, `… down (…) — reconnecting in Ns`, `… failed (…) — retrying in Ns`, `… refused by the server — waiting for the next registration`, (no per-frame route trace). The stats heartbeat gains `link tx=… rx=… up|down` and `transport=tcp|udp`, and its `drops … data-link=N` counter carries the link drops; link bytes also count into the wire tx/rx totals (`TrafficCounters.LinkFrameSent/Received`, `DropDataLink`).
+- **Diagnostics.** Event lines only: `transport: tcp data-link up to …`, `… down (…) — reconnecting in Ns`, `… failed (…) — retrying in Ns`, `… refused by the server — waiting for the next registration`, (no per-frame route trace). The stats heartbeat gains `link tx=… rx=… q=… up|down` and `transport=tcp|udp` — `q=` is the live send-queue depth (`DataLinkPump.LinkQueuedFrames`, 0 while down), the stall/backpressure evidence between "the queue overflow dropped it" and "the kernel stalled it" (a deep `q` with no drops is a stall). Its `drops` carry the data-link stages split: `data-link=N` (a frame lost because the link was down — `TrafficCounters.DropDataLink`), `link-queue=N` (a frame evicted from the link's full send queue, drop-oldest — `DropDataLinkQueue`) and `link-rx=N` (a frame that arrived but no live session key opened or parsed it — a stale rekey generation, a replay or foreign bytes — `LinkRxDrop`, counted and narrated on a throttled `tcp: data-link frame not openable …` line); link bytes also count into the wire tx/rx totals (`TrafficCounters.LinkFrameSent/Received`).
 - **Trade-offs.** TCP-over-TCP: helps where loss is UDP-specific (policing, aggressive UDP NAT timeouts), can be worse than UDP on randomly lossy links (outer head-of-line blocking + double retransmission); all of a node's peers share one stream. See [deploy-run.md](../guides/deploy-run.md#tcp-data-plane-transport).
 
 ## Client (`idnet-client-linux`)
@@ -126,11 +126,11 @@ The client logs everything to its ring buffer (web UI log panel + stderr for a s
 mesh up with the assigned overlay IP, `[mesh] + <name> joined` presence events, and debug-level event diagnostics (the
 `MeshNode.Options.Diag` sink → `AppLog.Debug`, no prefix) —
 handshake establishment, unanswered-handshake retries and failures, stale-session teardown, control-plane reconnects,
-and a per-minute counter heartbeat (`stats: udp tx=… rx=…[, link tx=… rx=… up|down], peers=…, control=…, transport=udp|tcp, drops no-peer=N no-exit=N auth-failed=N spoofed=N data-link=N`).
+and a per-minute counter heartbeat (`stats: udp tx=… rx=…[, link tx=… rx=… q=… up|down], peers=…, control=…, transport=udp|tcp, drops no-peer=N no-exit=N auth-failed=N spoofed=N data-link=N link-queue=N link-rx=N`).
 Per-packet / per-frame lines are deliberately NOT logged — no send/recv lines, no frame-route lines, no per-packet drop
 lines (no peer, no exit, failed auth): on a busy mesh they flood the log and load the system. Traffic volume and drops stay
-visible in the heartbeat's tx/rx and `drops` counters; repeating faults (packet handler, UDP receive) are throttled to
-one line per 30 s with a ` (+N suppressed)` suffix ([file logging](../features/observability/file-logging.md#levels)). This is the first thing to look at when a member
+visible in the heartbeat's tx/rx and `drops` counters; repeating faults (packet handler, UDP receive, an unopenable
+data-link frame) are throttled to one line per 30 s with a ` (+N suppressed)` suffix ([file logging](../features/observability/file-logging.md#levels)). This is the first thing to look at when a member
 "connects" but traffic doesn't flow (repeated `udp: handshake … went unanswered — re-initiating` with a flat rx counter).
 
 Connect: resolve the server to IPv4, create `LinuxTun("idnet%d")`, build a `MeshNode`, start it in the background, wait for the assigned overlay IP (≤15 s), then wire up the kernel:
