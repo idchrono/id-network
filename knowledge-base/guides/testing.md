@@ -4,7 +4,7 @@ title: Testing the suite — hang net, meaningfulness rubric and source guards
 description: 'How the ten per-product test projects stay honest: xUnit v3 executables kept on the VSTest path, the uniform per-test hang net (TestTimeouts.DefaultMs) over the inner TimingBudget/Wait outcome waits, the meaningfulness rubric with its assertion guard and justification marker, and the source-guard idiom (planted-violation tests over TestSourceScanner).'
 tags: [testing, xunit, quality, guide]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-29T04:11:45+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-29T22:25:00+05:00 }
 ---
 
 # Testing the suite
@@ -127,6 +127,19 @@ plant the violation in a companion test — a guard without its planted test is 
 dotnet test tests/IdNet.Core.Tests -c Release   # one project
 dotnet test IdNet.slnx -c Release               # the whole suite
 bash scripts/tests/load-verify.sh               # the timing families under busy-loop load
+bash scripts/tests/storm-verify.sh              # the whole project under storm load (busy-loop burners + full-suite parallelism)
 ```
+
+`storm-verify.sh` is the storm-shaped repro harness for the load-sensitive soaks (the relayed-load repeated-rekey
+no-loss witness among them): the loss needs the full-suite storm shape — many
+parallel test classes competing for one process's thread pool AND host CPU contention — which a busy-loop-only repro
+does not reach. The harness builds the
+configured test project once, burns CPU with N busy-loop spinners (default one per core) and runs the WHOLE project
+per iteration (default 3 runs — the no-loss acceptance is three consecutive runs), so the soaks ride the same
+in-process parallelism they fail under in a full-suite run. Per-run output lands under `.tmp/storm-verify/`
+(scratch, never committed); overrides: `STORM_VERIFY_RUNS`, `STORM_VERIFY_BUSY`, `STORM_VERIFY_PROJECT`,
+`STORM_VERIFY_FILTER`. A failing run's tail carries both sides' diag lines, so the losing stage is named from the
+per-stage drop counters alone (the client's `stats:` heartbeat and the server's `data-link:` diag line —
+[incident-log-analysis](incident-log-analysis.md)).
 
 The CI matrix is unchanged: one job per test project, fanned into the `verify` aggregator.

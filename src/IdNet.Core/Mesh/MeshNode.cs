@@ -1016,6 +1016,16 @@ public sealed class MeshNode : IAsyncDisposable
         if (plane is null || !plane.TryOpen(buffer, out var envelope) || !Wire.TryParse(envelope, out var env))
         {
             // Not sealed under our session (foreign traffic, stale keys after a reconnect) or a replay — dropped silently…
+            // …on the data-link that silence ends (#631): the frame ARRIVED and is accounted — the receive/drain drop
+            // stage (a stale rekey generation, a replay or foreign bytes), counted and narrated on a throttled line so
+            // a storm run's diag tail can name it. UDP keeps the silent drop: foreign noise there is expected, and the
+            // server counts its own relay drops.
+            if (link is not null)
+            {
+                _ctx.Stats.LinkRxDrop();
+                _ctx.DiagThrottle.Log(Diag, "link-rx", "tcp: data-link frame not openable under any live session key — dropped (stale rekey generation, replay or foreign)");
+            }
+
             // …unless it is a LAN-direct peer frame: the bare envelope carrying its peer-session AEAD, from a non-server
             // source. Only what authenticates survives; everything else dies without a reply (plan lan-direct #178).
             if (_ctx.Opt.Direct && link is null && remote is not null && !remote.Equals(_ctx.Opt.ServerUdp))
@@ -1418,15 +1428,19 @@ public sealed class MeshNode : IAsyncDisposable
         }
     }
 
-    /// <summary>The minute data-plane heartbeat line (<see cref="WhoAmILoopAsync"/>): frame counters, the data-link state on the tcp
-    /// transport, the local drop counters that replaced the per-packet drop lines (no-peer, no-exit, auth-failed, spoofed,
-    /// data-link), and the packets handed to <see cref="Options.LocalEgress"/> (reflected, plan macos-app-groups).</summary>
+    /// <summary>The minute data-plane heartbeat line (<see cref="WhoAmILoopAsync"/>): frame counters, the data-link state and
+    /// send-queue depth on the tcp transport, the local drop counters that replaced the per-packet drop lines (no-peer,
+    /// no-exit, auth-failed, spoofed, data-link — plus #631's split stages link-queue and link-rx), and the packets handed
+    /// to <see cref="Options.LocalEgress"/> (reflected, plan macos-app-groups).</summary>
     internal string FormatStatsHeartbeat(bool tcp)
     {
-        var linkPart = tcp ? $", link tx={_ctx.Stats.LinkFramesSent} rx={_ctx.Stats.LinkFramesReceived} {(_pump.IsUp ? "up" : "down")}" : "";
+        // #631: the data-link part carries the send-queue DEPTH (q=) next to the up/down state — the stall/backpressure
+        // evidence between "the queue overflow dropped it" and "the kernel stalled it" (a deep q with no drops is a stall).
+        var linkPart = tcp ? $", link tx={_ctx.Stats.LinkFramesSent} rx={_ctx.Stats.LinkFramesReceived} q={_pump.LinkQueuedFrames} {(_pump.IsUp ? "up" : "down")}" : "";
         var t = _ctx.Stats.Snapshot();
         return $"stats: udp tx={_ctx.Stats.UdpFramesSent} rx={_ctx.Stats.UdpFramesReceived}{linkPart}, peers={_peers.Count}, control={(_control.IsUp ? "up" : "down")}, transport={(tcp ? "tcp" : "udp")}"
             + $", drops no-peer={t.DropNoPeer} no-exit={t.DropNoExit} auth-failed={t.RxAuthFailed} spoofed={t.DropSpoofedSource} data-link={_ctx.Stats.DataLinkDrops}"
+            + $" link-queue={_ctx.Stats.DataLinkQueueDrops} link-rx={_ctx.Stats.LinkRxDrops}" // #631 per-stage drop attribution: send-queue evictions and receive/drain open failures, split out of the two counters above
             + $", reflected={_ctx.Stats.ReflectedPackets}" // plan macos-app-groups: LocalEgress deliveries (always 0 unless wired)
             + $", refused-filter={t.RefusedFilterBlocked}" // plan internet-filter #161: refusals (always 0 unless the filter is armed)
             + (_ctx.Opt.Direct ? $", direct tx={_ctx.Stats.DirectFramesSent} rx={_ctx.Stats.DirectFramesReceived}" : ""); // plan lan-direct #178: the LAN line (relay tx already counts a dual-copy's relay half; pinned peers move off the relay line entirely)

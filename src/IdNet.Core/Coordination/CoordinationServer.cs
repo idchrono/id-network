@@ -50,7 +50,10 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     private readonly Action<string, string>? _persistAssignedIp;
     private readonly Action<IPEndPoint>? _endpointObserved; // every received datagram's source (plan auto-server-address)
     private long _udpRx, _udpDropped, _udpRelayed; // data-plane visibility: is the forwarded port actually delivering?
-    private long _linkRx, _linkDropped, _linkRelayed; // the same for TCP data-links (plan tcp-data-transport); _linkDropped also counts send-queue overflow (drop-oldest)
+    private long _linkRx, _linkDropped, _linkRelayed; // the same for TCP data-links (plan tcp-data-transport); _linkDropped is the SUM of the four stage counters below (#631)
+    // #631 per-stage attribution of the data-link drops: which stage of the relay path lost the frame. _linkDropped stays
+    // the sum (the heartbeat's dropped= and the #213 byte-bound seam keep their meaning); the four stages name it.
+    private long _linkOpenFailed, _linkSpoofed, _linkQueueDropped, _linkRelayFailed;
     private readonly TrafficLedger? _traffic; // plan sqlite-storage-and-server-dashboard task 07: additive per-node byte tap over ALL relayed frames (null = disabled — zero added work). Never replaces _exitTraffic below.
     private readonly ConcurrentDictionary<string, ExitTrafficCounters> _exitTraffic = new();
     private readonly object _exitTrafficGate = new(); // serializes the read-modify-write on a counter entry (spec #329 item 2); readers (GetExitTrafficForClient) stay lock-free
@@ -95,8 +98,24 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// <summary>Frames relayed over UDP since start — the heartbeat's <c>relayed=</c> counter (tests).</summary>
     internal long UdpRelayedCount => Interlocked.Read(ref _udpRelayed);
 
-    /// <summary>Data-link send-queue overflow drops among <see cref="_linkDropped"/> — test seam for the #213 byte bound.</summary>
+    /// <summary>Data-link drops since start — the heartbeat's <c>dropped=</c> counter and the #213 byte-bound seam:
+    /// the SUM of the four stage counters below (#631).</summary>
     internal long LinkDroppedCount => Interlocked.Read(ref _linkDropped);
+
+    /// <summary>#631 stage attribution: data-link frames that failed to OPEN under the member's live session keys
+    /// (a stale rekey generation, a replay, or a closed session) — the server's receive/drain stage.</summary>
+    internal long LinkOpenFailedCount => Interlocked.Read(ref _linkOpenFailed);
+
+    /// <summary>#631 stage attribution: data-link frames dropped by the anti-spoof check (a link speaks only for its bound node).</summary>
+    internal long LinkSpoofedCount => Interlocked.Read(ref _linkSpoofed);
+
+    /// <summary>#631 stage attribution: data-link frames evicted from a member's relay send queue (drop-oldest, by
+    /// count or by the #213 byte budget) — the server's send-queue stage.</summary>
+    internal long LinkQueueDroppedCount => Interlocked.Read(ref _linkQueueDropped);
+
+    /// <summary>#631 stage attribution: data-link frames whose RELAY failed — no route (unknown destination), the
+    /// destination's session closed, or the destination member's own data-link down at relay time.</summary>
+    internal long LinkRelayFailedCount => Interlocked.Read(ref _linkRelayFailed);
 
     /// <summary>The data-link send-queue byte budget (#213 AC 5), visible to tests.</summary>
     internal const int LinkQueueByteBudget = DataLink.QueueByteBudget;
@@ -453,7 +472,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             }
 
             _diag?.Invoke($"udp: rx={Interlocked.Read(ref _udpRx)} relayed={Interlocked.Read(ref _udpRelayed)} dropped={Interlocked.Read(ref _udpDropped)}, members={members}"); // dropped>0 with rx==0 => datagrams no live session opens (stale/foreign keys, replays, noise) or port not really forwarded; rx growing but clients see nothing => forward points elsewhere
-            _diag?.Invoke($"data-link: rx={Interlocked.Read(ref _linkRx)} relayed={Interlocked.Read(ref _linkRelayed)} dropped={Interlocked.Read(ref _linkDropped)}");
+            _diag?.Invoke($"data-link: rx={Interlocked.Read(ref _linkRx)} relayed={Interlocked.Read(ref _linkRelayed)} dropped={Interlocked.Read(ref _linkDropped)}"
+                + $" (open-failed={Interlocked.Read(ref _linkOpenFailed)} spoofed={Interlocked.Read(ref _linkSpoofed)} queue={Interlocked.Read(ref _linkQueueDropped)} relay-failed={Interlocked.Read(ref _linkRelayFailed)})"); // #631: dropped= is the sum; the four stages name WHERE the relay path lost frames
         }
     }
 
@@ -1317,7 +1337,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     {
         var member = session.Member;
         var raw = client.GetStream();
-        var link = new DataLink(session, client, raw, () => Interlocked.Increment(ref _linkDropped));
+        var link = new DataLink(session, client, raw, () => { Interlocked.Increment(ref _linkQueueDropped); Interlocked.Increment(ref _linkDropped); }); // #631: a send-queue eviction is its own stage; the sum keeps dropped= whole
         DataLink? old = null; bool bound = false;
         lock (_gate)
         {
@@ -1350,6 +1370,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 Touch(member); // link traffic proves liveness like control frames do (#433)
                 if (!session.TryOpenLink(frame, out var env)) // the bound session's link key — no trial on a link
                 {
+                    Interlocked.Increment(ref _linkOpenFailed); // #631: a stale rekey generation, a replay or a closed session — the server's receive/drain stage
                     Interlocked.Increment(ref _linkDropped);
                     continue;
                 }
@@ -1357,7 +1378,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 Interlocked.Increment(ref _linkRx);
                 if (Identity.Display(env.SrcId) != member.NodeIdHex)
                 {
-                    Interlocked.Increment(ref _linkDropped); // anti-spoof: a link speaks only for its bound node
+                    Interlocked.Increment(ref _linkSpoofed); // #631: anti-spoof — a link speaks only for its bound node
+                    Interlocked.Increment(ref _linkDropped);
                     continue;
                 }
 
@@ -1372,7 +1394,11 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                     AccountExitTraffic(env.SrcId, env.DstId, frame.Length);
                     _traffic?.Tap(env.SrcId, env.DstId, frame.Length); // task 07 additive ledger tap — same attribution as the UDP path; allocation-free, after RelayTo, never spanning it
                 }
-                else { Interlocked.Increment(ref _linkDropped); } // counted, not logged per frame — the minute `dropped=` heartbeat shows it
+                else
+                {
+                    Interlocked.Increment(ref _linkRelayFailed); // #631: no route / session closed / the destination's own link down at relay time
+                    Interlocked.Increment(ref _linkDropped);
+                } // counted, not logged per frame — the minute `dropped=` heartbeat shows it
             }
         }
         catch (InvalidDataException e) { _diag?.Invoke($"data-link: {remote} protocol error — {e.Message}"); }

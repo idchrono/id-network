@@ -14,12 +14,17 @@ internal sealed class DataLinkConn
     private readonly TcpClient _client;
     private readonly Channel<byte[]> _queue;
     private int _closed;
+    private long _queued; // #631 gauge: frames sitting in the send queue right now — the stall/backpressure evidence the drop counters cannot give (a full queue with drops is overflow; a deep queue with none is a stalled writer / kernel backpressure)
 
     public Stream Raw { get; }
 
     /// <summary>The link plane of the session this link was opened for (plan per-client-keys): link-c2s seals what we
     /// send on it, link-s2c opens what the server relays to us over it.</summary>
     public DatagramPlane Plane { get; }
+
+    /// <summary>#631 stage visibility: frames queued for the socket right now (best-effort gauge — decremented once
+    /// per frame, by its eviction or by the writer's read).</summary>
+    internal long QueuedFrames => Interlocked.Read(ref _queued);
 
     public DataLinkConn(TcpClient client, Stream raw, DatagramPlane plane, Action onDropped)
     {
@@ -28,11 +33,20 @@ internal sealed class DataLinkConn
         Plane = plane;
         _queue = Channel.CreateBounded<byte[]>(
             new BoundedChannelOptions(QueueCapacity) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true },
-            _ => onDropped());
+            _ => { Interlocked.Decrement(ref _queued); onDropped(); }); // the evicted oldest frame leaves the queue — gauge first, then the drop counter
     }
 
     /// <summary>Never blocks: a full queue evicts its oldest frame. False once the link is closed.</summary>
-    public bool TryEnqueue(byte[] datagram) => Volatile.Read(ref _closed) == 0 && _queue.Writer.TryWrite(datagram);
+    public bool TryEnqueue(byte[] datagram)
+    {
+        if (Volatile.Read(ref _closed) != 0 || !_queue.Writer.TryWrite(datagram))
+        {
+            return false;
+        }
+
+        Interlocked.Increment(ref _queued);
+        return true;
+    }
 
     /// <summary>The single writer: drains the queue onto the socket until the link closes or a write fails.</summary>
     public async Task WriterAsync()
@@ -41,6 +55,7 @@ internal sealed class DataLinkConn
         {
             await foreach (var d in _queue.Reader.ReadAllAsync().ConfigureAwait(false))
             {
+                Interlocked.Decrement(ref _queued); // the frame left the queue — what follows is the socket's business (a stalled write here is backpressure, never a drop)
                 await DataLinkFraming.WriteAsync(Raw, d, CancellationToken.None).ConfigureAwait(false); // a stalled write is unblocked by Close disposing the socket
             }
         }
@@ -81,6 +96,10 @@ internal sealed class DataLinkPump(MeshNodeContext ctx, Func<byte[], DataLinkCon
 
     /// <summary>Whether the TCP data-link is currently connected and accepted.</summary>
     internal bool IsUp => _link is not null;
+
+    /// <summary>#631 stage visibility: frames sitting in the live link's send queue right now (0 while down) — the
+    /// send→socket boundary's depth, the evidence between "queue overflow dropped it" and "the kernel stalled it".</summary>
+    internal long LinkQueuedFrames => _link?.QueuedFrames ?? 0;
 
     /// <summary>Budget for dial + DataLinkHello + DataLinkAccepted on one link attempt.</summary>
     private static readonly TimeSpan DataLinkOpenTimeout = TimeSpan.FromSeconds(10);
@@ -217,7 +236,7 @@ internal sealed class DataLinkPump(MeshNodeContext ctx, Func<byte[], DataLinkCon
                     throw new DataLinkRefusedException();
                 }
 
-                return new DataLinkConn(client, raw, plane, _ctx.Stats.DropDataLink);
+                return new DataLinkConn(client, raw, plane, _ctx.Stats.DropDataLinkQueue); // #631: a send-queue eviction is its own drop stage — the down-link counter stays about the link state
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {

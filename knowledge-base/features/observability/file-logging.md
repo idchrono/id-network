@@ -4,7 +4,7 @@ title: Log storage + incident analysis (client & server)
 description: Leveled logging on a Serilog engine persisted into SQLite (<data|config>/idnet.db, 7-day retention) on the server and desktop clients, live level control, the /api/logs query/download/clean/archive routes and the shared LogConsole.
 tags: [logging, observability, web-ui, diagnostics]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-28T05:21:34+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-29T22:25:00+05:00 }
 ---
 
 # Purpose
@@ -60,14 +60,15 @@ lowercase name. What lands where:
   stdout/stderr, so **journald holds no debug lines** — read them from the Logs UI or the database. `--log-level warn`
   also drops info from the mirror.
 * **Repeating debug lines are throttled** (`DiagThrottle`): one line per message kind per **30 s**; the next emitted
-  line of that kind carries ` (+N suppressed)`. Covers tun packet-handler / UDP-receive / data-link handler faults,
+  line of that kind carries ` (+N suppressed)`. Covers tun packet-handler / UDP-receive / data-link handler faults, the
+  unopenable data-link frame drop line (`tcp: data-link frame not openable under any live session key — dropped …`),
   DNS handle/malformed/upstream-failed/DoH-forward/SERVFAIL lines and `DohClient` errors.
 * **Per-packet / per-query lines are gone** (they flooded storage at debug): the MeshNode `{type} -> {peer}: direct
   to … / relay via …` route lines, `no such peer in directory`, `no exit nodes in the mesh`, `failed auth/replay`,
   the tun DNS-drop line, the server's `relay dropped — no destination`, and the DNS per-query `-> upstream` /
   `-> <ip>|NXDOMAIN` / `-> DoH` answers. Their counters still count: the client's minute heartbeat reads
-  `stats: udp tx=… rx=…[, link tx=… rx=… up|down], peers=…, control=up|down, transport=udp|tcp, drops no-peer=N
-  no-exit=N auth-failed=N spoofed=N data-link=N`; the server's minute diag keeps its `dropped=` counters.
+  `stats: udp tx=… rx=…[, link tx=… rx=… q=… up|down], peers=…, control=up|down, transport=udp|tcp, drops no-peer=N
+  no-exit=N auth-failed=N spoofed=N data-link=N link-queue=N link-rx=N`; the server's minute diag keeps its `dropped=` counters.
 
 ## Current stage — the server ships quiet
 
