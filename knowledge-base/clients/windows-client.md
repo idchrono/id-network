@@ -4,7 +4,7 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T04:08:49+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-29T03:25:00+05:00 }
 ---
 
 # Windows client (`idnet-client-win`) — architecture
@@ -289,8 +289,10 @@ join page's "Open in idnet app" button works; `-Remove` unregisters.
   dropped a healthy control link 1.5 s later). The monitor now rides the documented contract: IP Helper calls the callback on
   its own threads, `CancelMibChangeNotify2` stops it — and WAITS for running callbacks, so `Dispose` is never called from
   inside one. Pinned by `WinNetworkMonitorTests` (Windows-only: an armed monitor idles under 250 ms CPU per 1 s window;
-  `Dispose` is idempotent; the default-route filter runs on any OS) and by the class's row in
-  `WinNetConfigTests.Every_System_PInvoke_Resolves_To_A_Real_Export`. The Wi-Fi-switch handover stays the on-host manual check.
+  `Dispose` is idempotent) and by the class's row in `WinPInvokeExportTests.Every_System_PInvoke_Resolves_To_A_Real_Export`
+  (the Client.Windows half of the export check — the Core-owned types' rows are checked in IdNet.Core.Tests'
+  `WinNetConfigTests`); the default-route row filter (`WinNetConfig.IsDefaultRouteChange`) is Core's code and its
+  tests run on any OS in IdNet.Core.Tests' `WinNetConfigRowFilterTests`. The Wi-Fi-switch handover stays the on-host manual check.
 
 ## MVP limits
 

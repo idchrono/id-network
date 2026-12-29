@@ -12,7 +12,7 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>Spec #378 on desktop: the built-in official feed as an update source end to end. The release-signing seed
-/// is never committed, so every test swaps <see cref="UpdateFeeds.ReleasePublicKeyHexOverride"/> for the shared test
+/// is never committed, so every test swaps <see cref="UpdateTestSupport.UseTestReleaseKey"/> for the shared test
 /// key pair — the same value the whole suite stands up — and signs the official-feed manifests with its seed; the
 /// verification path exercised here (VerifyOffer's signature layer against <see cref="UpdateFeeds.ReleasePublicKeyHex"/>) is
 /// byte-for-byte the one the built-in key runs.
@@ -103,7 +103,7 @@ public class OfficialFeedUpdateTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Official_Feed_Offer_Lands_Verifies_Against_The_Feed_Key_And_Installs_Unattended()
     {
-        UpdateFeeds.ReleasePublicKeyHexOverride = TestManifests.PinnedHex; // the release seed never ships — the shared test pair stands in for it
+        UpdateTestSupport.UseTestReleaseKey(TestManifests.PinnedHex); // the release seed never ships — the shared test pair stands in for it
         var payload = new byte[300_000]; // larger than one read buffer — the streamed hash crosses chunk boundaries
         new Random(42).NextBytes(payload);
 
@@ -158,7 +158,7 @@ public class OfficialFeedUpdateTests
     [InlineData("foreign", "does not verify")]
     public async Task The_Official_Feed_Rejects_A_Broken_Or_Foreign_Signature_Naming_The_Cause_And_Downloads_Nothing(string kind, string needle)
     {
-        UpdateFeeds.ReleasePublicKeyHexOverride = TestManifests.PinnedHex;
+        UpdateTestSupport.UseTestReleaseKey(TestManifests.PinnedHex);
         var payload = new byte[1024];
         new Random(7).NextBytes(payload);
         using var stub = new ReleaseStub(new Dictionary<string, byte[]>
@@ -243,7 +243,7 @@ public class OfficialFeedUpdateTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Linux_Arm64_Machine_Finds_No_Artifact_On_The_Official_Feed_And_Records_The_No_Artifact_Outcome()
     {
-        UpdateFeeds.ReleasePublicKeyHexOverride = TestManifests.PinnedHex;
+        UpdateTestSupport.UseTestReleaseKey(TestManifests.PinnedHex);
         // The four canonical artifacts the CI tool signs — linux-arm64 is out of the release by decision (#378).
         var manifestJson = OfficialManifestJson(Newer, "https://github.com/idchrono/id-network",
             ("linux-x64", "idnet-client-linux-x64", new string('a', 64), 1),

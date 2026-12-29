@@ -1,7 +1,6 @@
 using System.Net;
 using System.Runtime.InteropServices;
 using Xunit;
-using IdNet.Client.Windows;
 using IdNet.Core.Net;
 using IdNet.Core.Tun;
 
@@ -10,7 +9,10 @@ namespace IdNet.Tests;
 /// <summary>The Windows routing computation (IP Helper rows) — verified off-Windows by asserting the pure route lists,
 /// since the real iphlpapi.dll calls are Win32-only. The full-tunnel design is the /1 default split on the Wintun LUID
 /// plus a per-server escape out the physical gateway and LAN-bypass routes (Windows has no SO_MARK/fwmark for
-/// loop-avoidance — same reason as macOS, different API).</summary>
+/// loop-avoidance — same reason as macOS, different API). Spec #624: these are tests of <c>IdNet.Core</c>'s own
+/// <see cref="WinNetConfig"/> code, so they live here (ownership by where the code lives) — the two
+/// <see cref="IdNet.Client.Windows"/> types of the export check
+/// (<c>ServiceRuntime</c>, <c>WinNetworkMonitor</c>) stayed behind in IdNet.Client.Windows.Tests.</summary>
 public class WinNetConfigTests
 {
     private static readonly NetLuid Tun = new() { LowPart = 10 }; // arbitrary LUIDs: the pure functions only compare them
@@ -173,12 +175,12 @@ public class WinNetConfigTests
 
     // Export names are case-sensitive: a typo ("UnicastIPAddress" vs "UnicastIpAddress") only surfaces as an
     // EntryPointNotFoundException mid-connect. System DLLs only — wintun.dll is not in the test output.
+    // The IdNet.Client.Windows types (ServiceRuntime, WinNetworkMonitor) are checked by the matching test in
+    // IdNet.Client.Windows.Tests — their code lives there, so that is where they are verified.
     [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData(typeof(WinNetConfig))]
     [InlineData(typeof(WinTun))]
     [InlineData(typeof(WinDnsOverride))] // safe to pin since plan windows-exit-rules-dns-observation task 03: the dead SetCurrentAddressEntries import (absent from Win11 24H2+ iphlpapi) is gone — only documented exports remain
-    [InlineData(typeof(ServiceRuntime))] // plan windows-client-real-service: the SCM trio (StartServiceCtrlDispatcherW / RegisterServiceCtrlHandlerExW / SetServiceStatus)
-    [InlineData(typeof(WinNetworkMonitor))] // #407: NotifyRouteChange2 / CancelMibChangeNotify2 (the old NotifyRouteChangeCancel import was never an export)
     public void Every_System_PInvoke_Resolves_To_A_Real_Export(Type owner)
     {
         if (!OperatingSystem.IsWindows())

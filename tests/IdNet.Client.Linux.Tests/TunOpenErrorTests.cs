@@ -3,31 +3,13 @@ using IdNet.Core.Tun;
 
 namespace IdNet.Tests;
 
-/// <summary>The errno→hint map behind LinuxTun's open/TUNSETIFF failures: on a host without the tun module the
-/// device node is missing (ENOENT), so the operator must be pointed at <c>modprobe tun</c>, not at root/capset —
-/// the regression this guards is the old hardcoded "need root/CAP_NET_ADMIN?" open-failure message. Opening a
-/// genuinely missing /dev/net/tun needs a module-less host, so that end-to-end case is a manual check.</summary>
+/// <summary>The end-to-end half of the Linux TUN open-failure message: the message a real <c>CreateTun</c> throws is
+/// the errno-translated hint alone — the old blanket "(run as root or grant CAP_NET_ADMIN)" suffix must be gone. The
+/// errno→hint map itself (<c>LinuxTun.Describe</c>) is Core's code and its tests live in IdNet.Core.Tests'
+/// <c>LinuxTunDescribeTests</c> — spec #624's ownership-by-where-the-code-lives move. Opening a genuinely missing
+/// /dev/net/tun needs a module-less host, so that end-to-end case is a manual check.</summary>
 public class TunOpenErrorTests
 {
-    [Theory(Timeout = TestTimeouts.DefaultMs)]
-    [InlineData(2)]   // ENOENT — /dev/net/tun node absent: module (and with it the node) never loaded
-    [InlineData(19)]  // ENODEV — module present once but not loaded
-    public void MissingDeviceOrModule_PointsAtModprobeTun_NotRoot(int errno)
-    {
-        var msg = LinuxTun.Describe(errno);
-
-        Assert.Contains("modprobe tun", msg);
-        Assert.DoesNotContain("root", msg);
-    }
-
-    [Theory(Timeout = TestTimeouts.DefaultMs)]
-    [InlineData(1, "root")]         // EPERM — no privilege for the TUN ioctl
-    [InlineData(13, "permission")]  // EACCES — device node mode denies access
-    public void PermissionErrno_StillNamesItsCause(int errno, string expected)
-    {
-        Assert.Contains(expected, LinuxTun.Describe(errno));
-    }
-
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void CreateTun_ReportsTheErrnoTranslatedHint_NotTheBlanketRootSuffix()
     {

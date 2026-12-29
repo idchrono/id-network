@@ -10,7 +10,7 @@ namespace IdNet.Tests;
 /// the one UpdateFlow applies since spec #461: <see cref="UpdateFeeds.ReleasePublicKeyHex"/>, no announcement. (UpdateFlow.cs itself is
 /// Android-bound and cannot be linked into the host runner; its Droid compile is verified by the build, and the
 /// selection/verification decisions it makes all live here.) The release-signing seed is never committed, so the
-/// suite's shared test key pair stands in for it via <see cref="UpdateFeeds.ReleasePublicKeyHexOverride"/>.</summary>
+/// suite's shared test key pair stands in for it via <see cref="UpdateTestSupport.UseTestReleaseKey"/>.</summary>
 public class ApkUpdateOfficialFeedTests
 {
     private const string Current = "2026.01.01.000000"; // pinned current stamp: deterministic no matter how this build was stamped
@@ -45,7 +45,7 @@ public class ApkUpdateOfficialFeedTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Official_Feed_Offer_Selects_The_Apk_With_Its_Carried_Url_And_Verifies_Against_The_Release_Key()
     {
-        UpdateFeeds.ReleasePublicKeyHexOverride = TestManifests.PinnedHex; // the release seed never ships — the shared test pair stands in
+        UpdateTestSupport.UseTestReleaseKey(TestManifests.PinnedHex); // the release seed never ships — the shared test pair stands in
         const string sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         var json = UpdateSigning.Sign(BuildManifest(Newer, sha), TestManifests.Seed).ToJson();
 
@@ -66,7 +66,7 @@ public class ApkUpdateOfficialFeedTests
     [InlineData("foreign", "does not verify")]
     public void The_Official_Feed_Rejects_A_Broken_Or_Foreign_Signature_On_Android_Naming_The_Cause(string kind, string needle)
     {
-        UpdateFeeds.ReleasePublicKeyHexOverride = TestManifests.PinnedHex;
+        UpdateTestSupport.UseTestReleaseKey(TestManifests.PinnedHex);
         const string sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
         var manifest = BuildManifest(Newer, sha);
         var json = kind switch
@@ -90,7 +90,7 @@ public class ApkUpdateOfficialFeedTests
     public void A_Manifest_Without_Url_Fields_Keeps_The_Join_Fallback_For_The_Apk()
     {
         // The selection's join {root}/{version}/{file} stays for artifacts without an absolute Url; the release key still decides.
-        UpdateFeeds.ReleasePublicKeyHexOverride = TestManifests.PinnedHex; // stand in for the never-shipped release seed, as every sibling here does — the suite links no module initializer for this assembly, so the test must not ride on another test's ordering
+        UpdateTestSupport.UseTestReleaseKey(TestManifests.PinnedHex); // stand in for the never-shipped release seed, as every sibling here does — the suite links no module initializer for this assembly, so the test must not ride on another test's ordering
         const string sha = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
         var json = UpdateSigning.Sign(BuildManifest(Newer, sha, withUrl: false), TestManifests.Seed).ToJson();
 

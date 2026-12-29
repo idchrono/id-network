@@ -4,7 +4,7 @@ title: Windows adapter-DNS override (system DNS redirection)
 description: 'Windows system-DNS redirection: every up DNS-carrying adapter pointed at the resolver''s loopback address via Set-DnsClientServerAddress, with a :53 bind-fallback chain, per-adapter snapshot/restore and crash recovery — a restore that fails because its adapter is absent stays pending in the state file, keyed by interface GUID, and is retried until it lands.'
 tags: [core, net, dns, windows]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T04:08:49+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-29T03:25:00+05:00 }
 ---
 
 # Purpose
@@ -38,4 +38,4 @@ When the observation wish is ON (≥1 enabled `domain` row — the observe flag 
 
 - Feeds [exit-node domain routing](../exit-routing/exit-node-domain-routing.md) (the observation pipeline); installed by the Engine only while a live DoH resolver exists (`SetupDnsRedirect(port, serverAddress)`).
 - Remaining documented gaps: **mid-session adapter churn** — an adapter appearing after install (Wi-Fi off→on, dongles) keeps its own DNS until the next connect/re-setup (timer re-enumeration deferred; same class as the old "egress changes mid-session" gap); a user manually squatting the `127.0.0.54..58` range loses observation on it (logged at selection); localized-Windows alias adds can fail (loud, above).
-- Pure data (state shape + invalid-record handling, marker detection, server-list parsing, union ordering, subkey resolution, powershell/netsh command lines, the whole bind chain on a faked probe + exec) is asserted off-Windows by `WinDnsOverrideTests` / `ClientDnsModesTests`; the live flows keep their Windows gate (it IS the contract) but run entirely on seams when tested — no test ever touches a real adapter, binds :53, or runs netsh. `Every_System_PInvoke_Resolves_To_A_Real_Export` pins the iphlpapi imports against the real DLL — the GUID→index pair (`ConvertInterfaceGuidToLuid` / `ConvertInterfaceLuidToIndex`) included (the check that would have caught the deleted v1 export).
+- Pure data (state shape + invalid-record handling, marker detection, server-list parsing, union ordering, subkey resolution, powershell/netsh command lines, the whole bind chain on a faked probe + exec) is asserted off-Windows by `WinDnsOverrideTests` (IdNet.Core.Tests — the override is Core's code) / `ClientDnsModesTests`; the live flows keep their Windows gate (it IS the contract) but run entirely on seams when tested — no test ever touches a real adapter, binds :53, or runs netsh. `Every_System_PInvoke_Resolves_To_A_Real_Export` pins the iphlpapi imports against the real DLL — the GUID→index pair (`ConvertInterfaceGuidToLuid` / `ConvertInterfaceLuidToIndex`) included (the check that would have caught the deleted v1 export); the override's row is checked there, beside the other Core-owned types (the two Client.Windows types' rows live in `WinPInvokeExportTests`).

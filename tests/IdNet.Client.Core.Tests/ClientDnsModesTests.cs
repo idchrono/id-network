@@ -15,19 +15,14 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>Plan dns-two-mode-unification: machine-wide DNS egress (dns-forwarding | system, default system — a routing
-/// setting, not a profile field). Settings tolerance, the DohClient pinning seam (recursion guard), no-plaintext-fallback, the
+/// setting, not a profile field). Settings tolerance, the DohClient pinning seam (recursion guard), the
 /// provider-route owner, the local-exit exclusion, and the Engine's two-mode matrix end-to-end against a real
-/// CoordinationServer behind a recording platform (no root needed). The store itself is covered by RoutingSettingsTests.</summary>
+/// CoordinationServer behind a recording platform (no root needed). The store itself is covered by RoutingSettingsTests;
+/// the DnsServer no-plaintext-fallback case is a Core-code test and lives in IdNet.Core.Tests'
+/// <c>DohFailureServfailTests</c> (spec #624's ownership-by-where-the-code-lives move).</summary>
 [Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public sealed class ClientDnsModesTests
 {
-    private const string DohUrl = "https://doh.test/dns-query";
-
-    /// <summary>One-provider forwarder around a pre-built client (plan dns-doh-failover-cache): the factory hands
-    /// out the scripted client; the forwarder (and through it the DnsServer) owns and disposes it.</summary>
-    private static DnsForwarder Single(string url, DohClient client) =>
-        new([new DnsForwarder.Provider(url)], null, (p, d) => client);
-
     // ---- settings -------------------------------------------------------------------------------------------------------
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
@@ -78,21 +73,8 @@ public sealed class ClientDnsModesTests
         Assert.Equal(ClientDnsMode.DnsForwarding, ClientDnsModes.Default); // #352: the fixed mode — the choice is retired, the constant only feeds the tolerant parses
     }
 
-    // ---- DnsServer: no plaintext fallback ---------------------------------------------------------------------------------
-
-    [Fact(Timeout = TestTimeouts.DefaultMs)]
-    public async Task Doh_Failure_Is_Servfail()
-    {
-        var handler = new Scripted(_ => new HttpResponseMessage(HttpStatusCode.BadGateway));
-        var doh = new DohClient("https://doh.test/dns-query", TimeSpan.FromSeconds(1), retries: 0, useSocketMark: false, diag: null, handler);
-        await using var dns = new DnsServer(new InMemoryNetworkRegistry(), port: 0, forwardMode: DnsServer.ForwardMode.Doh, forwarder: Single(DohUrl, doh), bind: IPAddress.Loopback);
-        dns.Start();
-
-        var (rcode, _) = await QueryAsync(dns.Port, "example.com");
-        Assert.Equal(DnsWire.RcodeServFail, rcode);
-        Assert.Equal(1, dns.Counters.Failed);
-        Assert.Equal(1, doh.Stats.ErrorCount); // visible in the UI error stats
-    }
+    // The DnsServer no-plaintext-fallback case (Doh_Failure_Is_Servfail) moved to IdNet.Core.Tests'
+    // DohFailureServfailTests — its subject is Core's DohClient/DnsForwarder/DnsServer chain (spec #624).
 
     // ---- DohClient pinning (recursion guard) ------------------------------------------------------------------------------
 
@@ -1701,11 +1683,6 @@ public sealed class ClientDnsModesTests
             var body = await request.Content!.ReadAsByteArrayAsync(ct);
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Answer(body)) };
         }
-    }
-
-    private sealed class Scripted(Func<HttpRequestMessage, HttpResponseMessage> next) : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) => Task.FromResult(next(request));
     }
 
     /// <summary>A one-request-per-connection plain-HTTP DoH provider on loopback — real sockets, so DohClient's ConnectCallback runs.</summary>

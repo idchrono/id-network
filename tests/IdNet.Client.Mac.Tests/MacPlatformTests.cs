@@ -726,9 +726,13 @@ public class MacPlatformTests
 
     /// <summary>A /etc/pf.conf as an older idnet build left it behind a killed app-mode session. Nothing writes this any more
     /// (issue #19: the relay terminates in userspace), so the doctor reads it as a stale run in either mode.</summary>
-    private const string StaleAppDirectConf = PfAppDirect.MarkerBegin + "\n" +
+    // The marker pair pinned verbatim from PfAppDirect (IdNet.Core) — this assembly cannot see its internals (spec #624),
+    // and the doctor's stale-block detection (MacProbe.HasAppDirectBlock, reached through RoutingProbe) matches exactly
+    // this text: if the production marker ever changes, the block below is no longer recognised, the doctor tests go red,
+    // and the fixture is updated with the marker — that is the reconciliation point.
+    private const string StaleAppDirectConf = "# idnet app direct begin — managed by the idnet client; do not edit between markers\n" +
         "pass in quick on utun7 route-to (lo0 127.0.0.1) inet proto tcp from 100.64.0.7/32 to ! 100.64.0.0/10 keep state\n" +
-        PfAppDirect.MarkerEnd + "\n";
+        "# idnet app direct end\n";
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Doctor_Flags_A_Leftover_App_Direct_Block_Outside_App_Mode()

@@ -1,43 +1,16 @@
-using System.Net;
 using IdNet.Client.App;
 using IdNet.Client.Platform;
-using IdNet.Core.Net;
 using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>Plan #177 task 07: the escape-refresh core and the network-change wiring. The route(8) / SCNetworkReachability
-/// calls themselves are macOS-only — what is pinned here is every decision made before and after them: the converge
-/// commands read off real <c>route -n get default</c> output (delete-then-add via the CURRENT physical gateway — never the
-/// poisoned server-IP lookup), the leave-it-alone answers, the burst-debouncing of OS events, and the host wiring that
-/// turns a burst into exactly one control re-dial.</summary>
+/// <summary>Plan #177 task 07: the escape-refresh network-change wiring. The route(8) / SCNetworkReachability
+/// calls themselves are macOS-only — what is pinned here is the burst-debouncing of OS events and the host wiring that
+/// turns a burst into exactly one control re-dial. The converge-command decisions <see cref="IdNet.Core.Net.MacNetConfig"/>
+/// makes around them (delete-then-add via the CURRENT physical gateway, the leave-it-alone answers) are Core-code tests
+/// and live in IdNet.Core.Tests' <c>MacNetConfigRefreshEscapeTests</c> — spec #624's ownership-by-where-the-code-lives move.</summary>
 public class MacEscapeRefreshTests
 {
-    // Real `route -n get default` shapes, indented exactly as route(8) prints them (the FM2 trim lesson: a leading-space match silently fails).
-    private const string DefaultViaEn0 = "route to: default\ndestination: default\n         mask: default\n        gateway: 192.168.1.5\n      interface: en0\n";
-    private const string DefaultViaUtun = "route to: default\ndestination: default\n         mask: default\n      interface: utun5\n";
-    private const string DefaultNoIpv4Gateway = "route to: default\ndestination: default\n         mask: default\n        gateway: link#8\n      interface: en0\n"; // route(8) prints a scrape like this when the default has no IPv4 gateway to name
-
-    [Fact(Timeout = TestTimeouts.DefaultMs)]
-    public void Refresh_Converges_The_Escape_Onto_The_Current_Physical_Gateway_Delete_Then_Add()
-    {
-        var server = IPAddress.Parse("203.0.113.10");
-        var cmds = MacNetConfig.RefreshEscapeCommands(DefaultViaEn0, server);
-
-        Assert.Equal(
-            [("route", "delete -host 203.0.113.10"), ("route", "add -host 203.0.113.10 192.168.1.5")],
-            cmds); // delete BEFORE add: converge over any stale line, same idiom as AddDirectRoute
-    }
-
-    [Fact(Timeout = TestTimeouts.DefaultMs)]
-    public void Refresh_Leaves_The_Escape_Alone_When_The_Default_Route_Is_Not_A_Usable_Physical_Line()
-    {
-        var server = IPAddress.Parse("203.0.113.10");
-        Assert.Empty(MacNetConfig.RefreshEscapeCommands(DefaultViaUtun, server)); // a utun answer would install the loop we are repairing
-        Assert.Empty(MacNetConfig.RefreshEscapeCommands(DefaultNoIpv4Gateway, server)); // no IPv4 gateway to point at — the old line stays
-        Assert.Empty(MacNetConfig.RefreshEscapeCommands("", server)); // no route fields at all
-    }
-
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Burst_Of_Network_Events_Fires_One_Notification_After_The_Quiet_Window()
     {
