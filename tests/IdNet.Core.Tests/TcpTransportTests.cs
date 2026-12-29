@@ -12,7 +12,10 @@ namespace IdNet.Tests;
 /// the non-blocking drop-oldest send queue, and <see cref="MemberSnapshot.Transport"/>.</summary>
 public class TcpTransportTests
 {
-    private static readonly TimeSpan Short = TimeSpan.FromSeconds(5);
+    // Issue #628: the in-process relay/accept/close outcomes these waits bound are sampled against a loaded host —
+    // a full-suite run's thread-pool contention held a relayed frame past the old 5 s once. The budget only bounds how
+    // long a real defect may take to surface; the test ceilings below outlast it.
+    private static readonly TimeSpan Short = TimeSpan.FromSeconds(20);
 
     private sealed class Raw(RawControlConn conn, Registered reg, KeyPair kp) : IDisposable
     {
@@ -138,7 +141,7 @@ public class TcpTransportTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Registered_Carries_A_Fresh_DataToken_Per_Registration()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
 
         using var a = await RegisterAsync(fx, cts.Token);
@@ -152,7 +155,7 @@ public class TcpTransportTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Good_Hello_Is_Accepted_And_Transport_Flips_To_Tcp_And_Back()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         using var a = await RegisterAsync(fx, cts.Token);
         Assert.Equal("udp", TransportOf(fx, a));
@@ -171,7 +174,7 @@ public class TcpTransportTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Wrong_Token_And_Unknown_Node_Are_Refused()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         using var a = await RegisterAsync(fx, cts.Token);
 
@@ -188,7 +191,7 @@ public class TcpTransportTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Hello_Under_A_Wrong_Key_Is_Closed_Silently()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         using var a = await RegisterAsync(fx, cts.Token);
 
@@ -205,7 +208,7 @@ public class TcpTransportTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Foreign_Token_Under_Another_Session_Is_Closed_Silently()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         using var a = await RegisterAsync(fx, cts.Token);
         using var b = await RegisterAsync(fx, cts.Token);
@@ -225,7 +228,7 @@ public class TcpTransportTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Replayed_Hello_Is_Closed_Silently()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         using var a = await RegisterAsync(fx, cts.Token);
 
@@ -259,7 +262,7 @@ public class TcpTransportTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Oversized_Hello_Under_The_Right_Key_Is_Closed_Silently()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         using var a = await RegisterAsync(fx, cts.Token);
 
@@ -277,7 +280,7 @@ public class TcpTransportTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Link_Is_Bound_To_Its_Session_And_Closes_With_It()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         var (cfg, kp) = fx.Mint();
         var serverPub = Convert.FromHexString(cfg.ServerPubHex);
@@ -295,7 +298,7 @@ public class TcpTransportTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Stale_Token_From_A_Previous_Registration_Is_Refused()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         var (cfg, kp) = fx.Mint();
         var serverPub = Convert.FromHexString(cfg.ServerPubHex);
@@ -314,7 +317,7 @@ public class TcpTransportTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Hello_After_Register_On_The_Same_Connection_Closes_It()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         using var a = await RegisterAsync(fx, cts.Token);
 
@@ -330,7 +333,7 @@ public class TcpTransportTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Frames_Relay_From_Link_To_Udp_And_From_Udp_To_Link()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         using var a = await RegisterAsync(fx, cts.Token); // tcp member
         using var b = await RegisterAsync(fx, cts.Token); // udp member
@@ -355,7 +358,7 @@ public class TcpTransportTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Link_To_Link_Relay_Works()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         using var a = await RegisterAsync(fx, cts.Token);
         using var b = await RegisterAsync(fx, cts.Token);
@@ -374,7 +377,7 @@ public class TcpTransportTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Udp_Keyed_Frame_On_A_Link_Is_Dropped()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         using var a = await RegisterAsync(fx, cts.Token);
         using var b = await RegisterAsync(fx, cts.Token);
@@ -390,7 +393,7 @@ public class TcpTransportTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Spoofed_SrcId_On_A_Link_Is_Dropped()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         using var a = await RegisterAsync(fx, cts.Token);
         using var b = await RegisterAsync(fx, cts.Token);
@@ -409,7 +412,7 @@ public class TcpTransportTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Stalled_Link_Consumer_Does_Not_Block_Relay_To_Others()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60)); // the 10k-frame flood + a widened relay wait must both fit
         await using var fx = MeshServerFixture.Create();
         using var a = await RegisterAsync(fx, cts.Token); // sender, tcp
         using var b = await RegisterAsync(fx, cts.Token); // healthy receiver, udp

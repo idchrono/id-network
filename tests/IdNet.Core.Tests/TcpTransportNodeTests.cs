@@ -202,7 +202,11 @@ public class TcpTransportNodeTests
         await using var fx2 = MeshServerFixture.Create(networks, clients, serverKey, tcpPort: tcpPort, udpPort: udpPort);
 
         // Re-registration hands out new tokens; both nodes must re-open their links with them, with no user action.
-        await ControlClient.WaitUntilAsync(() => TransportOf(fx2, a) == "tcp" && TransportOf(fx2, b) == "tcp" && a.DataLinkUp && b.DataLinkUp, cts.Token, 20_000);
+        // Issue #628: 35 s (37 s ceiling, inside the 45 s cts) — the chain below (control re-dial ladder → fresh
+        // token → data-link open, which itself carries the product's 10 s timeout) rides the runner's thread pool
+        // end to end, and a full-suite run's contention can stretch it past the old 20 s (22 s) ceiling once; the
+        // budget only bounds how long a real defect takes to surface.
+        await ControlClient.WaitUntilAsync(() => TransportOf(fx2, a) == "tcp" && TransportOf(fx2, b) == "tcp" && a.DataLinkUp && b.DataLinkUp, cts.Token, 35_000);
         await DeliverAsync(wa, b, wb, "after-restart-a-to-b");
         await DeliverAsync(wb, a, wa, "after-restart-b-to-a");
         Assert.Equal(0, a.UdpFramesSent);

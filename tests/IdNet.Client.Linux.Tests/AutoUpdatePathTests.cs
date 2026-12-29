@@ -20,7 +20,12 @@ namespace IdNet.Tests;
 /// step to AppLog; with it OFF nothing moves. A hash mismatch under auto mode lands in Error state + log without touching the
 /// tunnel or exiting. The update path writes no reconnect flag at all (plan client-desired-state-reconnect): restart restoration
 /// is desired state's job, asserted here on the persisted settings file. Same fixture style as UpdateWebApiTests: seamed
-/// LinuxPlatform (throwaway exe, no systemctl probe, recorded restart) + loopback HttpListener.</summary>
+/// LinuxPlatform (throwaway exe, no systemctl probe, recorded restart) + loopback HttpListener.
+/// [Collection("engine-shared")]: these tests assert on the process-wide AppLog ring (LogBaseline/NewLogLines diff it),
+/// and the lane's level-movers flip the process-wide MinimumLevel to Error mid-run — which drops an Info/Warn line at the
+/// ring gate before this class can diff it (issue #628's Hash_Mismatch flake). Serialized with them so the ring this class
+/// reads is never gated out from under it (spec #617 split; xUnit allows one collection per class).</summary>
+[Collection("engine-shared")]
 public class AutoUpdatePathTests
 {
     private const string Newer = "2099.12.31.235959"; // strictly newer than any real stamp and the dev fallback (AppVersion.Compare)
@@ -81,18 +86,38 @@ public class AutoUpdatePathTests
     /// <summary>Loopback HttpListener standing in for the server's public /downloads endpoint (same fixture as UpdateWebApiTests).</summary>
     private sealed class DownloadStub : IDisposable
     {
-        private readonly HttpListener _listener = new();
+        private readonly HttpListener _listener;
         public string BaseUrl { get; }
 
         public DownloadStub(Func<string, (int Status, byte[]? Body)> handler)
         {
-            var l = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0); // ephemeral port reservation
-            l.Start();
-            var port = ((IPEndPoint)l.LocalEndpoint).Port;
-            l.Stop();
-            BaseUrl = $"http://127.0.0.1:{port}/downloads/";
-            _listener.Prefixes.Add($"http://127.0.0.1:{port}/");
-            _listener.Start();
+            // Reserve an OS-assigned ephemeral port and bind the listener — retrying while a PARALLEL test's
+            // reservation wins the port in the gap between this reservation's release and the bind (the
+            // "Address already in use" HttpListenerException the suite's loaded runs reported, issue #628). Each
+            // attempt reserves a fresh port; the bound keeps a genuinely exhausted range from looping forever.
+            HttpListener listener;
+            for (var attempt = 0; ; attempt++)
+            {
+                var l = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0); // ephemeral port reservation
+                l.Start();
+                var port = ((IPEndPoint)l.LocalEndpoint).Port;
+                l.Stop();
+                var candidate = new HttpListener();
+                candidate.Prefixes.Add($"http://127.0.0.1:{port}/");
+                try
+                {
+                    candidate.Start();
+                    listener = candidate;
+                    BaseUrl = $"http://127.0.0.1:{port}/downloads/";
+                    break;
+                }
+                catch (HttpListenerException) when (attempt < 9)
+                {
+                    candidate.Close(); // the gap was taken — reserve a fresh port and try again
+                }
+            }
+
+            _listener = listener;
             _ = Task.Run(async () =>
             {
                 while (_listener.IsListening)
@@ -238,7 +263,11 @@ public class AutoUpdatePathTests
         await fx.SeedOfferAsync(server.BaseUrl, bogus);
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        await ControlClient.WaitUntilAsync(() => fx.App.Updates.State == UpdateService.Status.Error, cts.Token); // the unattended run noticed and settled into Error…
+        // Issue #628: the pipeline wait rides a 20 s outcome budget (Beat(1000) + the load floor = 22 s, inside this
+        // test's own 30 s cts) — the unattended run (offer lands → download from the stub → hash → Error) is pure
+        // thread-pool work, and a loaded run's contention held it past the shared 5 s default (7 s ceiling) once; the
+        // budget only bounds how long a real regression takes to surface, and the cts still caps the whole test.
+        await ControlClient.WaitUntilAsync(() => fx.App.Updates.State == UpdateService.Status.Error, cts.Token, 20_000); // the unattended run noticed and settled into Error…
 
         Assert.Contains("mismatch", fx.App.Updates.Error); // …with the actionable reason (expected vs got + manual fallback)
         var lines = NewLogLines(baseline);
@@ -492,11 +521,16 @@ public class AutoUpdatePathTests
 
         var baseline = LogBaseline();
         await fx.SeedOfferAsync(server.BaseUrl, Sha(payload)); // auto OFF while the offer lands — it just stands
-        fx.App.UpdateSettings.SetAutoUpdate(true);             // then auto-update is on
 
         var press = web.PostAsync("/api/update/download");     // the operator presses Download: the press holds the apply gate…
         await serving.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        var check = await web.PostAsync("/api/update/check");  // …when the offer lands again with auto-update on
+        // …and only THEN does auto-update turn on (issue #628): the app's start-of-life check loop lands the offer
+        // through the fixture's seam whenever the thread pool gets to it — under a loaded run that landing can arrive
+        // after SeedOffer and kick the unattended pipeline while the gate still stands free. With auto OFF until the
+        // press holds the gate, every such stray landing is turned away (OFF → no kick; ON → the press's gate), and
+        // the check below stays the landing whose turned-away kick this test is about.
+        fx.App.UpdateSettings.SetAutoUpdate(true);
+        var check = await web.PostAsync("/api/update/check");  // …when the offer lands again with auto-update on — the gate turns its kick away…
         Assert.Equal(HttpStatusCode.OK, check.StatusCode);
 
         Assert.Empty(installs);                                // no second pipeline while the press runs: nothing installed…

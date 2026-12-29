@@ -60,7 +60,10 @@ public sealed class ExitRttProbeTests
         await WaitUntilAsync(() => client.GetPeers().Any(p => p.Gateway), 10_000);
         Assert.Equal(gw.NodeIdHex, client.ActiveGatewayNodeId);
 
-        await WaitUntilAsync(() => client.ExitRtt is { AvgMs: not null, JitterMs: not null }, 15_000); // avg/jitter exist only past 2 samples
+        // Issue #628: 25 s (27 s ceiling, was 15/17 s) — the probe→kernel-answer→ring-fold chain rides the runner's
+        // thread pool end to end at the 200 ms cadence, and a storm-stalled chain held the second sample past the old
+        // ceiling (observed); the budget only bounds how long a real defect takes to surface — no samples, no avg.
+        await WaitUntilAsync(() => client.ExitRtt is { AvgMs: not null, JitterMs: not null }, 25_000); // avg/jitter exist only past 2 samples
 
         var rtt = client.ExitRtt!;
         Assert.Equal(gw.NodeIdHex, rtt.NodeIdHex);

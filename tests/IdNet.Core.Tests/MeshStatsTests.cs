@@ -140,7 +140,7 @@ public class MeshStatsTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Idle_Peers_Do_Not_Echo_Keepalive_Probes()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90)); // #628: the three outcome waits below carry 22–37 s ceilings — a loaded run must be able to spend them without the ceiling cancelling the collection
         await using var fx = MeshServerFixture.Create();
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
@@ -154,11 +154,14 @@ public class MeshStatsTests
 
         await a.StartAsync(cts.Token);
         await b.StartAsync(cts.Token);
-        await WaitUntilAsync(() => fx.RelayReady(a, b), 8_000);
+        // Issue #628: the three outcome waits below ride 20–35 s budgets (22–37 s ceilings) — under a full-suite
+        // run's thread-pool contention a relay hand-off or a post-idle packet crossing can lag past the old 8 s
+        // (10 s ceiling) once; the budgets only bound how long a real defect takes to surface, and the cts still caps.
+        await WaitUntilAsync(() => fx.RelayReady(a, b), 20_000);
 
         // One real packet establishes the A->B session; afterwards the link sits idle and only sweeps run.
         obsA.Write(FakeIpv4(b.OverlayIp!, "idle", src: a.OverlayIp));
-        await WaitUntilAsync(() => { lock (gate) { return got.Count >= 1; } }, 8_000);
+        await WaitUntilAsync(() => { lock (gate) { return got.Count >= 1; } }, 20_000);
         await Task.Delay(1_000, cts.Token); // let the sweeps start exchanging probes
 
         // Over the next half second A may only send its own ~5 sweep probes plus an occasional WhoAmI — a probe-echo
@@ -170,7 +173,9 @@ public class MeshStatsTests
 
         // The session must still be live after the probing: a second packet crosses the mesh.
         obsA.Write(FakeIpv4(b.OverlayIp!, "still-alive", src: a.OverlayIp));
-        await WaitUntilAsync(() => { lock (gate) { return got.Contains("still-alive"); } }, 8_000);
+        // Issue #628: 20 s → 35 s — this third crossing lagged past the 22 s ceiling once under a full-suite storm
+        // (observed: TimeoutException); the budget only bounds how long a real defect takes to surface.
+        await WaitUntilAsync(() => { lock (gate) { return got.Contains("still-alive"); } }, 35_000);
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]

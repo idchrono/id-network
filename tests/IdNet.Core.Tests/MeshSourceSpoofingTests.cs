@@ -42,7 +42,9 @@ public class MeshSourceSpoofingTests
     private static async Task<List<string>> DeliverAsync(LoopbackTun from, Func<int, byte[]> packet, string marker, Channel<string> at)
     {
         var other = new List<string>();
-        var deadline = DateTime.UtcNow.AddSeconds(10);
+        // Issue #628: 25 s (was 10 s) — a storm-stalled relay path can hold the first packet past the old deadline
+        // (observed: 'legit' never arrived); the deadline only bounds how long a real delivery defect takes to surface.
+        var deadline = DateTime.UtcNow.AddSeconds(25);
         for (var i = 0; DateTime.UtcNow < deadline; i++)
         {
             from.Write(packet(i));
@@ -52,15 +54,18 @@ public class MeshSourceSpoofingTests
                 while (true)
                 {
                     var got = await at.Reader.ReadAsync(wait.Token);
-                    if (got == $"{marker}-{i}")
+                    // Issue #628: ANY attempt's marker counts, not just the current index — under storm the delivery
+                    // latency can exceed the 500 ms window, so the packet written in attempt i surfaces during attempt
+                    // i+1's read; the old current-index check discarded it as "not mine" and the marker then never
+                    // matched (observed). A marker surfacing at all IS the claim — "a legitimate packet reached the
+                    // receiver" — and the in-order path means anything that leaked surfaced before it (collected in
+                    // `other`), so returning on the first marker keeps the leak set complete.
+                    if (got.StartsWith(marker + "-", StringComparison.Ordinal))
                     {
                         return other;
                     }
 
-                    if (!got.StartsWith(marker + "-", StringComparison.Ordinal))
-                    {
-                        other.Add(got);
-                    }
+                    other.Add(got);
                 }
             }
             catch (OperationCanceledException) { /* not yet — retry with the next number */ }
@@ -72,7 +77,7 @@ public class MeshSourceSpoofingTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task The_Relay_Drops_A_Datagram_Whose_SrcId_Is_Not_Its_Sessions_Node_And_Reseals_The_Genuine_One()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60)); // #628: must outlast the two 5 s receives plus the 27 s relayed-counter wait below
         await using var fx = MeshServerFixture.Create();
         var (a, aReg, _, aKp) = await ControlClient.RegisterAsync(fx, "spoofer", cts.Token);
         var (b, bReg, _, bKp) = await ControlClient.RegisterAsync(fx, "victim", cts.Token);
@@ -100,6 +105,11 @@ public class MeshSourceSpoofingTests
         Assert.True(b.TryOpenDatagram(got, out var env), "the relayed datagram opens under B's session");
         Assert.Equal(aKp.Id, env.SrcId);
         Assert.Equal("genuine", System.Text.Encoding.UTF8.GetString(env.Body.Span));
+        // Issue #628: the server bumps the relayed counter AFTER the loopback relay has already delivered to B, so under a
+        // storm the UDP-loop thread can be descheduled between the two — B receives the datagram (and this test proceeds)
+        // before the increment is visible, and a one-shot read catches the stale pre-increment value. Wait for the counter
+        // to land instead; the claim (exactly +1 — the spoof was dropped) is unchanged.
+        await ControlClient.WaitUntilAsync(() => fx.Server.UdpRelayedCount >= relayed + 1, cts.Token, 25_000);
         Assert.Equal(relayed + 1, fx.Server.UdpRelayedCount); // the spoof was never relayed
         Assert.False(a.TryOpenDatagram(got, out _)); // and A's keys cannot read what the server sends B
     }
@@ -107,7 +117,7 @@ public class MeshSourceSpoofingTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Packet_Claiming_A_Third_Nodes_Overlay_Ip_Is_Dropped_And_Counted()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120)); // #628: must outlast the peer wait + the shared DeliverAsync 25 s deadline (up to three calls)
         await using var fx = MeshServerFixture.Create();
 
         var diagB = new ConcurrentQueue<string>();
@@ -144,7 +154,7 @@ public class MeshSourceSpoofingTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Regular_Peer_Cannot_Inject_Foreign_Sources_And_Drops_Log_Once_Per_Window()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120)); // #628: must outlast the peer wait + the shared DeliverAsync 25 s deadline (up to three calls)
         await using var fx = MeshServerFixture.Create();
 
         var diagB = new ConcurrentQueue<string>();
@@ -174,7 +184,7 @@ public class MeshSourceSpoofingTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Gateway_Delivers_Internet_Replies_But_Cannot_Claim_An_Overlay_Address()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120)); // #628: must outlast the peer wait + the shared DeliverAsync 25 s deadline (up to three calls)
         await using var fx = MeshServerFixture.Create();
 
         var (tunGw, obsGw) = LoopbackTun.CreatePair();

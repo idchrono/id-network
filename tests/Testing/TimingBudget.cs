@@ -30,7 +30,11 @@ internal readonly record struct TimingBudget
 
     /// <summary>The worst-case runner stall every ceiling carries as slack — the one tuned number in the policy,
     /// set from the stalls scripts/tests/load-verify.sh reports under busy-loop load (raise it if a family flakes
-    /// under load; it only ever widens ceilings, never narrows them).</summary>
+    /// under load; it only ever widens ceilings, never narrows them). Issue #628 measured a full-suite run's stalls
+    /// but did NOT raise it: the widen is not unconditionally safe — a <see cref="Wait.SettleAsync"/> window that a
+    /// product/test TTL bounds from above (IpDomainMapTests' floored-TTL settle, Beat(125) = 2.5 s + floor, must stay
+    /// under its 5 s floor) breaks once the floor pushes the window past that TTL. The #628 timing flakes were each
+    /// fixed at their cause (a call-site budget, a liveness knob, a collection lane) instead.</summary>
     public static TimeSpan LoadFloor { get; } = TimeSpan.FromSeconds(2);
 
     /// <summary>Four handshake retry windows plus the floor: covers the 10 s control-dial timeout, the redial

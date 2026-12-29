@@ -64,14 +64,19 @@ public sealed class ServerConnTraceabilityTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Silent_Client_Is_Closed_After_First_Frame_Bound_With_Info_Lines()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20)); // generous: the 2 s bound + margin — never let our own budget be what fails this test
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45)); // generous: the 2 s bound + margin — never let our own budget be what fails this test. Issue #628: 20 s → 45 s so the widened close wait below (25 s) fits inside it on a loaded run
         await using var fx = Fixture.Create(TimeSpan.FromSeconds(2));
 
         using var conn = NewV4Client(); // InterNetwork on purpose: a default-family client dials through a dual-stack socket whose local endpoint renders [::ffff:127.0.0.1]:X — the server (v4 listener) sees plain 127.0.0.1:X, and our exact-equality assertions need both sides to agree
         await conn.ConnectAsync(new IPEndPoint(IPAddress.Loopback, fx.Server.TcpPort), cts.Token); // connect and then send NOTHING — the incident shape (socket open, no answer)
         string remote = EndpointOf(conn); // what the server's lines will call us
 
-        Assert.True(await WaitClosedAsync(conn, 10_000)); // our side sees EOF/RST within ~2 s of connecting: the bound fired and closed US from their end
+        // Issue #628: 35 s instead of 10 s — the server's 2 s first-frame bound is a thread-pool continuation, and a
+        // full-suite run's contention held its close past the old 10 s budget once, and a worse storm held it past the
+        // 25 s re-width too (observed: Assert.True false). The budget only bounds how long the bound taking effect may
+        // take to surface; the scenario (closed at ~the bound) is unchanged. 35 s carries the stall class with margin,
+        // matching the first-frame-close wait in PerClientKeyTests.Silent_First_Frame.
+        Assert.True(await WaitClosedAsync(conn, 35_000)); // our side sees EOF/RST within ~2 s of connecting: the bound fired and closed US from their end
 
         var lines = fx.Log.Lines();
         int acceptIdx = IndexOf(lines, l => l.Level == LogLevel.Info && l.Message == $"tcp: connection from {remote}");
@@ -136,7 +141,7 @@ public sealed class ServerConnTraceabilityTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Garbage_First_Frame_Logs_Handshake_Failure_With_Remote_Endpoint_Closes_Cleanly_No_Unobserved_Task()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45)); // #628: outlasts the widened close wait below on a loaded run
         await using var fx = Fixture.Create(null); // the production default (30 s bound): irrelevant here — we send bytes immediately, so this also exercises the null→default ctor path
 
         var unobserved = new ConcurrentQueue<Exception>();
@@ -154,7 +159,7 @@ public sealed class ServerConnTraceabilityTests
             var frame = new byte[4 + garbage.Length]; BinaryPrimitives.WriteInt32BigEndian(frame.AsSpan(), garbage.Length); garbage.CopyTo(frame, 4);
             await conn.GetStream().WriteAsync(frame, cts.Token);
 
-            Assert.True(await WaitClosedAsync(conn, 10_000)); // the fault must close our side — not leave it dangling (the incident shape: socket open, no answer)
+            Assert.True(await WaitClosedAsync(conn, 35_000)); // #628: 10 s → 35 s, same loaded-run stretch as the silent-client test above (same storm-stalled first-frame-close continuation) — the fault must close our side, not leave it dangling (the incident shape: socket open, no answer)
 
             var lines = fx.Log.Lines();
             int acceptIdx = IndexOf(lines, l => l.Level == LogLevel.Info && l.Message == $"tcp: connection from {remote}");

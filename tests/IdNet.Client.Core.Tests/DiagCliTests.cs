@@ -13,7 +13,12 @@ namespace IdNet.Tests;
 /// smoke over a loopback HttpListener standing in for the running instance's /api/diag/run — covering Bearer auth,
 /// the unauthorized hint wording, the unreachable message and the verbatim --json passthrough. Console-swapping facts
 /// ride the serialized collection like the other CLI suites.</summary>
-[Collection("WatcherSerial")]
+// Issue #628: was "WatcherSerial" — a lane with no other member, while RunCli swaps the very process-wide
+// statics engine-shared serializes (the Console capture + the ConfigPaths override). In parallel with that lane
+// it cross-captured CLI output (the --json test captured a status run's table) and raced the token-file
+// directory (the status test's token read landed in the swapper's dir → 401 → exit 1) — both observed under
+// full-suite load. The other CLI suites live in engine-shared; this class touches the same connected component.
+[Collection("engine-shared")]
 public class DiagCliTests
 {
     // A canned /api/diag/run body in the golden shape (cf. goldens/diag-last-after-run.json): pass, fail+hint, skip

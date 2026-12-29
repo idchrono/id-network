@@ -65,16 +65,26 @@ public sealed class FullTunnelEngineTests
             await WaitUntilAsync(() => platform.Count($"add-direct {Answer}") == 1, cts.Token);
 
             // A policy hot reload re-applies for a full-tunnel session.
+            // Issue #628 (the gw-eu full-suite flake): the ring diff ALONE is storm-fragile — policy.Set logs the
+            // reapply line SYNCHRONOUSLY, but the process-wide 500-line ring can roll that line out before this
+            // wait's first poll runs (starved continuations delay the poll; under full-suite load the ring turns
+            // over in ~half a second), and a fixed `> before` diff then never recovers — the line is gone and the
+            // count stays flat for the whole ceiling. So capture the line the instant Set returns (Last() is the
+            // line the logger just appended; the microsecond-wide race with parallel loggers is still covered by
+            // the ring diff) and OR it into the wait: the claim (the hot reload logged a re-apply) is unchanged,
+            // the observation just survives eviction.
             var before = CountLog(ReapplyLine);
             policy.Set([new RouteRule("r1", true, RouteMatchKind.Domain, "^direct\\.", RouteActionKind.Local), new RouteRule("r2", true, RouteMatchKind.Domain, "^video\\.", RouteActionKind.Gateway, "gw-video")], target, observeDns: true);
-            await WaitUntilAsync(() => CountLog(ReapplyLine) > before, cts.Token);
+            var reapplySeen = LastLineIs(ReapplyLine);
+            await WaitUntilAsync(() => reapplySeen || CountLog(ReapplyLine) > before, cts.Token);
 
             // #347: a hot reload that moves the DEFAULT too does not — the session keeps the target frozen at connect
             // (the dedicated freeze test below pins the whole story; here the rows' reload must not flip the base).
             Assert.Equal(target, engine.ConnectTarget);
             var before2 = CountLog(ReapplyLine);
             policy.Set([new RouteRule("r1", true, RouteMatchKind.Domain, "^direct\\.", RouteActionKind.Local)], Gateway.Local, observeDns: true);
-            await WaitUntilAsync(() => CountLog(ReapplyLine) > before2, cts.Token);
+            var reapplySeen2 = LastLineIs(ReapplyLine);
+            await WaitUntilAsync(() => reapplySeen2 || CountLog(ReapplyLine) > before2, cts.Token);
             await Task.Delay(200, cts.Token); // margin beat — give a wrong base switch the chance to happen
             Assert.Equal(target, engine.ConnectTarget);
             Assert.Equal(0, platform.Count("remove-global")); // still the TUN-default base
@@ -831,12 +841,21 @@ public sealed class FullTunnelEngineTests
 
     private static int CountLog(string prefix) => AppLog.Entries().Count(e => e.Message.StartsWith(prefix, StringComparison.Ordinal));
 
+    /// <summary>Issue #628: whether the ring's NEWEST line starts with <paramref name="prefix"/> — checked the
+    /// instant after the call that logged it: an eviction-resistant capture of a line the 500-slot ring can still
+    /// roll out before a waiter's first poll under full-suite load.</summary>
+    private static bool LastLineIs(string prefix) =>
+        AppLog.Last() is { } last && last.Entry.Message.StartsWith(prefix, StringComparison.Ordinal);
+
     private static string TempFile() => Path.Combine(TestTempDir.Create("fulltunnel"), $"idnet-fulltunnel-{Guid.NewGuid():N}.json");
 
     /// <summary>Spec #617: the old hand-rolled sampling loop now rides the shared <see cref="Wait"/> helper —
     /// the magic-ms deadline becomes a <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat.
-    /// Cancellation still surfaces as <see cref="OperationCanceledException"/>, the deadline as <see cref="TimeoutException"/>.</summary>
-    private static Task WaitUntilAsync(Func<bool> condition, CancellationToken ct, int timeoutMs = 5_000)
+    /// Cancellation still surfaces as <see cref="OperationCanceledException"/>, the deadline as <see cref="TimeoutException"/>.
+    /// Issue #628: the default rides 15 s (a ratio of the beat plus the load floor) — a full-suite run's thread-pool
+    /// contention held the router's re-apply line past the old 5 s default (7 s ceiling) once; every wait here is an
+    /// outcome (a log line, a platform call, a connected state), and the 60 s test ceiling still bounds it.</summary>
+    private static Task WaitUntilAsync(Func<bool> condition, CancellationToken ct, int timeoutMs = 15_000)
         => Wait.UntilAsync(condition, TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs), ct);
 
     private static async Task<(int Rcode, List<(ushort Type, int Ttl, IPAddress? A, string? CnameTarget)> Answers)> QueryAsync(int port, string name)

@@ -201,18 +201,38 @@ public class UpdateArtifactSweepTests
     /// <summary>Loopback HttpListener standing in for the server's public /downloads endpoint (same fixture as AutoUpdatePathTests).</summary>
     private sealed class DownloadStub : IDisposable
     {
-        private readonly HttpListener _listener = new();
+        private readonly HttpListener _listener;
         public string BaseUrl { get; }
 
         public DownloadStub(Func<string, (int Status, byte[]? Body)> handler)
         {
-            var l = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0); // ephemeral port reservation
-            l.Start();
-            var port = ((IPEndPoint)l.LocalEndpoint).Port;
-            l.Stop();
-            BaseUrl = $"http://127.0.0.1:{port}/downloads/";
-            _listener.Prefixes.Add($"http://127.0.0.1:{port}/");
-            _listener.Start();
+            // Reserve an OS-assigned ephemeral port and bind the listener — retrying while a PARALLEL test's
+            // reservation wins the port in the gap between this reservation's release and the bind (the
+            // "Address already in use" HttpListenerException the suite's loaded runs reported, issue #628). Each
+            // attempt reserves a fresh port; the bound keeps a genuinely exhausted range from looping forever.
+            HttpListener listener;
+            for (var attempt = 0; ; attempt++)
+            {
+                var l = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0); // ephemeral port reservation
+                l.Start();
+                var port = ((IPEndPoint)l.LocalEndpoint).Port;
+                l.Stop();
+                var candidate = new HttpListener();
+                candidate.Prefixes.Add($"http://127.0.0.1:{port}/");
+                try
+                {
+                    candidate.Start();
+                    listener = candidate;
+                    BaseUrl = $"http://127.0.0.1:{port}/downloads/";
+                    break;
+                }
+                catch (HttpListenerException) when (attempt < 9)
+                {
+                    candidate.Close(); // the gap was taken — reserve a fresh port and try again
+                }
+            }
+
+            _listener = listener;
             _ = Task.Run(async () =>
             {
                 while (_listener.IsListening)
