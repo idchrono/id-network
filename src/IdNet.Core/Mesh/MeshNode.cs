@@ -77,6 +77,11 @@ public sealed class MeshNode : IAsyncDisposable
     /// <param name="RekeyTimeout">How long a rekey may wait for the server's <c>rekey-ok</c> before the node tears the control
     /// link down and reconnects with a full handshake. Null = 30 s; tests shrink it.</param>
     /// <param name="RekeyGrace">How long the previous udp / link receive keys keep opening datagrams after a rekey. Null = 10 s.</param>
+    /// <param name="PeerRekeyInterval">Peer-session rekey cadence (spec #636): a fresh peer handshake (fresh
+    /// ephemerals) to every ESTABLISHED peer this long after its session completed and after every completed
+    /// rekey, with per-peer jitter so many peers do not rekey on one tick. Null = 5 minutes (mirrors the
+    /// control-plane <see cref="RekeyInterval"/> seam); tests shrink it; <see cref="TimeSpan.Zero"/> turns the
+    /// rekey OFF — one key set for the session's lifetime. Production keeps the default.</param>
     /// <param name="PacketAppFor">The flow's app id where the host can name one (plan one-routing-table #283: Android's
     /// per-flow owner uid, macOS's socket owner) — it rides the <see cref="RouteQuery"/>, so the table's own app rows decide
     /// what that app's traffic does, IN TABLE ORDER with the domain/IP rows (an app row no longer beats a block row written
@@ -125,7 +130,7 @@ public sealed class MeshNode : IAsyncDisposable
         string? PreferredGatewayNodeId = null, Func<RouteQuery, IReadOnlyList<RouteDecision>>? RouteFor = null,
         Func<RouteDecision>? RouteDefault = null, Func<IPAddress, IReadOnlyCollection<string>?>? DomainsFor = null, DataTransport Transport = DataTransport.Udp,
         TimeSpan? PingInterval = null, Func<FlowKey, string?>? PacketAppFor = null, Func<FlowKey, string?>? KernelRouteFor = null, Action<ReadOnlySpan<byte>>? LocalEgress = null,
-        TimeSpan? RekeyInterval = null, TimeSpan? RekeyTimeout = null, TimeSpan? RekeyGrace = null,
+        TimeSpan? RekeyInterval = null, TimeSpan? RekeyTimeout = null, TimeSpan? RekeyGrace = null, TimeSpan? PeerRekeyInterval = null,
         Action<ReadOnlySpan<byte>>? RouteRefuse = null,
         bool Direct = true, Func<IReadOnlyList<string>>? LocalSubnetsProvider = null, string? DirectoryCachePath = null, int DirectHsPerSourcePerMinute = 5, int DirectHsGlobalPerMinute = 10, Action<string, IReadOnlyList<System.Net.IPAddress>>? DirectEndpointsChanged = null,
         Func<CancellationToken, Task>? OnBeforeControlReconnect = null, TimeSpan? ExitPingInterval = null,
@@ -253,6 +258,10 @@ public sealed class MeshNode : IAsyncDisposable
     /// <summary>Test hook — rekeys completed since start.</summary>
     internal long RekeyCount => _control.RekeyCount;
 
+    /// <summary>Test hook — peer-session rekeys completed since start (spec #636): a completed re-handshake
+    /// that replaced a live session's key pair, counted per node per rekey it participates in.</summary>
+    internal long PeerRekeyCount => Interlocked.Read(ref _peerRekeys);
+
     /// <summary>Snapshot of the control-link RTT measured on the heartbeat pongs — null until the first sample.
     /// Thread-safe read for hosts and the UI; aggregates see the ring whole under its lock (#294: the ring lives on the
     /// control link).</summary>
@@ -312,6 +321,39 @@ public sealed class MeshNode : IAsyncDisposable
     // reply for 3x this interval while we keep sending is declared stale and torn down, forcing a fresh handshake.
     private readonly TimeSpan _keepaliveInterval = TimeSpan.FromSeconds(20);
     private readonly TimeSpan _staleSessionAfter = TimeSpan.FromSeconds(60);
+
+    // ---- Peer-session rekey (spec #636) --------------------------------------------------------------------
+    // A peer session keeps one key set from handshake until teardown; the control plane already rekeys every
+    // 5 minutes, so peer sessions do too: a fresh XK handshake (fresh ephemerals — fresh `ee`) to each established
+    // peer on a per-peer jittered deadline, the fresh pair installed wholesale on completion with the replaced
+    // receive generation retained for a grace (#631's pattern, on DatagramPlane). The wire shape is untouched —
+    // a re-handshake is the existing HsInit/HsReply exchange. MEDIUM risk (session lifecycle, no wire-shape change).
+
+    /// <summary>The peer-rekey cadence: null option = the 5-minute default; Zero = off (one key set for the
+    /// session's lifetime — no deadline is ever armed and no loop runs); tests shrink it.</summary>
+    private readonly TimeSpan _peerRekeyInterval;
+
+    /// <summary>How long a replaced receive generation keeps opening frames after a rekey — the control plane's
+    /// <see cref="Options.RekeyGrace"/> default: the same window for the same reason (frames sealed under the
+    /// old send key, still in flight when the peer switched, must not be lost).</summary>
+    private static readonly TimeSpan _peerRekeyGrace = TimeSpan.FromSeconds(10);
+
+    /// <summary>Wakes the rekey loop when a session arms (or re-arms) its deadline — one slot, wakes merge:
+    /// the loop's scan re-reads every deadline, so a merged wake never misses an arm.</summary>
+    private readonly SemaphoreSlim _peerRekeyWake = new(0, 1);
+
+    private long _peerRekeys; // completed peer-session rekeys — a re-handshake that replaced a live session's keys
+
+    /// <summary>Test hook (spec #636) — fire a peer rekey now, bypassing the deadline: the same initiate the
+    /// loop runs, so a test can put two peers' rekeys in flight in the same window (the simultaneous-rekey
+    /// tie). No-op when the peer has no live session or a fresh handshake is already in flight.</summary>
+    internal void TestFirePeerRekey(string nodeIdHex)
+    {
+        if (_peers.TryGetValue(nodeIdHex, out var peer))
+        {
+            _ = InitiatePeerRekeyAsync(peer, CancellationToken.None); // fire-and-forget, like the keepalive reply in OnData — the completion rides the reply path
+        }
+    }
 
     /// <summary>Zero-length payload marker: an encrypted Data frame with no IP packet inside is a session-level
     /// keepalive probe — the receiver answers in kind instead of writing to its TUN. Proves BOTH path and keys.</summary>
@@ -416,6 +458,7 @@ public sealed class MeshNode : IAsyncDisposable
         _router = new EgressRouter(_ctx, _dir); // #294: the router collaborator — the affinity-allocation rule and the sink seed read the fixed options inside it
         _pump = new DataLinkPump(_ctx, (frame, link) => HandleDatagramAsync(frame, link)); // #294: the pump owns the TCP link's lifecycle; an incoming frame is decrypted by the transport machinery that stays on the façade
         if (opt.KeepaliveInterval is { } ka) { _keepaliveInterval = ka; _staleSessionAfter = TimeSpan.FromTicks(ka.Ticks * 3); } // tests shrink both together; production keeps the calm default
+        _peerRekeyInterval = opt.PeerRekeyInterval ?? TimeSpan.FromMinutes(5); // spec #636: test knob — production keeps 5 min, mirroring the control-plane rekey cadence
         _ctx.NodeIdHex = Identity.Display(kp.Id);
         _prober = new ExitProber(_ctx, ResolveExitProbeTarget, SendIpPacketAsync); // exit-peer RTT probes (plan #190) — the collaborator owns the ring, the cadence (ExitPingInterval test knob included) and the loop
         _control = new ControlPlaneLink(
@@ -471,6 +514,10 @@ public sealed class MeshNode : IAsyncDisposable
         _ = Task.Run(() => UdpReceiveLoopAsync(ct), CancellationToken.None);
         _ = Task.Run(() => WhoAmILoopAsync(ct), CancellationToken.None);                  // keep our observed addr fresh on server
         _ = Task.Run(() => KeepaliveSweepAsync(ct), CancellationToken.None);              // idle-peer probes + stale-session teardown
+        if (_peerRekeyInterval > TimeSpan.Zero)
+        {
+            _ = Task.Run(() => PeerRekeyLoopAsync(ct), CancellationToken.None);           // peer-session rekey deadlines (spec #636) — off (Zero) = no loop, one key set per session
+        }
         _ = Task.Run(() => _prober.RunAsync(ct), CancellationToken.None);                 // active exit-peer RTT probes (plan #190) — self-gating, silent when nothing is measurable
 
         // Tcp transport: bring the data-link up before the TUN pump starts, so the first packets don't hit a down link.
@@ -1123,6 +1170,7 @@ public sealed class MeshNode : IAsyncDisposable
         }
 
         var peer = _peers.TryGetValue(Identity.Display(srcId), out var known) ? known : GetOrCreatePeer(srcId, done.PeerStaticPub);
+        bool rekeyed;
         lock (peer)
         {
             if (peer.Pending is not null)
@@ -1136,9 +1184,14 @@ public sealed class MeshNode : IAsyncDisposable
                 peer.Pending = null;
             }
 
-            peer.Send = new CipherState(done.SendKey!);
-            peer.Recv = new CipherState(done.RecvKey!);
+            rekeyed = peer.InstallSessionKeys(done.SendKey!, done.RecvKey!, _peerRekeyGrace); // spec #636: the replaced receive generation keeps opening for the grace
             peer.LastEncryptedRxUtc = DateTime.UtcNow;
+            ArmPeerRekeyDeadline(peer); // armed at session completion — initial and rekey alike
+        }
+
+        if (rekeyed)
+        {
+            NotePeerRekeyCompleted(peer.NodeIdHex); // a re-handshake over a live session: one Debug line
         }
 
         await TrySendDirectAsync(Wire.Encode(UdpType.HsReply, _ctx.Keys.Id, srcId, msg2), from, peer, CancellationToken.None).ConfigureAwait(false);
@@ -1162,6 +1215,7 @@ public sealed class MeshNode : IAsyncDisposable
 
         var peer = GetOrCreatePeer(srcId, done.PeerStaticPub);
 
+        bool rekeyed;
         lock (peer)
         {
             if (peer.Pending is not null)
@@ -1174,9 +1228,15 @@ public sealed class MeshNode : IAsyncDisposable
 
                 peer.Pending = null;
             }
-            peer.Send = new CipherState(done.SendKey!);
-            peer.Recv = new CipherState(done.RecvKey!);
+
+            rekeyed = peer.InstallSessionKeys(done.SendKey!, done.RecvKey!, _peerRekeyGrace); // spec #636: the replaced receive generation keeps opening for the grace
             peer.LastEncryptedRxUtc = DateTime.UtcNow; // a fresh handshake is proof of life — restarts the staleness clock
+            ArmPeerRekeyDeadline(peer); // armed at session completion — initial and rekey alike
+        }
+
+        if (rekeyed)
+        {
+            NotePeerRekeyCompleted(Identity.Display(srcId)); // a re-handshake over a live session: one Debug line, not the "established" one
         }
 
         await SendFrameAsync(UdpType.HsReply, Identity.Display(srcId), msg2, peer, CancellationToken.None).ConfigureAwait(false);
@@ -1195,14 +1255,24 @@ public sealed class MeshNode : IAsyncDisposable
         try { done = peer.Pending.Complete(m2); }
         catch (CryptographicFailure) { Diag?.Invoke($"udp: handshake reply from {nodeIdHex} failed verification — dropped"); return; } // forged/mismatched reply -> drop
 
+        bool rekeyed;
         lock (peer)
         {
-            peer.Send = new CipherState(done.SendKey!);
-            peer.Recv = new CipherState(done.RecvKey!);
+            rekeyed = peer.InstallSessionKeys(done.SendKey!, done.RecvKey!, _peerRekeyGrace); // spec #636: the replaced receive generation keeps opening for the grace
             peer.Pending = null;
             peer.LastEncryptedRxUtc = DateTime.UtcNow; // authenticated reply -> the link is alive, reset the staleness clock
+            ArmPeerRekeyDeadline(peer); // armed at session completion — initial and rekey alike
         }
-        Diag?.Invoke($"udp: secure channel to {nodeIdHex} established");
+
+        if (rekeyed)
+        {
+            NotePeerRekeyCompleted(nodeIdHex); // a re-handshake over a live session: one Debug line, not the "established" one
+        }
+        else
+        {
+            Diag?.Invoke($"udp: secure channel to {nodeIdHex} established");
+        }
+
         await FlushQueueAsync(peer).ConfigureAwait(false); // deliver IP packets buffered during the handshake
     }
 
@@ -1217,7 +1287,7 @@ public sealed class MeshNode : IAsyncDisposable
         byte[]? ipPacket;
         lock (peer)
         {
-            ipPacket = peer.Recv?.Open(frame); // null on auth failure / replay -> drop
+            ipPacket = peer.OpenInbound(frame); // the current receive cipher, then any retained old generation still inside its grace (spec #636); null on auth failure / replay -> drop
         }
 
         if (ipPacket is null)
@@ -1295,7 +1365,8 @@ public sealed class MeshNode : IAsyncDisposable
                 {
                     // Drop only the dead session: the relay follows the restarted peer's fresh ObservedUdp on its own.
                     // The direct pin goes with it — after a restart the peer may sit behind a different interface (plan lan-direct #178).
-                    lock (peer) { peer.Send = null; peer.Recv = null; peer.Pending = null; }
+                    // The retained rekey receive generations go with the keys (spec #636): a fresh session starts a fresh lineage.
+                    lock (peer) { peer.TearDownSession(); }
                     peer.DirectEp = null;
                     _ctx.Stats.NoteStaleSession();
                     Diag?.Invoke($"udp: session to {peer.NodeIdHex} went stale (no authenticated reply for {(int)_staleSessionAfter.TotalSeconds}s) — torn down, re-handshaking on next packet");
@@ -1333,6 +1404,121 @@ public sealed class MeshNode : IAsyncDisposable
                 }
             }
         }
+    }
+
+    // ---- Peer-session rekey loop (spec #636) ----------------------------------------------------------------
+
+    /// <summary>Peer-session rekey loop: sleeps until the nearest armed deadline — or until an install wakes
+    /// it early (a new session or a completed rekey armed one) — then rekeys every established peer whose
+    /// deadline has come. The handshake itself completes on the existing reply path (<see cref="OnHandshakeReply"/>),
+    /// which installs the fresh pair and re-arms the deadline; the loop never blocks on it. A rekey left
+    /// unanswered past the handshake retry window is re-initiated on a later pass — the session keeps working
+    /// on the old keys meanwhile ("tolerated or retried", spec #636). Ends when <paramref name="ct"/> ends.</summary>
+    private async Task PeerRekeyLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            var next = DateTime.MaxValue; // the nearest armed deadline; MaxValue = none armed (sleep on the wake)
+            foreach (var peer in _peers.Values)
+            {
+                if (peer.SessionReady && peer.NextRekeyUtc > DateTime.MinValue && peer.NextRekeyUtc < next)
+                {
+                    next = peer.NextRekeyUtc;
+                }
+            }
+
+            if (next == DateTime.MaxValue)
+            {
+                try { await _peerRekeyWake.WaitAsync(ct).ConfigureAwait(false); } catch (OperationCanceledException) { return; } // shutting down
+                continue; // a wake implies an install armed a deadline — recompute and sleep until it
+            }
+
+            var wait = next - DateTime.UtcNow;
+            if (wait > TimeSpan.Zero)
+            {
+                using var deadlineCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                deadlineCts.CancelAfter(wait);
+                try { await _peerRekeyWake.WaitAsync(deadlineCts.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested) { /* the deadline elapsed — scan below */ }
+                catch (OperationCanceledException) { return; } // shutting down
+            }
+
+            var now = DateTime.UtcNow;
+            foreach (var peer in _peers.Values)
+            {
+                if (!peer.SessionReady || peer.NextRekeyUtc <= DateTime.MinValue || peer.NextRekeyUtc > now)
+                {
+                    continue; // no session, not armed, or not due yet
+                }
+
+                try { await InitiatePeerRekeyAsync(peer, ct).ConfigureAwait(false); }
+                catch (Exception e) when (e is not OperationCanceledException) { /* transient socket error; the retry horizon re-initiates */ }
+            }
+        }
+    }
+
+    /// <summary>Start one peer rekey: a fresh XK handshake — fresh ephemerals, so fresh `ee` — to an
+    /// ESTABLISHED peer through the same relayed HsInit path the initial handshake rides; the directory entry
+    /// supplies the responder's static. The session keeps working on its old keys until the reply completes
+    /// the rekey and the fresh pair is installed (<see cref="OnHandshakeReply"/>). Sets <c>peer.Pending</c> so
+    /// the simultaneous-open tie-break and the reply path treat the rekey exactly like an in-flight initial
+    /// handshake; the deadline moves to the retry horizon, so a completed rekey re-arms at install and a stuck
+    /// one is replaced here on a later pass.</summary>
+    private async Task InitiatePeerRekeyAsync(Peer peer, CancellationToken ct)
+    {
+        if (peer.PubKey.Length != Crypto.KeyLen)
+        {
+            return; // identity still unknown to the directory — nothing to authenticate against (same gate as StartHandshakeAsync)
+        }
+
+        Handshake.PendingInitiator pending; byte[] m1;
+        lock (peer)
+        {
+            if (!peer.SessionReady)
+            {
+                return; // the session went away between the scan and here — nothing to rekey
+            }
+
+            if (peer.Pending is not null && DateTime.UtcNow - peer.LastHandshakeAttemptUtc < _handshakeRetryAfter)
+            {
+                return; // a rekey is in flight and still fresh
+            }
+
+            (pending, m1) = Handshake.Initiate(_ctx.Keys.Private, peer.PubKey);
+            peer.Pending = pending;
+            peer.LastHandshakeAttemptUtc = DateTime.UtcNow;
+            peer.NextRekeyUtc = DateTime.UtcNow + _handshakeRetryAfter; // in flight: look again at the retry horizon — install re-arms on completion
+        }
+
+        await SendFrameAsync(UdpType.HsInit, peer.NodeIdHex, m1, peer, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Arm (or re-arm) the peer's rekey deadline at session completion (spec #636): the interval plus
+    /// per-peer jitter, so the rekeys of many peers do not synchronize onto one tick. Off (the seam at Zero) =
+    /// never armed — one key set for the session's lifetime. Caller holds <c>lock (peer)</c>.</summary>
+    private void ArmPeerRekeyDeadline(Peer peer)
+    {
+        if (_peerRekeyInterval <= TimeSpan.Zero)
+        {
+            return; // off: no rekey ever fires
+        }
+
+        peer.NextRekeyUtc = DateTime.UtcNow + JitteredPeerRekeyInterval(_peerRekeyInterval);
+        try { _peerRekeyWake.Release(); } catch (SemaphoreFullException) { /* a wake is already pending — the scan re-reads every deadline */ }
+    }
+
+    /// <summary>±20% per-peer jitter of the rekey interval: N peers × 5-min rekeys would otherwise land on one
+    /// tick every 5 minutes (the spec's churn mitigation — the handshake costs ≈1–5 ms, and the control plane
+    /// already carries the same cadence per client).</summary>
+    private static TimeSpan JitteredPeerRekeyInterval(TimeSpan interval) =>
+        TimeSpan.FromTicks((long)(interval.Ticks * (0.8 + 0.4 * Random.Shared.NextDouble()))); // [0.8, 1.2) × interval
+
+    /// <summary>One Debug line per completed peer rekey (event-based, never per-packet — the Diag discipline
+    /// above) plus the counter the tests and hosts read.</summary>
+    private void NotePeerRekeyCompleted(string nodeIdHex)
+    {
+        Interlocked.Increment(ref _peerRekeys);
+        Diag?.Invoke($"udp: session to {nodeIdHex} rekeyed — fresh keys, the replaced receive generation kept for the grace");
     }
 
     private async Task FlushQueueAsync(Peer peer)
