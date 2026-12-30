@@ -4,7 +4,7 @@ title: Wire protocol (v1) normative spec
 description: Byte-level wire protocol specification for second implementations, pinned by golden test vectors — the client ↔ server session layer (Noise IK, session-sealed control / UDP / data-link) and the inner relay envelope.
 tags: [protocol, wire-format, spec, session, noise-ik]
 status: stable
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-30T19:15:05+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T02:30:51+05:00 }
 ---
 
 # idnet wire protocol (v1) — normative spec for second implementations
@@ -207,17 +207,19 @@ A node configured for the **tcp** transport carries every data-plane datagram (h
 6. **Server rules on a bound link.** A node has at most one link: a new accepted link replaces (closes) the previous one. Binding clears the member's observed UDP endpoint (nothing is re-broadcast — peers never learn endpoints), so relay to it never goes to a stale UDP address. Frames open under the bound session only (no trial); a `udp-*`-keyed frame does not open. Every received frame refreshes the member's liveness. A frame whose inner `srcId` ≠ the bound node is dropped (anti-spoof); `WhoAmI` (type 6) is ignored; every other type is re-sealed for `dstId` exactly like a UDP datagram. Delivery to ANY member (whether the frame came over UDP or a link) uses that member's link when one is bound, else UDP to its observed endpoint, else the frame is dropped. The server's per-link send queue is bounded (1024 frames) and drops the OLDEST frame when full, so one stalled consumer never blocks relay to others. Member removal (leave, eviction, revoke, shutdown) and the end of the session the link is bound to close it.
 7. **Node rules.** A tcp node never sends a UDP datagram (no `WhoAmI`; its data-plane frames all ride the link). It re-opens the link after every (re)registration with the new token and the new session's link keys; a link lost while the control channel stays up is re-dialled with the same token (reference backoff 1→2→4…30 s). While the link is down, outbound frames are dropped (handshake retries and keepalives heal the session). A rekey rekeys a live link in place.
 
-## Handshake (`Noise.cs`, protocol name `"IdNet-XK-1"`) — XK-like, initiator knows responder's static from the directory
+## Handshake (`Noise.cs`, protocol name `"IdNet-XK-2"`) — XK-like, initiator knows responder's static from the directory
 
 The end-to-end peer ↔ peer session, carried inside the relay envelope (unchanged by the session layer):
 
 ```
 m1 = eA(32) || AEAD_k1(sA_pub),  k1 = HKDF-SHA256(DH(eA,sR), salt="idnet-k1", info="", len=32)   // nonce 0, AAD = eA
 m2 = eB(32) || tag,              tag = AEAD_k2(AAD=transcript, plaintext="")                        // nonce 0
-k2 = HKDF-SHA256(es||ss||ee, salt="idnet-k2", info="", len=32), es=DH(eA,sR) ss=DH(sA,sR) ee=DH(eA,eB)
-transcript = SHA-256(ASCII("IdNet-XK-1") || eA || eB || sA_pub)
+transcript = SHA-256(ASCII("IdNet-XK-2") || eA || eB || sA_pub)   // computed before k2 — its info slot commits to it
+k2 = HKDF-SHA256(es||ss||ee, salt="idnet-k2", info=transcript, len=32), es=DH(eA,sR) ss=DH(sA,sR) ee=DH(eA,eB)
 transport keys: (ka,kb) = HKDF-SHA256(k2, 64) → initiator sends ka / receives kb; responder mirrors.
 ```
+
+The transcript is committed into the transport keys: every frame of the session is keyed by the handshake that made it. A peer that has not upgraded — the older `"IdNet-XK-1"` derivation, `info=""` — establishes no session and silently drops the reply until both sides upgrade (the upgraded side still answers the version-invariant m1; the reply is rejected as unverifiable); see [crypto-and-handshake.md](crypto-and-handshake.md) and the upgrade note in [deploy-run.md](../guides/deploy-run.md).
 
 ## Transport frames (`CipherState.cs`, body of type `3`)
 
@@ -225,7 +227,7 @@ transport keys: (ka,kb) = HKDF-SHA256(k2, 64) → initiator sends ka / receives 
 
 ## Golden test vectors (fixed inputs)
 
-Session-layer vectors: see [Session vectors](#session-vectors).
+Session-layer vectors: see [Session vectors](#session-vectors). Peer-handshake vectors — the v2 derivation (transcript, `k2`, the split keys, `m1`) byte-exact, with the v1 vectors of the same inputs kept as negative tests: `tests/IdNet.Core.Tests/Vectors/HandshakeVectors.cs`, pinned by `HandshakeVectorsTests`.
 
 ```
 privA       = 4141...41 (32x 0x41, clamped by X25519 internally)
@@ -237,7 +239,7 @@ WhoAmI frame, srcId=a0..af, dstId=00..0f:
 endpoint 203.0.113.9:7443 = 00 cb007109 1d13 → hex "00cb0071091d13"
 
 transcript(eA=00..1f, eB=01..20, sA=pubA)
-  = 8389838c8fd0e79c8b98e84a1a5967e873885c4c18b58b29aa9a121d28e9a93c
+  = 86cf7a2906ccb828c22a69a898e19a961fe3fc4d77c14e7445aedddc36650ad1
 
 CipherState(key=42x32, counter 0) seal("idnet") =
   0000000000000000 || ct||tag → "000000000000000030028a4e69bbfcd0992cfae27ebf35980c5bebea4e"
