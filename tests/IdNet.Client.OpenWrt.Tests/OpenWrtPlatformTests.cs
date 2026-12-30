@@ -8,9 +8,9 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>The OpenWrt platform seam (spec #380): refuse-by-name (exit role, per-app rows), the system-resolver DNS
-/// proof flag, the LuCI CORS allowlist, the procd self-update restart plan, and the procd/UCI service install/uninstall
+/// proof flag, the procd self-update restart plan, and the procd/UCI service install/uninstall
 /// — all against temp paths and a recording runner, so no procd, no root and no real router are ever touched. The
-/// real-host cases (reboot, fw4 reload, LuCI on device) stay on the manual-checks list.</summary>
+/// real-host cases (reboot, fw4 reload) stay on the manual-checks list.</summary>
 [Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public class OpenWrtPlatformTests : IDisposable
 {
@@ -47,26 +47,6 @@ public class OpenWrtPlatformTests : IDisposable
     {
         var p = new OpenWrtPlatform();
         Assert.True(p.DnsRedirectUsesSystemResolver); // a fresh name through dnsmasq counted by the session resolver
-    }
-
-    // ---- LuCI CORS allowlist --------------------------------------------------------------------------------------
-
-    [Fact(Timeout = TestTimeouts.DefaultMs)]
-    public void Web_Cors_Origins_Derive_From_The_Uci_Web_Host()
-    {
-        var p = new OpenWrtPlatform { WebHostProvider = () => "192.168.1.1" };
-        Assert.Equal(["http://192.168.1.1", "https://192.168.1.1"], p.WebCorsOrigins);
-    }
-
-    [Theory(Timeout = TestTimeouts.DefaultMs)]
-    [InlineData("127.0.0.1")]
-    [InlineData("localhost")]
-    [InlineData("")]
-    [InlineData(null)]
-    public void Web_Cors_Origins_Empty_For_Loopback_Or_Unset(string? host)
-    {
-        var p = new OpenWrtPlatform { WebHostProvider = () => host };
-        Assert.Empty(p.WebCorsOrigins);
     }
 
     // ---- self-update restart plan ---------------------------------------------------------------------------------

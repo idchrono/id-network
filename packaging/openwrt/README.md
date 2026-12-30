@@ -12,9 +12,6 @@ signed manifest → the one update feed); these ipk recipes are a convenience fo
   `kmod-tun, ip-full, iptables-nft, kmod-nft-nat, ca-bundle` (the exact kmod closure is resolved by
   opkg per target) plus `libstdcpp6, libgcc1` — the .NET musl apphost's C++ runtime, without which the
   single-file executable cannot start.
-- `luci-app-idnet/` — the hybrid LuCI app ipk (separate; depends on `luci-base` + the client):
-  native overview (live state + Connect/Disconnect) and service (UCI `enabled`/`web_host`) pages;
-  rules, logs and diagnostics embed the existing SPA in an iframe (one UI logic, no second rules UI).
 
 ## Building an ipk (OpenWrt SDK)
 
@@ -23,8 +20,8 @@ signed manifest → the one update feed); these ipk recipes are a convenience fo
    `artifacts/idnet-client-openwrt-arm64` — aarch64 only).
 2. Drop the matching binary into the package's `src/` (see the Makefile's `Build/Prepare`) and set
    `PKGARCH` to the target's package arch (an aarch64 one, e.g. `aarch64_generic`).
-3. From the OpenWrt SDK/buildroot: `make package/idnet-client-openwrt/compile` (and
-   `make package/luci-app-idnet/compile`). The resulting `bin/packages/.../*.ipk` is the artifact.
+3. From the OpenWrt SDK/buildroot: `make package/idnet-client-openwrt/compile`. The resulting
+   `bin/packages/.../*.ipk` is the artifact.
 
 ## Installing (manual, no feed)
 
@@ -43,10 +40,9 @@ curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/
 
 The server no longer hosts a `/downloads/` bootstrap: GitHub Releases is the only source.
 
-## LuCI token access
+## Web token access
 
 The client's web token lives in `<config dir>/web-token` (0600, root-only) — UCI owns ONLY the
 service lifecycle (`enabled`, `web_host`, `join`), never the token or the profile/rules stores. The
-LuCI view reads the token through a **root-only rpcd ACL** (`/usr/libexec/rpcd/idnet`), so it is
-never exposed to a non-root LuCI session. The per-request Bearer check on `/api/*` is unchanged; the
-client's CORS allowlist admits only the router's own LuCI origin (derived from `web_host`).
+per-request Bearer check on `/api/*` guards every request; the web UI's `?token=…` boot path reads
+the token from the URL the operator opens it with.

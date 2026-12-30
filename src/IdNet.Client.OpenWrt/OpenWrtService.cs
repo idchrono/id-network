@@ -33,7 +33,7 @@ public static class OpenWrtService
     public const string ServiceName = "idnet";
 
     /// <summary>Renders the procd init script (pure, exposed for tests). The lifecycle options are read from UCI at
-    /// start (so a LuCI edit of <c>web_host</c>/<c>enabled</c> takes effect on the next restart); the web port is baked
+    /// start (so an operator's UCI edit of <c>web_host</c>/<c>enabled</c> takes effect on the next restart); the web port is baked
     /// at install time (UCI carries no port). <paramref name="webPort"/> null = <c>--web off</c>. The stop hook drains
     /// routing/DNS but KEEPS the leak guard (#319 — a restart must not fail-open).</summary>
     public static string RenderProcdInit(string execPath, int? webPort)
@@ -88,7 +88,7 @@ public static class OpenWrtService
     }
 
     /// <summary>Renders the UCI lifecycle section (pure, exposed for tests): <c>enabled</c>, <c>web_host</c> (the
-    /// SPA/API bind for LuCI; empty = the binary's loopback default) and the optional first-boot <c>join</c>.</summary>
+    /// SPA/API LAN bind; empty = the binary's loopback default) and the optional first-boot <c>join</c>.</summary>
     public static string RenderUciConfig(bool enabled, string? webHost, string? join)
     {
         var sb = new StringBuilder();

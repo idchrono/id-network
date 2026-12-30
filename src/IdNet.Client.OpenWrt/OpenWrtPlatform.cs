@@ -254,41 +254,6 @@ public sealed class OpenWrtPlatform : IClientPlatform, ILeakGuard
     public bool Remove() => OpenWrtGateway.RemoveGuard(); // spec #349: the VERIFIED result (true only when read back gone)
     public bool GuardInstalled => OpenWrtGateway.GuardInstalled;
 
-    // ---- LuCI CORS origin allowlist --------------------------------------------------------------------------------
-
-    /// <summary>The router's own LuCI origin(s), derived from the UCI <c>web_host</c> (the LAN address the SPA/API binds
-    /// for LuCI). Empty when unset/loopback — a loopback bind is not reachable from a LAN browser, so no cross-origin
-    /// allow is offered. The per-request Bearer check is unchanged.</summary>
-    public IReadOnlyList<string> WebCorsOrigins
-    {
-        get
-        {
-            var host = (WebHostProvider ?? DefaultWebHost)();
-            if (string.IsNullOrWhiteSpace(host) || IsLoopbackHost(host))
-            {
-                return [];
-            }
-
-            return [$"http://{host}", $"https://{host}"];
-        }
-    }
-
-    internal Func<string?>? WebHostProvider { get; set; }
-
-    private string? DefaultWebHost()
-    {
-        try
-        {
-            var result = CommandRunner.Run("uci", ["get", "idnet.main.web_host"], ProbeTimeout);
-            return result.ExitCode == 0 ? result.StandardOutput.Trim() : null;
-        }
-        catch { return null; }
-    }
-
-    private static bool IsLoopbackHost(string host) =>
-        host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
-        || (IPAddress.TryParse(host, out var ip) && IPAddress.IsLoopback(ip));
-
     // ---- self-update install + restart (procd seam) ---------------------------------------------------------------
 
     /// <summary>The restart after an in-place self-update: when this binary runs as the procd service,
@@ -577,7 +542,7 @@ public sealed class OpenWrtPlatform : IClientPlatform, ILeakGuard
         $"enable : uci set idnet.main.enabled='1' && uci commit idnet && {OpenWrtService.InitPath} restart",
         "remove : idnet-client-openwrt uninstall-service",
         webPort is { } port
-            ? $"web ui : set uci idnet.main.web_host to the LAN address, then open http://<router>:{port}/ — the token is in {Path.Combine(StateDirectory, "web-token")} (LuCI reads it via rpcd)"
+            ? $"web ui : set uci idnet.main.web_host to the LAN address, then open http://<router>:{port}/ — the token is in {Path.Combine(StateDirectory, "web-token")}"
             : "web ui : disabled (--web off)",
     ];
 

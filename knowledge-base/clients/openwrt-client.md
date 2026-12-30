@@ -1,10 +1,10 @@
 ---
 type: Component
 title: OpenWrt client (idnet-client-openwrt)
-description: 'The OpenWrt router client on the shared Client.Core: the router joins the mesh as an ordinary member and full-tunnels its home LAN (MASQUERADE to its own overlay IP + a FORWARD leak guard for IPv4 and IPv6), operator dnsmasq upstreams (https-dns-proxy''s loopback ports included) → session resolver → WAN resolvers, procd/UCI service lifecycle, a hybrid LuCI app (native overview/service, SPA iframe deep pages) over a CORS origin allowlist, musl self-contained publish (aarch64-only) and the openwrt-arm64 release-manifest key.'
-tags: [client, openwrt, router, luci, procd, uci, musl, gateway, leak-guard, dns]
+description: 'The OpenWrt router client on the shared Client.Core: the router joins the mesh as an ordinary member and full-tunnels its home LAN (MASQUERADE to its own overlay IP + a FORWARD leak guard for IPv4 and IPv6), operator dnsmasq upstreams (https-dns-proxy''s loopback ports included) → session resolver → WAN resolvers, procd/UCI service lifecycle, the shared embedded web UI on the UCI web_host bind, musl self-contained publish (aarch64-only) and the openwrt-arm64 release-manifest key.'
+tags: [client, openwrt, router, procd, uci, musl, gateway, leak-guard, dns]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-28T17:32:00+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-30T01:49:32+05:00 }
 ---
 
 # Purpose
@@ -47,7 +47,7 @@ The shared operator verbs, unchanged (`run` — the Linux per-app systemd user-s
 |---|---|---|
 | binary | `/usr/bin/idnet-client-openwrt` (`OpenWrtService.DefaultPrefix` + `InstalledBinaryName`) | `install-service` |
 | procd init | `/etc/init.d/idnet` | `install-service` (never rewritten on update) |
-| UCI lifecycle config | `/etc/config/idnet` — `enabled`, `web_host`, optional first-boot `join` | `install-service` writes once; the operator/LuCI edits |
+| UCI lifecycle config | `/etc/config/idnet` — `enabled`, `web_host`, optional first-boot `join` | `install-service` writes once; the operator edits |
 | fw4 zone | `/etc/config/firewall` — zone `idnet` (`device 'idnet+'`, `input REJECT`, `output ACCEPT`, `forward REJECT`) + named forwarding `idnet_lan` (`src=<LAN zone>`, `dest=idnet`); no `masq`, no `mtu_fix`, no `idnet → lan` | `connect` (`SetupFullTunnel` / `SetupLocalExitBase` → `EnsureFirewallZone`) ensures it; `uninstall-service` removes it |
 | bundle extraction | `/opt/idnet/.bundle` (`DOTNET_BUNDLE_EXTRACT_BASE_DIR`, flash — never tmpfs) | the init script |
 | state dir | `<config dir>` (root: `/root/.config/idnet`) — profile, `routing.json`, `idnet.db`, `web-token` (0600), the DNS/offload snapshots | the shared stores |
@@ -55,7 +55,7 @@ The shared operator verbs, unchanged (`run` — the Linux per-app systemd user-s
 UCI owns **only the service lifecycle** — the profile, transport and rules table keep their existing single
 stores (`routing.json` unchanged); UCI never restates them, and the web token lives in the 0600 `web-token`
 file, never in UCI. The fw4 zone lives in OpenWrt's own `/etc/config/firewall`, not in `/etc/config/idnet`:
-a persistent UCI zone that survives fw4 reloads, reboots and LuCI edits, inert while no `idnet*` device exists.
+a persistent UCI zone that survives fw4 reloads, reboots and operator UCI edits, inert while no `idnet*` device exists.
 
 # The LAN gateway (`OpenWrtGateway`)
 
@@ -222,7 +222,7 @@ to the shared `IDNETCARVE`/`IDNETCARVE6` carve-out chains before its DROP, so DI
 `install-service` copies the binary to `/usr/bin/idnet-client-openwrt`, renders `/etc/init.d/idnet`
 (`OpenWrtService.RenderProcdInit`: `START=95`, `STOP=10`, `USE_PROCD=1`, respawn `3600 5 0`, stdout/stderr to
 the log) and writes `/etc/config/idnet` once (`enabled=1`, `web_host`, `join`). The init reads the lifecycle
-options from UCI at every start (a LuCI edit takes effect on the next restart); the web port is baked at
+options from UCI at every start (an operator's UCI edit takes effect on the next restart); the web port is baked at
 install time (UCI carries no port; `--web off` renders `--web off`). It exports
 `DOTNET_BUNDLE_EXTRACT_BASE_DIR=/opt/idnet/.bundle` so the ~100 MB single-file self-extraction lands on flash,
 not tmpfs. A first boot with `join` set and no profile passes `--config` once; the binary scrubs the UCI option
@@ -253,35 +253,12 @@ Operator lifecycle the OpenWrt way:
 uci set idnet.main.enabled='1' && uci commit idnet && /etc/init.d/idnet restart
 ```
 
-# Web UI + the LuCI hybrid
+# Web UI
 
 The SPA/API is the shared Kestrel control plane (`ClientWebServer`) on `web_host:8788` — UCI `web_host` is the
-LAN bind for LuCI (empty = the binary's loopback default; a non-loopback bind is an explicit operator choice
-and the per-run token then matters).
-
-- **CORS origin allowlist** (the one shared-web-surface addition): `IClientPlatform.WebCorsOrigins`
-  (default empty on every other platform — the desktop SPAs are same-origin) answers the router's own LuCI
-  origins derived from UCI `web_host` (`http://<host>` + `https://<host>`; empty when unset/loopback — a
-  loopback bind is not reachable from a LAN browser). `WebOptions.CorsOrigins` carries them into
-  `ClientWebServer`: an allowlisted `Origin` gets the matching `Access-Control-Allow-Origin` (+ `Vary: Origin`,
-  allowed headers/methods) and a preflight `OPTIONS` answers 204 **before** the per-request Bearer check, which
-  never sees OPTIONS. A non-allowlisted Origin gets no CORS headers. The Bearer check itself is unchanged.
-- **`luci-app-idnet`** (`packaging/openwrt/luci-app-idnet/`, a separate ipk depending on `luci-base` + the
-  client) is a **hybrid**: native LuCI JS views for **Overview** (live `/api/state`, Connect/Disconnect through
-  `/api/*` with the Bearer token) and **Service** (UCI `enabled`/`web_host` via rpcd `uci`), while **Advanced
-  UI** embeds the existing SPA in an iframe (`http://<web_host>:8788/?token=…` — the SPA's own boot path; one UI
-  logic, no second rules UI outside `@idnet/ui`).
-- **The Overview refreshes in place**: LuCI calls a view's `render()` once per page load and mounts what
-  it returns, so the Overview never re-renders itself — one `refresh()` re-reads `/api/state` and rewrites the
-  five value cells, registered once per page load as the 5 s poll, and Connect and Disconnect call it right
-  after their request, so the State row reads the new state as soon as the button re-enables (`/api/connect`
-  answers before the session is up: usually `connecting`, the poll moves it on within 5 s). The older
-  handlers rebuilt the page into a detached node (`dom.content` with one argument puts nothing on screen) and
-  added one poll per press. `OpenWrtPackagingTests.Luci_Views_Render_Once_And_Poll_Once` pins the pattern
-  statically — there is no runtime harness for LuCI's `view`/`rpc`/`ui`/`poll`/`dom`.
-- **Token access** — the rpcd plugin `/usr/libexec/rpcd/idnet` exposes `token` (the 0600 `web-token` file +
-  `web_host`) and `restart` under a **root-only ACL** (`luci-app-idnet.json`); the token is never exposed to a
-  non-root LuCI session and never lives in UCI.
+LAN bind (empty = the binary's loopback default; a non-loopback bind is an explicit operator choice and the
+per-run token then matters). The UI is the same SPA every client carries — one UI logic, nothing
+router-specific; the token lives in the 0600 `web-token` file and never in UCI.
 
 # Build, release, distribution
 
@@ -323,7 +300,7 @@ channel, no hardcoded downloads root in packaging (the feed move applies to it l
 - **ipk packaging** (`packaging/openwrt/`) — manual `opkg install ./file.ipk` artifacts, **no opkg feed
   hosting**: the client Makefile depends `kmod-tun, ip-full, iptables-nft, kmod-nft-nat, ca-bundle` (the exact
   kmod closure resolved by opkg per target) plus `libstdcpp6, libgcc1`; the procd init is written by
-  `install-service` at runtime, not packaged. `luci-app-idnet` is a separate ipk. See
+  `install-service` at runtime, not packaged. See
   [packaging/openwrt/README.md](../../packaging/openwrt/README.md).
 
 # Crash recovery / cleanup-routing
@@ -387,9 +364,5 @@ loop (the file is cleared, so the leftovers probe and Network reset stop reporti
 
 Off-host command-string and renderer pins (NetConfig-style, no router needed): `OpenWrtGatewayTests`,
 `OpenWrtDnsTests`, `OpenWrtSystemDnsTests`, `OpenWrtServiceTests`, `OpenWrtPlatformTests`,
-`OpenWrtReleaseTests` (the additive manifest goldens — canonical bytes unchanged for existing platforms),
-`OpenWrtPackagingTests` (the static pin over the LuCI views — every `dom.content()` call takes a node and
-children, no view re-renders itself, `overview.js` registers exactly one poll),
-`ClientWebCorsTests` (the allowlist boundary) and the additive `DesktopWebApiTests` cases (the `OpenWrtInstallerTests`
-and `ReleasePublisherTests` classes are gone with their subjects). Device/integration cases (reboot, fw4
-reload, offload, LuCI) follow the specification's acceptance criteria.
+`OpenWrtReleaseTests` (the additive manifest goldens — canonical bytes unchanged for existing platforms).
+Device/integration cases (reboot, fw4 reload, offload) follow the specification's acceptance criteria.
