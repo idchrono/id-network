@@ -134,7 +134,7 @@ public class LanOutageTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task A_Claimed_Static_That_Is_Not_The_Senders_Is_Silent_And_Leaves_The_Peer_Entry_Intact()
     {
-        // #212 (direct LAN path): m1 in IdNet-XK-1 does not prove the initiator's static — a member can claim ANY
+        // #212 (direct LAN path): m1 does not prove the initiator's static — a member can claim ANY
         // key under its own id. The responder compares the claimed key's fingerprint with the authenticated source
         // id: mismatch is dropped silently, NEVER reaches GetOrCreatePeer, and the peer entry is left as the
         // directory made it — the following honest handshake of the same member still establishes its session.

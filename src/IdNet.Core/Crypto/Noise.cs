@@ -14,11 +14,15 @@ namespace IdNet.Core.Crypto;
 ///   m2 = eB || tag                    tag = MAC_{k2}(transcript)
 ///     ss = DH(sA,sR)  (mutual static binding — completing requires the matching private statics)
 ///     ee = DH(eA,eB)  (forward secrecy from ephemerals)
-///     k2 = HKDF(salt = "idnet-k2", ikm = es || ss || ee, info = ∅)
-///     transcript = SHA256(ProtoName || eA || eB || sA)   — the AAD of m2's tag only; NOT bound into transport frames (crypto-and-handshake.md, Known gaps #1).
+///     k2 = HKDF(salt = "idnet-k2", ikm = es || ss || ee, info = transcript)
+///     transcript = SHA256(ProtoName || eA || eB || sA)   — the AAD of m2's tag AND the info slot of k2 (#635): every
+///                                                            transport frame is keyed by the handshake that made it.
 ///
 /// HKDF is HKDF-SHA256 (RFC 5869), 32-byte output. The label rides in the SALT slot (third positional argument of
-/// <see cref="Crypto.Hkdf"/>), with empty info — every shipped build derives k1/k2 this way, so it stays exactly so.
+/// <see cref="Crypto.Hkdf"/>). k1 keeps the empty-info layout every shipped build derives; k2 (#635) carries the
+/// transcript in the info slot — a wire-breaking key-schedule change shipped behind the IdNet-XK-2 name bump, so a v1
+/// peer and a v2 node fail closed until both sides upgrade: the mismatched side establishes no session and silently
+/// drops the reply (the upgraded side still answers the version-invariant m1; the reply is rejected as unverifiable).
 ///
 /// A completed handshake authenticates both peers: an attacker without sR cannot read m1 nor derive
 /// ss; one without the claimed initiator's private static cannot produce a tag that verifies.
@@ -26,7 +30,7 @@ namespace IdNet.Core.Crypto;
 /// </summary>
 public sealed class Handshake
 {
-    public const string ProtocolName = "IdNet-XK-1";
+    public const string ProtocolName = "IdNet-XK-2";
 
     public required bool IsInitiator { get; init; }
     public byte[]? SendKey { get; private set; }
@@ -54,9 +58,9 @@ public sealed class Handshake
             var ss = Dh(LocalPriv, Rs);             // DH(sA_priv,sR_pub) == responder's DH(sR_priv,sA_pub)
             var ee = Dh(EPriv, eB);                 // DH(eA,eB)
 
-            var k2 = DeriveTransportKey(es, ss, ee);
             var sAPub = Crypto.PublicKeyFromPrivate(LocalPriv);
             var transcript = Transcript(PublicKeyOfEph(), eB, sAPub);
+            var k2 = DeriveTransportKey(es, ss, ee, transcript); // transcript-bound: the keys commit to this handshake
 
             var expectedTag = Crypto.Seal(k2, 0, transcript, ReadOnlySpan<byte>.Empty); // ct empty -> tag only
             if (!CryptographicOperations.FixedTimeEquals(expectedTag, tag))
@@ -72,22 +76,33 @@ public sealed class Handshake
     }
 
     public static (PendingInitiator pending, byte[] msg1) Initiate(ReadOnlySpan<byte> localStaticPriv, ReadOnlySpan<byte> remoteStaticPub)
+        => Initiate(localStaticPriv, remoteStaticPub, ePriv: null);
+
+    /// <summary>Test-vector seam — a fixed initiator ephemeral, the <c>NoiseIK</c> constructors' injected-ephemeral
+    /// parameter under the same rule: for the golden vectors only; production callers use the two-argument form, and
+    /// reusing an ephemeral across handshakes destroys forward secrecy. The array is copied, never aliased.</summary>
+    internal static (PendingInitiator pending, byte[] msg1) Initiate(ReadOnlySpan<byte> localStaticPriv, ReadOnlySpan<byte> remoteStaticPub, byte[]? ePriv)
     {
-        var ePriv = Crypto.GeneratePrivateKey();
-        var eA = Crypto.PublicKeyFromPrivate(ePriv);
-        var es = Dh(ePriv, remoteStaticPub);
+        var e = (ePriv ?? Crypto.GeneratePrivateKey()).ToArray();
+        var eA = Crypto.PublicKeyFromPrivate(e);
+        var es = Dh(e, remoteStaticPub);
 
         var k1 = DeriveKey(es, "idnet-k1");
         var sAPub = Crypto.PublicKeyFromPrivate(localStaticPriv);
         var ctS = Crypto.Seal(k1, 0, eA, sAPub);   // seal initiator's static pub; only responder can open
 
-        return (new PendingInitiator(ePriv, localStaticPriv.ToArray(), remoteStaticPub.ToArray()), Frame(eA, ctS));
+        return (new PendingInitiator(e, localStaticPriv.ToArray(), remoteStaticPub.ToArray()), Frame(eA, ctS));
     }
 
     // ---- Responder side --------------------------------------------------------------
 
     /// <summary>Consume m1 and produce the completed handshake + message 2. Throws if m1 is forged.</summary>
     public static (Handshake done, byte[] msg2) Respond(byte[] msg1, ReadOnlySpan<byte> localStaticPriv /* sR */)
+        => Respond(msg1, localStaticPriv, ePrivB: null);
+
+    /// <summary>Test-vector seam — a fixed responder ephemeral; same rule as the Initiate seam above: for the golden
+    /// vectors only, the array copied and never aliased.</summary>
+    internal static (Handshake done, byte[] msg2) Respond(byte[] msg1, ReadOnlySpan<byte> localStaticPriv, byte[]? ePrivB)
     {
         var (eA, ctS) = Unframe(msg1, M1Len);
 
@@ -95,13 +110,13 @@ public sealed class Handshake
         var k1 = DeriveKey(es, "idnet-k1");
         var sAPub = Crypto.Open(k1, 0, eA, ctS) ?? throw new CryptographicFailure("m1 authentication failed");
 
-        var ePrivB = Crypto.GeneratePrivateKey();
-        var eB = Crypto.PublicKeyFromPrivate(ePrivB);
-        var ee = Dh(ePrivB, eA);                  // DH(eB,eA) == initiator's DH(eA,eB)
+        var eBPriv = (ePrivB ?? Crypto.GeneratePrivateKey()).ToArray();
+        var eB = Crypto.PublicKeyFromPrivate(eBPriv);
+        var ee = Dh(eBPriv, eA);                  // DH(eB,eA) == initiator's DH(eA,eB)
         var ss = Dh(localStaticPriv, sAPub);      // DH(sR,sA)
 
-        var k2 = DeriveTransportKey(es, ss, ee);   // same (es,ss,ee) order -> identical key on both sides
         var transcript = Transcript(eA, eB, sAPub);
+        var k2 = DeriveTransportKey(es, ss, ee, transcript); // same (es,ss,ee) order -> identical key on both sides
         var tag = Crypto.Seal(k2, 0, transcript, ReadOnlySpan<byte>.Empty);
 
         var (ka, kb) = Crypto.HkdfSplit(k2);       // responder mirrors initiator's send/recv
@@ -110,7 +125,8 @@ public sealed class Handshake
 
     // ---- shared math -----------------------------------------------------------------
 
-    private static byte[] DeriveTransportKey(byte[] es, byte[] ss, byte[] ee) => HKDFConcat("idnet-k2", es, ss, ee);
+    private static byte[] DeriveTransportKey(byte[] es, byte[] ss, byte[] ee, byte[] transcript)
+        => HKDFConcat("idnet-k2", [es, ss, ee], transcript);
 
     /// <summary>HKDF(salt = label, ikm = <paramref name="ikm"/>, info = ∅), 32 bytes — the label is the salt, not the info.</summary>
     private static byte[] DeriveKey(byte[] ikm, string label) => Crypto.Hkdf(ikm, 32, Encoding.UTF8.GetBytes(label));
@@ -118,9 +134,10 @@ public sealed class Handshake
     /// <summary>Canonical transcript both sides compute once eA,eB,sA are known.</summary>
     public static byte[] Transcript(byte[] eA, byte[] eB, byte[] sA) => Crypto.Sha256(Concat(Encoding.ASCII.GetBytes(ProtocolName), eA, eB, sA));
 
-    /// <summary>HKDF(salt = label, ikm = parts[0] ‖ parts[1] ‖ …, info = ∅), 32 bytes — the label is the salt, not the info.</summary>
-    private static byte[] HKDFConcat(string label, params byte[][] parts)
-        => Crypto.Hkdf(Concat(parts), 32, Encoding.UTF8.GetBytes(label));
+    /// <summary>HKDF(salt = label, ikm = parts[0] ‖ parts[1] ‖ …, info = <paramref name="info"/>), 32 bytes — the
+    /// label is the salt, not the info.</summary>
+    private static byte[] HKDFConcat(string label, byte[][] parts, byte[] info)
+        => Crypto.Hkdf(Concat(parts), 32, Encoding.UTF8.GetBytes(label), info);
 
     internal static byte[] Frame(byte[] a, ReadOnlySpan<byte> b) { var o = new byte[a.Length + b.Length]; Buffer.BlockCopy(a, 0, o, 0, a.Length); b.CopyTo(o.AsSpan(a.Length)); return o; }
 

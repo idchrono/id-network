@@ -4,7 +4,7 @@ title: Wire protocol
 description: UDP data-plane envelope, TCP data-link carrier and TCP control-plane framing with all message types and fields, all carried inside the per-client Noise IK session to the server.
 tags: [protocol, wire-format, udp, tcp]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-28T05:21:34+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-30T18:25:30+04:00 }
 ---
 
 # Wire protocol
@@ -47,6 +47,8 @@ offset  size  field
 | 4, 5 | — | reserved | — | the retired plaintext peer-to-peer `Ping`/`Pong`; **never reuse** — an old peer may still send them, and `Wire.TryParse` fails their type byte as undefined, so they are dropped before any handler sees them |
 | 6 | `WhoAmI` | node → server | empty | handled by the *server* only |
 | 7 | `WhoAmIResp` | server → node | observed endpoint (`EncodeEndpoint`) | ignored by the node (informational) |
+
+The `HsInit`/`HsReply`/`Data` bodies carry the two peers' own end-to-end XK-like session (protocol name `IdNet-XK-2`): its transport keys commit to the handshake transcript, so every `Data` frame is keyed by the handshake that made it — and a peer that has not upgraded establishes no session and silently drops the reply until both sides do: the upgraded side still answers the version-invariant m1, but the reply is rejected as unverifiable ([crypto-and-handshake.md](crypto-and-handshake.md)).
 
 ### Keepalive & stale-session recovery
 
