@@ -246,6 +246,12 @@ int Serve(string[] a)
     // whose public half (serverPubHex) is stamped into every generated config.
     var clients = new ClientStore(clientsPath, serverKey.Public, tcp, udp);
 
+    // Handshake replay floor (spec #637): the per-node TAI64N replay table persists to <data>/replay-floor.json
+    // (0600, atomic), loaded HERE — before the control port accepts — and flushed on a 30 s throttle plus at clean
+    // shutdown, so a restart no longer reopens the replay window. Self-heal: a corrupt or unreadable file is
+    // quarantined to .corrupt and Warned once (the coordination server says so through its log channel), never fatal.
+    var replayFloor = ReplayFloorStore.Open(Path.Combine(dataDir, ReplayFloorStore.FileName));
+
     // In-server backups (plan container-deploy): the server snapshots its own data directory on a schedule —
     // a tar.gz of the whole dir (the server static key + all client records). The web UI (when up) is the
     // management surface; the same binary serves the plain deploy, so the feature is always constructed.
@@ -339,6 +345,7 @@ int Serve(string[] a)
         assignedIps: clients.GetAssignedIps(),
         traffic: trafficLedger, // task 07 additive tap (null-safe in the loops when the store failed to open)
                                 // #213: the admission budget in front of the coordination ports — unconditional since spec #236 (production defaults).
+        replayFloor: replayFloor, // #637: the persisted replay floor — a restart no longer reopens the replay window
         log: (level, message) => // always-on connection lifecycle + fault lines; ServerLog mirrors to journal AND the daily file like every other line
             {
                 switch (level)
