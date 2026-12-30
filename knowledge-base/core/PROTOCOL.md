@@ -4,7 +4,7 @@ title: Wire protocol (v1) normative spec
 description: Byte-level wire protocol specification for second implementations, pinned by golden test vectors — the client ↔ server session layer (Noise IK, session-sealed control / UDP / data-link) and the inner relay envelope.
 tags: [protocol, wire-format, spec, session, noise-ik]
 status: stable
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-29T22:25:00+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-30T19:15:05+05:00 }
 ---
 
 # idnet wire protocol (v1) — normative spec for second implementations
@@ -51,7 +51,7 @@ After m1 authenticates, the server admits the client only when **all** of these 
 1. the m1 payload parses as a `register` frame whose `NodeIdHex` = fingerprint(proven static key) and `PubKeyHex` = that key (cross-checks — the handshake already proves the key);
 2. `Network` = `default` (the only hosted network);
 3. a `clients.json` record exists for that node id, is **not revoked**, and stores that public key;
-4. the m1's TAI64N is not more than 5 min ahead of the server clock, and is either newer than the last one accepted for that node (the floor, which then advances) or an **unseen** stamp strictly inside the floor's 5-minute past window — any stamp already accepted for that node is a replay and is refused. The replay table (floor + up to 64 accepted in-window stamps, pruned at `floor − window`) is in memory, checked and advanced atomically, and shared with [rekeys](#rekey-rekey-init--rekey-ok); after a server restart it starts empty (see [security-and-limitations.md](security-and-limitations.md#residual-risks-of-the-session-layer)).
+4. the m1's TAI64N is not more than 5 min ahead of the server clock, and is either newer than the last one accepted for that node (the floor, which then advances) or an **unseen** stamp strictly inside the floor's 5-minute past window — any stamp already accepted for that node is a replay and is refused. The replay table (floor + up to 64 accepted in-window stamps, pruned at `floor − window`) is checked and advanced atomically, and shared with [rekeys](#rekey-rekey-init--rekey-ok); the reference server persists it to `<data>/replay-floor.json`, so a restart does not empty it — a crash loses only the admissions since the last flush (see [security-and-limitations.md](security-and-limitations.md#residual-risks-of-the-session-layer)).
 
 **Silent failure.** Any failure before m2 — m1 does not authenticate, the record is unknown/revoked/mismatched, a replayed or stale stamp, a foreign network or identity, no first frame within the bound — closes the TCP connection **without writing a single byte**. The reason goes only to the server's log (`tcp: <remote> node=<id8> refused silently — <reason>` / `tcp: <remote> handshake failed (…) — closing silently`). There is no `rejected` message type any more (deleted: every refusal is pre-m2 and silent). A refusal closes immediately; only a connection that sends nothing waits for the first-frame bound.
 
@@ -129,7 +129,7 @@ client → server  {"t":"rekey-init","M1":"<base64 m1>"}    m1 payload = TAI64N 
 server → client  {"t":"rekey-ok","M2":"<base64 m2>"}      m2 payload = padLen ‖ pad 0..64 (no body)
 ```
 
-The inner m1/m2 use the same pattern, prologue and Elligator2 codec as the connection handshake, without the `[len]` prefix. The server answers only when m1 authenticates, proves the **session's own** static key (a rekey cannot switch identity), the session is still the member's current one, and the stamp is newer than the last accepted for that node — or is an **unseen** stamp strictly inside its 5-minute past window: any stamp already accepted for that node (by a registration or an earlier rekey) is a replay and is refused, a stamp at or older than the window edge stays refused, and an admitted in-window stamp never rewinds the floor (same replay table, in memory — empty after a server restart). A refused rekey is logged (`rekey refused — …`) and **closes the connection**; the client then reconnects with a full handshake.
+The inner m1/m2 use the same pattern, prologue and Elligator2 codec as the connection handshake, without the `[len]` prefix. The server answers only when m1 authenticates, proves the **session's own** static key (a rekey cannot switch identity), the session is still the member's current one, and the stamp is newer than the last accepted for that node — or is an **unseen** stamp strictly inside its 5-minute past window: any stamp already accepted for that node (by a registration or an earlier rekey) is a replay and is refused, a stamp at or older than the window edge stays refused, and an admitted in-window stamp never rewinds the floor (same replay table — the reference server persists it across restarts; a crash loses only the admissions since the last flush). A refused rekey is logged (`rekey refused — …`) and **closes the connection**; the client then reconnects with a full handshake.
 
 Key switch — lossless in both directions:
 
