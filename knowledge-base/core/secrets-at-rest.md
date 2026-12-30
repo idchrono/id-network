@@ -5,7 +5,7 @@ description: The house rules for anything that writes or logs a credential — o
 tags: [security, secrets, file-modes, redaction]
 status: stable
 
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T07:06:29+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-30T19:15:05+05:00 }
 ---
 
 # Purpose
@@ -43,7 +43,8 @@ closes the gap instead** (see below). `!IsWindows()` — not `IsLinux()||IsMacOS
 also covers Android and BSD, which the legacy guards skipped.
 
 **Users** (all through the same writer): server `<data>/web-token`, `server-key.json`, `clients.json`,
-`networks.json`, `security.json`, `backups.json` and the backup part-files (`BackupService` stream
+`networks.json`, `security.json`, `backups.json`, `replay-floor.json` (the handshake replay table — replay
+state, not a credential, but held 0600 under the same rules) and the backup part-files (`BackupService` stream
 options carry the same `UnixCreateMode 0600`); the SQLite logs DB is tightened best-effort (db + `-wal` + `-shm`) at
 open; client `<config dir>/web-token`, `profiles.json`, `settings.json`, `routing.json` (incl. its one-time
 dns-forwarding migration write), `stats.json`, `connection-state.json`,
@@ -68,7 +69,10 @@ An existing file from an older build is **tightened on load, never refused** —
 installs for a mode the user did not choose. `ReadTokenFileContents` and `ProfileStore.Load` chmod a more-permissive
 file to 0600 after the read (content beats mode: a failing chmod never loses the read, and the read stands
 regardless). The server's own secret loaders follow the same rule: `server-key.json`, the identity keypair
-and the `web-token` file are tightened through `ServiceFiles.TightenSecretMode` after a successful read.
+and the `web-token` file are tightened through `ServiceFiles.TightenSecretMode` after a successful read. The data-dir
+state stores take the quarantine path instead — a corrupt or unreadable `replay-floor.json` is moved aside to
+`replay-floor.json.corrupt` and read as an empty table (the `SettingsStore` pattern), never tightened and kept: its
+content is replay state, and a partially trusted table would reopen the replay window the file claims to have closed.
 
 # Secrets never ride logs or argv echoes
 

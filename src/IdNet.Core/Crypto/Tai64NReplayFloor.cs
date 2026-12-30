@@ -29,8 +29,42 @@ internal sealed class Tai64NReplayFloor
     /// <summary>The newest accepted stamp; it never moves backwards.</summary>
     public ReadOnlySpan<byte> Floor => _floor;
 
+    /// <summary>The remembered stamps in admission order (the floor included), as a read-only view — the
+    /// persistence layer (#637, <c>ReplayFloorStore</c>) serializes it back to disk; the <see cref="MaxSeen"/>
+    /// invariant cannot be broken from outside.</summary>
+    public IReadOnlyList<byte[]> Seen => _seen;
+
     /// <summary>How many accepted stamps the table remembers (the floor included).</summary>
     public int SeenCount => _seen.Count;
+
+    /// <summary>Restores a persisted table (#637): the floor plus the stamps remembered with it. Every stamp must be
+    /// exactly 12 bytes long — structure is not validated, and an undecodable stamp degrades gracefully by design;
+    /// the floor is part of the seen list by construction (a hand-edited document that left it out gets it back);
+    /// the cap holds — more stamps than <see cref="MaxSeen"/> is a corrupt document, not a table to clamp (the
+    /// caller's load path quarantines it).</summary>
+    internal Tai64NReplayFloor(ReadOnlySpan<byte> floor, List<byte[]> seen) : this(floor)
+    {
+        _seen.Clear();
+        foreach (var stamp in seen)
+        {
+            if (stamp.Length != Tai64N.Length)
+            {
+                throw new ArgumentException("TAI64N stamps are 12 bytes.", nameof(seen));
+            }
+
+            _seen.Add(stamp.ToArray());
+        }
+
+        if (!_seen.Exists(s => s.SequenceEqual(_floor)))
+        {
+            _seen.Add(_floor.ToArray()); // the floor is remembered too, as the primary constructor makes it
+        }
+
+        if (_seen.Count > MaxSeen)
+        {
+            throw new InvalidOperationException($"a persisted table holds {_seen.Count} stamps — over the {MaxSeen} cap.");
+        }
+    }
 
     /// <summary>Check-and-advance in one step. A stamp strictly newer than the floor is admitted and becomes the floor;
     /// the remembered stamps at or older than <c>floor − window</c> are dropped. A stamp not newer is admitted only when
