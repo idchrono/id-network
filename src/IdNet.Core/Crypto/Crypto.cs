@@ -42,7 +42,7 @@ public static class Crypto
 
     /// <summary>Full RFC 5869 HKDF-SHA256 (Extract then Expand): HKDF(salt = <paramref name="salt"/>, ikm = <paramref name="ikm"/>,
     /// info = <paramref name="info"/>); an empty salt or info is passed as absent. Mind the positional order — the XK handshake
-    /// (<c>Noise.cs</c>) passes its label as the third argument, i.e. HKDF(salt = label, ikm = …, info = ∅).</summary>
+    /// (<c>Noise.cs</c>) passes its label as the third argument (the salt): k1 with empty info, k2 with the transcript as info.</summary>
     public static byte[] Hkdf(byte[] ikm, int outputLen, ReadOnlySpan<byte> salt = default, ReadOnlySpan<byte> info = default)
         => HKDF.DeriveKey(HashAlgorithmName.SHA256, ikm, outputLen, ToNullIfEmpty(salt), ToNullIfEmpty(info));
 

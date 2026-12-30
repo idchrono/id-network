@@ -4,14 +4,14 @@ title: Cryptography & handshake
 description: Primitives, the peer ↔ peer XK-like key exchange, the client ↔ server Noise IK session (Elligator2, session ciphers, rekey), transport frames, replay protection.
 tags: [crypto, handshake, security]
 status: stable
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-29T22:25:00+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-30T18:25:30+04:00 }
 ---
 
 # Cryptography & handshake
 
 All protocol crypto lives in `src/IdNet.Core/Crypto/Crypto.cs` (primitives), `Noise.cs` (handshake) and `CipherState.cs` (transport framing). The primitives are vetted libraries; the *protocol* around them is purpose-built for idnet. `NoiseIK.cs` and `Elligator2.cs` add a standard Noise IK handshake and Elligator2 key hiding; together with `SessionKeys.cs`, `SessionCipher.cs`, `DatagramPlane.cs`, `ReplayWindow.cs`, `Tai64N.cs` and `Protocol/ControlSession.cs` they form the **client ↔ server session** that seals everything a node exchanges with the server (see [Noise IK](#noise-ik-client--server), [Session layer](#session-layer-built-on-noise-ik) and [Elligator2](#elligator2-encoding) below).
 
-> ⚠️ This handshake was designed from first principles for this project. It has unit tests (`tests/IdNet.Core.Tests/HandshakeTests.cs`) covering mutual authentication, tamper rejection and replay — but it has **not** had an external security audit. See [security-and-limitations.md](security-and-limitations.md).
+> ⚠️ This handshake was designed from first principles for this project. It has unit tests (`tests/IdNet.Core.Tests/HandshakeTests.cs`, `HandshakeVectorsTests.cs`) covering mutual authentication, tamper rejection, replay and byte-exact golden vectors — but it has **not** had an external security audit. See [security-and-limitations.md](security-and-limitations.md).
 
 ## Primitives (`Crypto` class)
 
@@ -30,7 +30,7 @@ Each node has a long-term X25519 static keypair (`KeyPair`, persisted as hex JSO
 - initiator A: private `sA_priv`, public `sA`
 - responder B: private `sR_priv`, public `sR` (= the "rs" that A already knows from the directory)
 
-## Handshake — XK-like, protocol name `"IdNet-XK-1"`
+## Handshake — XK-like, protocol name `"IdNet-XK-2"`
 
 Precondition: **the initiator already knows the responder's static public key** (it is in the peer directory). The responder learns the initiator's static only by decrypting message 1.
 
@@ -40,11 +40,13 @@ m2 = eB ‖ tag                       tag = Seal(k2, aad=transcript, "")
 
     ss         = DH(sA_priv, sR)   == responder's DH(sR_priv, sA)     (mutual static binding)
     ee         = DH(eA_priv, eB)                                        (forward secrecy)
-    k2         = HKDF(salt = "idnet-k2", ikm = es ‖ ss ‖ ee, info = ∅)
-    transcript = SHA-256( "IdNet-XK-1" ‖ eA ‖ eB ‖ sA )
+    transcript = SHA-256( "IdNet-XK-2" ‖ eA ‖ eB ‖ sA )
+    k2         = HKDF(salt = "idnet-k2", ikm = es ‖ ss ‖ ee, info = transcript)   — the transcript rides in the info slot
 ```
 
-`HKDF` here is full RFC 5869 HKDF-SHA256 with a 32-byte output. The label is the **salt**, not the info: `Noise.cs` passes it as the third positional argument of `Crypto.Hkdf(ikm, outputLen, salt, info)`, and the info is empty. Every shipped build derives `k1`/`k2` this way, so the layout is part of the wire and does not change — moving the label to info would break the handshake with every old peer. The session layer below puts its label in the info slot instead (`SessionKeys`).
+`HKDF` here is full RFC 5869 HKDF-SHA256 with a 32-byte output. The label is the **salt**, not the info: `Noise.cs` passes it as the third positional argument of `Crypto.Hkdf(ikm, outputLen, salt, info)`. `k1` keeps the empty-info layout every shipped build derives; `k2` carries the handshake **transcript** in the info slot, so every transport frame is keyed by the handshake that made it (the transcript is the AAD of m2's tag as well). The label stays in the salt for both keys — moving it to info would break the handshake with every old peer. The session layer below puts its label in the info slot instead (`SessionKeys`).
+
+Because the transcript commits to the protocol name, the two names derive different keys for the same DH inputs: a peer still on the old derivation (`"IdNet-XK-1"`, `info = ∅`) and a node on this one (`"IdNet-XK-2"`) establish **no** peer session until both sides upgrade — the mismatch fails closed: the mismatched side establishes no session and silently drops the reply (the upgraded side still answers the version-invariant m1; the reply is rejected as unverifiable). The client ↔ server session layer is untouched, so members keep coordinating throughout (the upgrade note is in [deploy-run.md](../guides/deploy-run.md)).
 
 Byte layout on the wire (inside a UDP envelope body, see [wire-protocol.md](wire-protocol.md)):
 
@@ -64,7 +66,9 @@ Byte layout on the wire (inside a UDP envelope body, see [wire-protocol.md](wire
 - initiator A → `SendKey = ka`, `RecvKey = kb`
 - responder B → `SendKey = kb`, `RecvKey = ka`
 
-so `A.send == B.recv` and vice versa, while the two directions use **different** keys (no nonce reuse across a session). Both sides also store an equal `TranscriptHash`.
+so `A.send == B.recv` and vice versa, while the two directions use **different** keys (no nonce reuse across a session). Both sides also store an equal `TranscriptHash` — the very transcript `k2`'s info slot commits to.
+
+**Golden vectors.** `tests/IdNet.Core.Tests/Vectors/HandshakeVectors.cs` (`HandshakeVectorsTests`) pins the v2 derivation byte-exact — transcript, `k2`, the split keys and `m1` — computed independently of the implementation, and keeps the v1 vectors of the same inputs as negative tests: v1 keys and messages fail closed under v2. A property test covers splice resistance: identical DH inputs under a differently ordered transcript derive different keys, and frames sealed under one session never open under the other's. `ProtocolVectorsTests.Noise_Transcript_Hash` pins the transcript over fixed raw inputs (the value in [PROTOCOL.md](PROTOCOL.md#golden-test-vectors-fixed-inputs)).
 
 ## Transport frames (`CipherState`)
 
@@ -81,7 +85,7 @@ One `CipherState` per direction. A frame is:
 
 ## Noise IK (client ↔ server)
 
-> **Status: in use.** `src/IdNet.Core/Crypto/NoiseIK.cs` drives every client ↔ server session: `ControlSession` runs it with prologue `idnet-session-v1` and the `Elligator2Codec` (client static = its server-minted X25519 node key, server static = `<data>/server-key.json`). The byte layouts are normative in [PROTOCOL.md](PROTOCOL.md#session-layer-client--server); how the session keys are used is summarised in [Session layer](#session-layer-built-on-noise-ik) below. The peer ↔ peer XK-like handshake above is unrelated and unchanged — it still runs end to end inside the relayed datagrams. Like the rest of this file, it has **not had an external security audit**.
+> **Status: in use.** `src/IdNet.Core/Crypto/NoiseIK.cs` drives every client ↔ server session: `ControlSession` runs it with prologue `idnet-session-v1` and the `Elligator2Codec` (client static = its server-minted X25519 node key, server static = `<data>/server-key.json`). The byte layouts are normative in [PROTOCOL.md](PROTOCOL.md#session-layer-client--server); how the session keys are used is summarised in [Session layer](#session-layer-built-on-noise-ik) below. The peer ↔ peer XK-like handshake above is unrelated — it still runs end to end inside the relayed datagrams, and this session layer does not touch its keys. Like the rest of this file, it has **not had an external security audit**.
 
 **Pattern** `Noise_IK_25519_ChaChaPoly_SHA256` (`NoiseIK.ProtocolName`), Noise spec rev 34, implemented on the project's own primitives (no external Noise library):
 
@@ -183,6 +187,5 @@ What the client ↔ server session adds on top of `NoiseIK` (normative layouts: 
 
 These concern the **peer ↔ peer** XK-like session; the client ↔ server session binds its keys to the Noise handshake hash and rekeys every 5 minutes.
 
-1. **Handshake→transport binding is implicit.** The session key commits to both ephemerals and statics, but the stored `TranscriptHash` is *not* mixed into transport keys nor used as AAD on the first data frame. Binding it explicitly would prevent certain cross-session splice attacks — a cheap hardening step not yet done.
-2. **No pre-shared key / post-compromise ratchet.** Re-handshakes reset counters but there's no continuous key rotation; long-lived peer sessions keep one set of keys until torn down.
-3. **Not audited.** Treat as experimental crypto-adjacent code, reviewed only by unit tests.
+1. **No pre-shared key / post-compromise ratchet.** Re-handshakes reset counters but there's no continuous key rotation; long-lived peer sessions keep one set of keys until torn down.
+2. **Not audited.** Treat as experimental crypto-adjacent code, reviewed only by unit tests.

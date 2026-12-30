@@ -4,7 +4,7 @@ title: Deploy and run
 description: 'End-to-end deployment: server install (INSTALL.md one-liner or install-service by hand), the GitHub Actions release (the official update feed — the only update source; the one-time manifest-key and APK release keystore mint), VPS hardening, client join, verification, revocation, transport and log-level choice, backups, update/rollback (the server updates itself from the web UI), and the one-time move to GitHub-only updates.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-29T22:25:00+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-30T18:25:30+04:00 }
 ---
 
 # Deploy and run
@@ -690,6 +690,13 @@ Diagnostics follow the log level only — there is no separate verbose switch (`
   automatically on their next activity. `server-key.json`/`clients.json`/`networks.json` persist under
   `/var/lib/idnet`, so the key and the records survive and configs keep working. tcp-transport nodes
   re-open their data-link with the new registration's token on their own.
+- **Peer session never establishes between mixed builds** → the peer ↔ peer handshake (protocol name
+  `IdNet-XK-2`) commits its transcript into the transport keys; a node still on the older derivation
+  (`IdNet-XK-1`) and an upgraded node establish **no** peer session until both sides upgrade — the mismatch
+  fails closed: the mismatched side establishes no session and silently drops the reply (the upgraded side
+  still answers the version-invariant m1; the reply is rejected as unverifiable). The client ↔ server control
+  plane is untouched, so members still register and coordinate; only member-to-member sessions need both
+  sides. Upgrade the server and all clients together.
 
 ### TCP data-plane transport
 
