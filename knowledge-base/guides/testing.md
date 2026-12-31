@@ -1,10 +1,10 @@
 ---
 type: Guide
 title: Testing the suite — load invariance, hang net, meaningfulness and gate-run attribution
-description: 'How the ten per-product test projects stay honest under load and on time: xUnit v3 executables on the VSTest path, the uniform per-test hang net over the inner TimingBudget/Wait outcome waits, the load-invariance contract every timing-sensitive test carries (the storm''s thread-pool stall class, kernel UDP tail-drops, process-wide statics), the collection lanes and load harnesses that prove it, the meaningfulness rubric, the source guards, the documented flake classes and the gate-run attribution handling.'
+description: 'How the ten per-product test projects stay honest under load and on time: xUnit v3 executables on the VSTest path, the uniform per-test hang net over the inner TimingBudget/Wait outcome waits, the load-invariance contract every timing-sensitive test carries (the storm''s thread-pool stall class, kernel UDP tail-drops, process-wide statics), the collection lanes and load harnesses that prove it, the meaningfulness rubric, the source guards, the test-support seams and their gate tests, the documented flake classes and the gate-run attribution handling.'
 tags: [testing, xunit, load-invariance, flakiness, quality, guide]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-31T06:10:24+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T11:40:00+05:00 }
 ---
 
 # Testing the suite
@@ -184,12 +184,37 @@ are Compile-linked into every test project, so each assembly's run re-verifies t
 |---|---|
 | `TimingGuardTests` | a fixed-amount delay before an assertion, or a literal amount inside a sampling loop |
 | `TestPortsGuardTests` | constructing `DesktopApp`/`Engine` outside the ephemeral-port fixture helper |
-| `TestProjectBoundaryGuard` | a test project referencing anything but its own product project |
+| `TestProjectBoundaryGuard` | a test project referencing anything but its own product project, or `IdNet.Core`'s internals visible to any test project but its own pair |
 | `TestTimeoutGuardTests` | a `[Fact]`/`[Theory]` without the hang net's policy timeout, or with an ad-hoc literal |
 | `TestMeaningfulnessGuardTests` | a test body without an assertion and without a `// meaningfulness:` justification |
 
 Writing a new guard: scan with `TestSourceScanner`, fail with the violation list in the assertion message, and
 plant the violation in a companion test — a guard without its planted test is a scan nobody proved.
+
+## Test support seams
+
+Ownership puts a test where the code lives, but a few claims cannot relocate without weakening: the subject is
+another project's code (an Engine-shaped fixture, an embedded server node), and the assertion needs an internal
+hook of `IdNet.Core` that has no public observable. Those claims ride a **test-support seam**
+([glossary](../glossary.md)) — a narrow PUBLIC guarded entry in the product assembly, one seam class per hook
+group: `UpdateTestSupport` (the update feed's two hooks), `DohTestSupport` (DohClient's handler-injected ctor,
+the Engine DNS-egress tests' injection point), `MeshNodeTestSupport` (the heartbeat/fragment reads),
+`CoordinationServerTestSupport` (the accepted-connection count) and `PfAnchorTestSupport` (the pf temp-dir
+read). The contract, in every seam:
+
+- The internal hook stays internal; the public surface gains exactly the guarded entry, and the entry's body
+  does only what the hook does — a factory wrapping the internal ctor, a pure read, a counting wrap.
+- Every entry refuses, before its body runs, any caller whose first stack frame outside the seam class is not
+  a `*.Tests` assembly — so the seam cannot become a runtime hole: a product assembly wiring it in fails loudly
+  instead of silently standing a handler in for the provider or overriding a trust anchor.
+- A test that wants the real behaviour rides the product's own public seams (a factory parameter, a public
+  ctor), never the test-support class.
+
+The refusal path is gate-tested (`TestSupportSeamGateTests` — a Reflection.Emit assembly deliberately not named
+`*.Tests` calls every entry, and the gate throws before the body touches any argument), and the grant set the
+seams replaced is pinned in both directions by `TestProjectBoundaryGuard`: `IdNet.Core`'s
+`InternalsVisibleTo` set is exactly `{IdNet.Core.Tests}` — a re-grant, a new grant or a removal is a visible
+red test rather than a silent csproj edit.
 
 ## The load harnesses
 

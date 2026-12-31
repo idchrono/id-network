@@ -828,7 +828,7 @@ public sealed class FullTunnelEngineTests
         engine.LocalExitStatePath = localExitState; // never the real client state dir
         engine.SocketMarkEscapes = true;            // no DoH provider host routes: every add-direct/add-tunnel below is the router's
         engine.ProviderHostResolver = _ => [IPAddress.Parse("203.0.113.53")];
-        engine.DohClientFactory = (url, pins, diag) => new DohClient(url, TimeSpan.FromSeconds(2), 0, false, diag, new FakeProvider(), pinnedAddresses: pins);
+        engine.DohClientFactory = (url, pins, diag) => DohTestSupport.CreateWithHandler(url, TimeSpan.FromSeconds(2), 0, false, diag, new FakeProvider(), pinnedAddresses: pins);
         return engine;
     }
 

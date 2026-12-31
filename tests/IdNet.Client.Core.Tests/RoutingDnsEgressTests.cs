@@ -107,7 +107,7 @@ public sealed class RoutingDnsEgressTests
         engine.LocalExitStatePath = TempFile();
         engine.SocketMarkEscapes = socketMarkEscapes; // true: no provider host routes; false: pins ride the route table
         engine.ProviderHostResolver = _ => [DohPin];
-        engine.DohClientFactory = (url, pins, diag) => new DohClient(url, TimeSpan.FromSeconds(2), 0, false, diag, new FakeProvider(), pinnedAddresses: pins);
+        engine.DohClientFactory = (url, pins, diag) => DohTestSupport.CreateWithHandler(url, TimeSpan.FromSeconds(2), 0, false, diag, new FakeProvider(), pinnedAddresses: pins);
         return engine;
     }
 
