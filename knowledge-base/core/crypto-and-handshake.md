@@ -4,7 +4,7 @@ title: Cryptography & handshake
 description: Primitives, the peer ↔ peer XK-like key exchange, the client ↔ server Noise IK session (Elligator2, session ciphers, rekey), transport frames, replay protection.
 tags: [crypto, handshake, security]
 status: stable
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T02:30:51+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T02:50:24+05:00 }
 ---
 
 # Cryptography & handshake
@@ -81,7 +81,7 @@ One `CipherState` per direction. A frame is:
 - The AEAD nonce comes from the same counter; the 8-byte header is passed as **associated data**, so a frame cannot be reordered or replayed without breaking its tag.
 - A **sliding-window replay guard** (window = 64 frames) additionally rejects captured-but-valid-looking replays: it tracks the highest accepted counter plus a 64-bit bitmap of recent counters, tolerating UDP reordering up to 63 behind and dropping duplicates or too-old frames (`IsFresh`/`MarkAccepted`).
 - **Thread-safety.** `Seal` is safe to call concurrently — it reserves its counter atomically — but `Open`'s check-and-mark is **not**: two concurrent opens can both pass `IsFresh` before either `MarkAccepted` lands and admit a replay. One instance carries one peer's receive direction, so the **caller** serializes access per peer — `MeshNode` does it with the `lock (peer)` around `OnData`; nothing inside `CipherState` makes sharing safe. Contrast `SessionCipher`, whose replay check-and-mark IS atomic ([Session layer](#session-layer-built-on-noise-ik)).
-- No in-place reset: a re-handshake never reuses a `CipherState` — `MeshNode` installs new instances (fresh key, send counter 0, empty replay window) and drops the old ones; their key bytes are not zeroed (left to the GC).
+- No in-place reset: a re-handshake never reuses a `CipherState` — `MeshNode` installs new instances (fresh key, send counter 0, empty replay window). The replaced **receive** cipher is not dropped outright: it is retained as a generation that keeps opening frames until its own grace ends (10 s — the control plane's `RekeyGrace` window, for the same reason: a frame sealed under the old send key, still in flight when the peer switched, must not be lost), newest first and capped at `DatagramPlane.MaxReceiveGenerations` = 64 — over the cap the oldest generation is evicted early and frames sealed under it then fail to open (counted at the drop stage, never silently lost); replay stays per generation. The replaced **send** cipher is dropped — the peer still accepts its key for the grace. Key bytes are not zeroed (left to the GC).
 
 ## Noise IK (client ↔ server)
 
@@ -187,5 +187,5 @@ What the client ↔ server session adds on top of `NoiseIK` (normative layouts: 
 
 These concern the **peer ↔ peer** XK-like session; the client ↔ server session binds its keys to the Noise handshake hash and rekeys every 5 minutes.
 
-1. **No pre-shared key / post-compromise ratchet.** Re-handshakes reset counters but there's no continuous key rotation; long-lived peer sessions keep one set of keys until torn down.
+1. **No pre-shared key / post-compromise ratchet.** Long-lived peer sessions no longer keep one key set until torn down — every established session **rekeys periodically** ([peer-session rekey](node-agent.md#session-establishment)): a fresh XK handshake (fresh ephemerals, so fresh `ee`) to the peer on a per-peer jittered deadline (`Options.PeerRekeyInterval`; null = 5 min mirroring the control-plane cadence, `TimeSpan.Zero` = off — one key set for the session's lifetime), riding the existing relayed `HsInit`/`HsReply` exchange with no wire-format change, completing through the reply path that installs the fresh pair (the replaced receive generation kept for the grace above) and re-arming the deadline. That bounds any single key set's lifetime — one interval plus the receive grace — when the rekey completes; an unanswered rekey is retried every handshake-retry window (8 s) while the session keeps working on the old keys, so the old key set persists until a rekey completes or the session is torn down. The fresh `ee` per re-handshake gives forward secrecy for the old keys once both sides have dropped them. What it does **not** buy is the ratchet itself: a node compromised mid-session reads everything it holds from that point on (the rekey rides through the compromised node), a key set captured while live is bounded in time rather than revoked, and there is still no pre-shared key.
 2. **Not audited.** Treat as experimental crypto-adjacent code, reviewed only by unit tests.

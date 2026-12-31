@@ -34,10 +34,20 @@ internal sealed class Peer(byte[] pubKey)
     public Handshake.PendingInitiator? Pending;   // set while we wait for HsReply
     public readonly Queue<byte[]> OutQueue = new();  // IP packets buffered until the session is ready (bounded: drop-oldest)
 
+    // Peer-session rekey (spec #636): when a completed re-handshake replaces the key pair, the replaced
+    // receive cipher is retained as a generation that keeps opening frames until its own grace ends — a
+    // frame sealed under the old send key, still in flight when the peer switched, is not lost. Newest
+    // first, capped at DatagramPlane.MaxReceiveGenerations. Only touched under `lock (peer)` — the same
+    // serialization OnData's open already rides (CipherState's check-and-mark is not atomic, and the
+    // replaced ciphers are not disposed: an open may still be running on them).
+    private sealed record RxGeneration(CipherState Cipher, DateTime UntilUtc);
+    private RxGeneration[] _rxGrace = [];
+
     public DateTime LastHandshakeAttemptUtc;      // gates re-initiation of a stalled handshake
     public DateTime LastEncryptedRxUtc = DateTime.UtcNow;  // last frame that AUTHENTICATED from this peer — the staleness clock
     public DateTime LastDataTxUtc;                // last Data frame we sent it ("we're talking, they answer nothing" detector)
     public DateTime LastKeepaliveTxUtc;           // last keepalive probe we sent (throttle replies to avoid ping-pong)
+    public DateTime NextRekeyUtc;                 // when the current key set reaches end of life (spec #636); default = not armed / rekey off
 
     /// <summary>True when a session exists but authenticated replies stopped while we keep sending: the peer most
     /// likely restarted (its replay window/keys reset), so every frame we send fails its AEAD silently forever.</summary>
@@ -47,6 +57,94 @@ internal sealed class Peer(byte[] pubKey)
         && DateTime.UtcNow - LastEncryptedRxUtc >= staleAfter;
 
     public bool SessionReady => Send is not null && Recv is not null;
+
+    /// <summary>Install a completed handshake's key pair — no in-place reset, fresh <see cref="CipherState"/>
+    /// instances (crypto-and-handshake.md → Transport frames). The send side switches atomically (a seal
+    /// already running finishes under the old key — the peer still accepts that key for the grace); the
+    /// receive side installs the new generation and retains the replaced one until its own grace ends
+    /// (#631's per-generation pattern, on <see cref="DatagramPlane"/>, here on the peer session's pair —
+    /// spec #636). Returns true when the pair replaced a LIVE session — a rekey — false on the first
+    /// install. Caller holds <c>lock (peer)</c>.</summary>
+    public bool InstallSessionKeys(byte[] sendKey, byte[] recvKey, TimeSpan grace)
+    {
+        var rekeyed = SessionReady;
+        if (Recv is { } replaced)
+        {
+            var now = DateTime.UtcNow;
+            var next = new RxGeneration[unchecked(_rxGrace.Length + 1)];
+            next[0] = new RxGeneration(replaced, now + grace); // the replaced generation earns its grace from NOW (#631)
+            for (var i = 0; i < _rxGrace.Length; i++)
+            {
+                next[i + 1] = _rxGrace[i]; // deeper generations keep the deadline they earned when they were replaced (they expire earliest — oldest first)
+            }
+
+            _rxGrace = TrimRxGrace(next, now);
+        }
+
+        Send = new CipherState(sendKey);
+        Recv = new CipherState(recvKey);
+        return rekeyed;
+    }
+
+    /// <summary>Open one inbound Data frame: the current receive cipher first, then every retained
+    /// generation still inside its grace (newest first — an honest frame is the current key or one of the
+    /// recent ones). Null on a bad tag, a replay or an expired generation — the caller counts the frame
+    /// (<c>RxAuthFailed</c>), it is never dropped silently. Caller holds <c>lock (peer)</c>.</summary>
+    public byte[]? OpenInbound(ReadOnlySpan<byte> frame)
+    {
+        var opened = Recv?.Open(frame);
+        if (opened is not null)
+        {
+            return opened;
+        }
+
+        var now = DateTime.UtcNow;
+        foreach (var generation in _rxGrace)
+        {
+            if (now >= generation.UntilUtc)
+            {
+                continue; // expired generation — pruned at the next install
+            }
+
+            opened = generation.Cipher.Open(frame);
+            if (opened is not null)
+            {
+                return opened;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Tear the session down (the stale-session detector: the peer restarted or vanished): the
+    /// keys go, and with them the retained receive generations — a fresh session starts a fresh lineage
+    /// (spec #636). Caller holds <c>lock (peer)</c>.</summary>
+    public void TearDownSession()
+    {
+        Send = null;
+        Recv = null;
+        Pending = null;
+        _rxGrace = [];
+    }
+
+    /// <summary>Drop expired generations and the oldest past <see cref="DatagramPlane.MaxReceiveGenerations"/>
+    /// — the bound on memory and on the worst-case open work per frame (one AEAD open per retained
+    /// generation). Caller holds <c>lock (peer)</c>.</summary>
+    private static RxGeneration[] TrimRxGrace(RxGeneration[] generations, DateTime now)
+    {
+        var keep = generations.Length;
+        while (keep > 0 && generations[keep - 1].UntilUtc <= now)
+        {
+            keep--; // expired (oldest first — the list is newest first)
+        }
+
+        if (keep > DatagramPlane.MaxReceiveGenerations)
+        {
+            keep = DatagramPlane.MaxReceiveGenerations; // over the cap: the oldest generations go first
+        }
+
+        return keep == generations.Length ? generations : generations.AsSpan(0, keep).ToArray();
+    }
 }
 
 /// <summary>The member-directory cluster (#294 slice 4): who belongs to this network — the peer directory, the overlay

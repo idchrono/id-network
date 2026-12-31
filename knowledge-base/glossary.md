@@ -16,6 +16,12 @@ Legacy spellings stay listed, marked `legacy` with what replaced them.
 This is the KB's concept glossary — not the web UIs' `ui/src/glossary.ts` (the SPA's canonical-wording pins, a
 separate thing).
 
+## Mesh & crypto
+
+| Term | Meaning | Names in code, API and UI | Avoid |
+|---|---|---|---|
+| Peer-session rekey | The periodic re-handshake of an established peer ↔ peer session: a fresh XK handshake (fresh ephemerals — fresh `ee`) to every sessioned peer on its own deadline (~5 min; null = 5 min, `TimeSpan.Zero` = off) with ±20% per-peer jitter, the fresh key pair installed wholesale while the replaced receive generation keeps opening for a 10 s grace (capped at `DatagramPlane.MaxReceiveGenerations`) — bounding any single key set's lifetime ([node-agent](core/node-agent.md#session-establishment)). Not a continuous ratchet (no post-compromise security), and not the client ↔ server control-plane rekey (`rekey-init` / `rekey-ok`, [crypto-and-handshake](core/crypto-and-handshake.md)). | Code: `Options.PeerRekeyInterval`, `PeerRekeyCount`, `TestFirePeerRekey`, `NextRekeyUtc`, `Peer.InstallSessionKeys`, `Peer.OpenInbound`, `Peer.TearDownSession`; Log: "udp: session to … rekeyed — fresh keys, the replaced receive generation kept for the grace" | key rotation (loose — the periodic rekey bounds a key set's lifetime; the continuous-ratchet / post-compromise gap is separate and still open), session rekey (unqualified — in this KB it names the client ↔ server control-plane rekey; say peer-session rekey for the peer session) |
+
 ## Client runtime and resilience
 
 | Term | Meaning | Names in code, API and UI | Avoid |

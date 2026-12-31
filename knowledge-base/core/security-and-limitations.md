@@ -5,7 +5,7 @@ description: Trust model, what the client ↔ server session layer and the data 
 tags: [security, limitations, trust-model]
 status: stable
 
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T02:30:51+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T02:50:24+05:00 }
 ---
 
 # Security model & limitations
@@ -28,6 +28,7 @@ Between two nodes that completed a handshake:
 - **Peer authentication** on session completion — an attacker lacking the right static keys can't establish a working session.
 - **Forward secrecy per handshake** from ephemeral X25519 (`ee`, `es`).
 - **Handshake→transport binding.** The transport keys commit to the handshake transcript (protocol `IdNet-XK-2`), so every frame is keyed by the handshake that made it — a session cannot be spliced from another session's keys.
+- **Bounded key lifetime.** Every established peer ↔ peer session rekeys periodically — a fresh handshake (fresh ephemerals) on a per-peer jittered ~5-minute deadline — so once a rekey completes, no key set lives longer than one interval plus the 10 s receive grace; a frame sealed under a replaced key set stops opening once that generation's grace ends (counted at the drop stage, never silently lost). An unanswered rekey is retried every handshake-retry window (8 s) while the session keeps working on the old keys, so the old key set persists until a rekey completes or the session is torn down. This bounds what any captured key set can decrypt once a rekey completes — it is not a continuous ratchet (see [Handshake hardening gaps](#handshake-hardening-gaps-peer--peer-session)).
 - **Replay protection**: counter bound into each frame's AEAD + 64-frame sliding window.
 
 ## What the client ↔ server session layer protects (per-client keys)
@@ -64,7 +65,7 @@ Every byte between a node and the server — control TCP, UDP datagrams, the TCP
 The data plane is relay-only, so the server delivers every frame addressed to a UDP member to that member's `ObservedUdp` — the source address of the last `WhoAmI` or relayed frame that **opened under the member's current session** (`CoordinationServer.RecordObserved`). Knowing a node id is no longer enough to move it: a datagram must be sealed under that member's session keys, its inner `srcId` must match, and a replay fails the window. Residual: an on-path attacker who can rewrite source addresses of the member's genuine datagrams (or capture one and deliver it from elsewhere before the original arrives) can move the relay target until the next genuine datagram moves it back — the same roaming trade-off as WireGuard; it still gets only ciphertext. Members on the tcp transport are unaffected (frames go to their bound data-link, which needs the session's link keys and the registration's `DataToken`).
 
 ### Handshake hardening gaps (peer ↔ peer session)
-- **No key rotation / ratchet** within a long-lived peer ↔ peer session. Re-handshakes reset counters but don't continuously rotate. (The outer client ↔ server session does rekey every 5 minutes.)
+- **No continuous ratchet / post-compromise security.** Long-lived peer ↔ peer sessions rekey periodically now (a fresh handshake — fresh ephemerals — on a per-peer jittered ~5-minute deadline, the replaced receive generation kept for a 10 s grace), which bounds any single key set's lifetime; the ratchet itself stays open: a node compromised mid-session reads what it holds from that point on, and there is no pre-shared key. (The outer client ↔ server session rekeys every 5 minutes too.)
 - **Unaudited.** Reviewed only by unit tests, not an external audit.
 
 ### Server is a single point of failure & metadata sink
@@ -172,4 +173,4 @@ gateway mid-session) is safe: the verdict re-evaluates per packet against the cu
 - The **data plane itself is not partitioned by anything** — it authenticates by static key, not by membership, and the relay forwards any member's frame to any other member by node id. Isolation between groups that distrust each other therefore requires separate servers (unchanged semantics, just no multi-network layer pretending otherwise).
 
 ## Roadmap to close these gaps
-Per-device **certs** + ACLs (per-device node keys + revocation already exist for all clients, and an unrecorded keypair is refused — the remaining gap is signed certs and member-to-member ACLs) · periodic rekey of healthy peer ↔ peer sessions (the client ↔ server session already rekeys every 5 minutes) · IPv6 · an external audit of the session layer · web UI hardening (optional TOTP 2FA has shipped; still to do: HTTPS, per-device tokens, audit log) · multi-relay failover (DERP-style) and HA coordination.
+Per-device **certs** + ACLs (per-device node keys + revocation already exist for all clients, and an unrecorded keypair is refused — the remaining gap is signed certs and member-to-member ACLs) · IPv6 · an external audit of the session layer · web UI hardening (optional TOTP 2FA has shipped; still to do: HTTPS, per-device tokens, audit log) · multi-relay failover (DERP-style) and HA coordination.
