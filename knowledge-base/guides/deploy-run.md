@@ -4,7 +4,7 @@ title: Deploy and run
 description: 'End-to-end deployment: server install (INSTALL.md one-liner or install-service by hand), the GitHub Actions release (the official update feed — the only update source; the one-time manifest-key and APK release keystore mint), VPS hardening, client join, verification, revocation, transport and log-level choice, backups, update/rollback (the server updates itself from the web UI), and the one-time move to GitHub-only updates.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-31T13:34:30+00:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-31T15:15:59+00:00 }
 ---
 
 # Deploy and run
@@ -419,7 +419,19 @@ supported alternative or addition
   request's field or the `IDNET_BACKUP_PASSPHRASE` env var (the request's field wins when both are supplied; env is
   read per run) — never argv, never logged, never persisted (the setting carries only `encryption.enabled` +
   `encryption.iterations`); with encryption on and no passphrase supplied the run refuses **before any write**
-  (`POST /api/backups` → 400), and scheduled runs live on the env var. Plaintext archives stay valid byte-for-byte
+  (`POST /api/backups` → 400), and scheduled runs live on the env var — set it **persistently for the service**
+  before scheduling an encrypted backup, or every scheduled run refuses: there is no installer flag for it (the
+  passphrase must never ride argv or the installer's logs), so it rides the service's environment — the same
+  `Environment=` / `EnvironmentFile=` seam the unit already carries (`IDNET_WEB_TRUST_PROXY=…` for the trusted
+  proxies, `EnvironmentFile=-/etc/idnet/web.env` for the token, above). The durable shape is a drop-in:
+  `sudo systemctl edit idnet-server` → `[Service]` / `Environment=IDNET_BACKUP_PASSPHRASE=…`, then
+  `sudo systemctl restart idnet-server` (the seam is read per run, but the process environment is set at start) —
+  a drop-in is a separate file the installer never rewrites, so it survives re-deploys and `--force` unit rewrites
+  alike (the [log level](#log-level) route, below). A line edited into the unit file itself survives a plain re-run
+  (which keeps the unit), but `--force` rewrites the unit from its flags and drops it; a line added to
+  `/etc/idnet/web.env` holds until the next `--web-token-stdin`/`--web-token-file` re-run replaces that file
+  wholesale with the token line. An environment file or drop-in carrying the passphrase is a secret: keep it
+  `0600 root:root` like `web.env`, so no other local user can read it. Plaintext archives stay valid byte-for-byte
   as before.
   **Restore** — manual, as always. A plaintext archive: `sudo idnet-server restore idnet-backup-….tar.gz` on the host
   (stop → safety-copy the data dir to `/var/lib/idnet.pre-restore-<stamp>` → extract → fix ownership → start). A
