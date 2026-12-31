@@ -102,7 +102,10 @@ export default function BackupsPage({ onState }: { onState?: (b: BackupsResponse
 
     return (
         <Panel title="backups" subtitle="the data-directory snapshots and their retention">
-            <p>The server snapshots its data directory on a schedule — a full credential dump, so treat every archive as a secret. Restoring one is a host-side operation, not this ui: copy the archive to the host and run <span className="mono">{"sudo idnet-server restore <archive>.tar.gz"}</span>.</p>
+            {/* spec #656: the intro names the sealed-archive decrypt step — restore consumes a plaintext .tar.gz, so a
+                .idnetenc archive must be decrypted with its passphrase first (the deploy-run.md restore procedure). The
+                plan #103 warning words ("credential dump", "as a secret") stay said exactly once, here. */}
+            <p>The server snapshots its data directory on a schedule — a full credential dump, so treat every archive as a secret. Restoring one is a host-side operation, not this ui: copy the archive to the host and run <span className="mono">{"sudo idnet-server restore <archive>.tar.gz"}</span>. A sealed archive (.tar.gz.idnetenc) must be decrypted with its passphrase first — restore consumes the plaintext .tar.gz.</p>
             <details>
                 <summary>What the restore does, and where archives live</summary>
                 Archives are kept for the retention below and can be downloaded or deleted here. The restore stops the service,

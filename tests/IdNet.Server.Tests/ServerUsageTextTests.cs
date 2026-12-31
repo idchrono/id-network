@@ -8,7 +8,8 @@ namespace IdNet.Tests;
 /// removed option (<c>--networks --web-host --public-ip --web-trust-proxy --flood-guard --dl --dl-dir --web-token
 /// --public-downloads-url</c>) is an unknown first-arg option: exit 2 + the usage on stderr, no compatibility shim. The const is
 /// file-local to Program.cs, so the binary's real -h entry point (prints Usage to stdout, exit 0) is the production path under
-/// test. The client-side CliUsage texts have their own home in CliUsageTests and are not touched here.</summary>
+/// test. The <c>restore</c> subcommand's help gets its pin here too (#656): the sealed-archive decrypt step it names. The
+/// client-side CliUsage texts have their own home in CliUsageTests and are not touched here.</summary>
 public sealed class ServerUsageTextTests
 {
     [Fact(Timeout = TestTimeouts.DefaultMs)]
@@ -68,6 +69,23 @@ public sealed class ServerUsageTextTests
             Assert.Contains($"unknown option '{flag}'", stderr);
             Assert.Contains("--web-port [PORT]", stderr); // the kept surface is what the usage offers instead
         }
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Restore_Help_Names_The_Sealed_Archive_Decrypt_Step()
+    {
+        // Spec #656: `idnet-server restore` consumes a plaintext .tar.gz — a sealed (.idnetenc) archive must be
+        // decrypted with its passphrase first, and the restore help is where an operator on the host learns that.
+        // The -h arm rides the usage-error path: exit 2, the help text on stderr (RestoreCommand.Parse's (null, Help())
+        // result, printed by RestoreCommand.Run). ASCII substrings only (the help's em dash may be mangled by the
+        // console code page — the class's precedent above).
+        var (exit, stdout, stderr) = await RunAsync("restore", "-h");
+        Assert.Equal(2, exit);
+        Assert.Equal("", stdout);
+        Assert.Contains("usage: idnet-server restore", stderr);
+        Assert.Contains(".idnetenc", stderr);
+        Assert.Contains("passphrase", stderr);
+        Assert.Contains("decrypted", stderr);
     }
 
     private static async Task<(int Exit, string Out, string Err)> RunAsync(params string[] args)
