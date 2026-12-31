@@ -77,6 +77,14 @@ internal sealed class Peer(byte[] pubKey)
     /// spec #636). Returns true when the pair replaced a LIVE session — a rekey — false on the first
     /// install. Caller holds <c>lock (peer)</c>.</summary>
     public bool InstallSessionKeys(byte[] sendKey, byte[] recvKey, TimeSpan grace)
+        => InstallSessionKeys(sendKey, new CipherState(recvKey), grace);
+
+    /// <summary>#681: the receive-cipher form — installs a ready <see cref="CipherState"/> as the receive side
+    /// instead of building a fresh one from a raw key. The pending-responder materialization hands over the very
+    /// cipher that opened the completing Data frame, so its replay window already carries that frame's counter and
+    /// the frame is not replayable through the fresh-entry boundary (a fresh cipher would re-admit it). The send
+    /// side is always fresh (the responder has sent nothing under these keys yet). Caller holds <c>lock (peer)</c>.</summary>
+    public bool InstallSessionKeys(byte[] sendKey, CipherState recv, TimeSpan grace)
     {
         var rekeyed = SessionReady;
         if (Recv is { } replaced)
@@ -93,7 +101,7 @@ internal sealed class Peer(byte[] pubKey)
         }
 
         Send = new CipherState(sendKey);
-        Recv = new CipherState(recvKey);
+        Recv = recv;
         return rekeyed;
     }
 

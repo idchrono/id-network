@@ -206,6 +206,30 @@ public sealed class MeshNode : IAsyncDisposable
     /// <summary>Test hook — the endpoint pinned for <paramref name="nodeIdHex"/> (an authenticated direct frame's source), null when unpinned.</summary>
     internal IPEndPoint? TestPeerDirectEp(string nodeIdHex) => _peers.TryGetValue(nodeIdHex, out var p) ? p.DirectEp : null;
 
+    // #681 test hooks — drive the tightened responder's two receive paths directly, the way the relay dispatch does,
+    // so the regression tests can use a source the directory does NOT carry (a registered source would land in the
+    // directory via PeerJoined and keep today's install-on-m1 path). IdNet.Core.Tests carries the InternalsVisibleTo
+    // grant, so these stay internal — no public test-support seam needed.
+
+    /// <summary>Test hook — delivers an m1 to <see cref="OnHandshakeInit"/>, exactly as the relay dispatch calls it:
+    /// the responder answers (or, for a source the directory does not carry, holds the keys pending) without the
+    /// outer session seal the server would have applied. <paramref name="srcId"/> is the claimed source's node id.</summary>
+    internal Task TestReceiveHandshakeInitAsync(byte[] srcId, byte[] m1) => OnHandshakeInit(srcId, m1);
+
+    /// <summary>Test hook — seeds a pending responder handshake with a known <paramref name="done"/> (a test builds
+    /// one through the fixed-ephemeral <see cref="Handshake.Respond"/> seam so it holds the session keys), standing
+    /// in for the m1 the responder would have answered. Lets the materialisation test drive <see cref="OnData"/> with
+    /// a Data frame sealed under keys the test controls.</summary>
+    internal void TestSeedPendingResponderHandshake(string nodeIdHex, Handshake done) => StorePendingResponderHandshake(nodeIdHex, done);
+
+    /// <summary>Test hook — delivers a peer-session-sealed Data frame body to <see cref="OnData"/>, exactly as the
+    /// receive loop calls it after the outer session seal is stripped.</summary>
+    internal Task TestReceiveDataAsync(byte[] srcId, byte[] frame) => OnData(srcId, frame);
+
+    /// <summary>Test hook — how many pending responder handshakes the node holds right now (#681): the regression
+    /// tests assert the incomplete-handshake pending is created and then expired by the retry window.</summary>
+    internal int TestPendingResponderCount => _pendingResponders.Count;
+
     /// <summary>Test hook — frames this node sent over its TCP data-link.</summary>
     internal long LinkFramesSent => _ctx.Stats.LinkFramesSent;
 
@@ -426,6 +450,15 @@ public sealed class MeshNode : IAsyncDisposable
     private ConcurrentDictionary<string, Peer> _peers => _dir.Peers; // nodeIdHex -> peer
     private ConcurrentDictionary<IPAddress, string> _ipToNode => _dir.IpToNode; // overlay IP -> nodeIdHex
     private ConcurrentDictionary<string, Peer> _gateways => _dir.Gateways; // nodeIdHex -> peer for every peer currently advertising exit
+
+    // #681: the tightened responder's transient state — a pending responder handshake per source whose HsInit the
+    // directory does NOT already carry. The m1's keys are held here instead of creating a peer entry / installing
+    // them; the entry materialises when the first Data frame from that source opens under the pending receive key
+    // (the only observable completion evidence in the two-message exchange), and the pending expires after the
+    // handshake retry window if no authenticated frame arrives — so an incomplete handshake leaves no directory
+    // peer entry behind. Keyed by nodeIdHex; touched from the receive path (single-threaded per node) and pruned
+    // by the keepalive sweep.
+    private readonly ConcurrentDictionary<string, PendingResponderHandshake> _pendingResponders = new();
     private string? _gatewayNodeId { get => _dir.GatewayNodeId; set => _dir.GatewayNodeId = value; } // first advertised exit node (default-route anchor)
     private string? _preferredGatewayNodeId { get => _dir.PreferredGatewayNodeId; set => _dir.PreferredGatewayNodeId = value; } // user-selected preferred gateway (null = auto-pick)
 
@@ -1232,7 +1265,23 @@ public sealed class MeshNode : IAsyncDisposable
             throw new CryptographicFailure("handshake claims a static key whose fingerprint is not the source id"); // #212: m1 does not prove the static — accepting a mismatch would poison the victim's peer entry forever (the directory only backfills EMPTY keys)
         }
 
-        var peer = GetOrCreatePeer(srcId, done.PeerStaticPub);
+        var nodeIdHex = Identity.Display(srcId);
+
+        // #681: the tightened responder — handshake-driven peer-entry creation is gated on completion. A source the
+        // directory does NOT already carry gets no entry and no keys on m1: the responder keys are held in the
+        // transient pending structure and m2 goes out exactly as today. The entry materialises when the first Data
+        // frame from that source opens under the pending keys (OnData) — the only observable end-to-end completion
+        // evidence in the two-message exchange — and the pending expires after the handshake retry window if none
+        // does, so an incomplete handshake (version-mismatched or not) leaves no directory peer entry behind. A
+        // source the directory DOES carry keeps today's path verbatim: its entry is directory-driven, not
+        // handshake-driven, so the gate does not apply — keys install on m1, the simultaneous-open tie-break runs,
+        // and the queued-packet drain (#431) is unchanged.
+        if (!_peers.TryGetValue(nodeIdHex, out var peer))
+        {
+            StorePendingResponderHandshake(nodeIdHex, done);
+            await SendFrameAsync(UdpType.HsReply, nodeIdHex, msg2, peer: null, CancellationToken.None).ConfigureAwait(false);
+            return;
+        }
 
         bool rekeyed;
         lock (peer)
@@ -1242,7 +1291,7 @@ public sealed class MeshNode : IAsyncDisposable
                 var cmp = _ctx.Keys.Public.AsSpan().SequenceCompareTo(peer.PubKey.AsSpan());
                 if (cmp > 0)
                 {
-                    return;
+                    return; // simultaneous open: the higher static key keeps its initiator side and lets its own HsInit complete
                 }
 
                 peer.Pending = null;
@@ -1255,10 +1304,10 @@ public sealed class MeshNode : IAsyncDisposable
 
         if (rekeyed)
         {
-            NotePeerRekeyCompleted(Identity.Display(srcId)); // a re-handshake over a live session: one Debug line, not the "established" one
+            NotePeerRekeyCompleted(nodeIdHex); // a re-handshake over a live session: one Debug line, not the "established" one
         }
 
-        await SendFrameAsync(UdpType.HsReply, Identity.Display(srcId), msg2, peer, CancellationToken.None).ConfigureAwait(false);
+        await SendFrameAsync(UdpType.HsReply, nodeIdHex, msg2, peer, CancellationToken.None).ConfigureAwait(false);
         await FlushQueueAsync(peer).ConfigureAwait(false); // #431: the responder drains the packets queued for it — the reply goes first, so the initiator holds the keys when the first Data frame arrives
     }
 
@@ -1298,21 +1347,54 @@ public sealed class MeshNode : IAsyncDisposable
     private async Task OnData(byte[] srcId, byte[] frame, IPEndPoint? directFrom = null)
     {
         var nodeIdHex = Identity.Display(srcId);
-        if (!_peers.TryGetValue(nodeIdHex, out var peer))
-        {
-            return;
-        }
-
+        Peer peer;
         byte[]? ipPacket;
-        lock (peer)
-        {
-            ipPacket = peer.OpenInbound(frame); // the current receive cipher, then any retained old generation still inside its grace (spec #636); null on auth failure / replay -> drop
-        }
 
-        if (ipPacket is null)
+        if (_peers.TryGetValue(nodeIdHex, out var known))
         {
-            _ctx.Stats.RxAuthFailed(); // counted, not logged per frame — the minute `stats:` heartbeat shows it
-            return;
+            peer = known;
+            lock (peer)
+            {
+                ipPacket = peer.OpenInbound(frame); // the current receive cipher, then any retained old generation still inside its grace (spec #636); null on auth failure / replay -> drop
+            }
+
+            if (ipPacket is null)
+            {
+                _ctx.Stats.RxAuthFailed(); // counted, not logged per frame — the minute `stats:` heartbeat shows it
+                return;
+            }
+        }
+        else
+        {
+            // #681: no directory entry — only a pending responder handshake can materialise one. The first Data
+            // frame from the source that opens under the pending receive key IS the completion evidence: materialise
+            // the peer entry, install the keys (handing over the very cipher that opened the frame, so its replay
+            // window carries the completing frame), and process the frame like any inbound. A frame that does not
+            // open — or no pending at all — from a source the directory does not carry draws the same silent drop
+            // as before (#212 posture: unknown sources never bind, never poison).
+            if (!_pendingResponders.TryGetValue(nodeIdHex, out var pending))
+            {
+                return;
+            }
+
+            lock (pending.Gate)
+            {
+                if (pending.Recv.Open(frame) is not byte[] opened)
+                {
+                    _ctx.Stats.RxAuthFailed(); // a known-pending source whose frame does not open — counted, not logged per frame
+                    return;
+                }
+
+                ipPacket = opened;
+                peer = GetOrCreatePeer(srcId, pending.Done.PeerStaticPub);
+                lock (peer)
+                {
+                    peer.InstallSessionKeys(pending.Done.SendKey!, pending.Recv, _peerRekeyGrace); // the pending receive cipher is installed as-is — its replay window already accepted this completing frame
+                    ArmPeerRekeyDeadline(peer);
+                }
+
+                _pendingResponders.TryRemove(nodeIdHex, out _);
+            }
         }
 
         peer.LastEncryptedRxUtc = DateTime.UtcNow; // the frame authenticated: this peer's session keys are live
@@ -1377,6 +1459,8 @@ public sealed class MeshNode : IAsyncDisposable
         while (!ct.IsCancellationRequested)
         {
             try { await Task.Delay(_keepaliveInterval, ct).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
+
+            ExpirePendingResponderHandshakes(); // #681: an incomplete handshake leaves nothing behind — drop pending responder keys older than the retry window
 
             foreach (var peer in _peers.Values)
             {
@@ -1654,6 +1738,48 @@ public sealed class MeshNode : IAsyncDisposable
     // ---- helpers ---------------------------------------------------------------------
 
     private Peer GetOrCreatePeer(byte[] srcId, byte[] pubKey) => _peers.GetOrAdd(Identity.Display(srcId), id => new Peer(pubKey) { NodeIdHex = id });
+
+    /// <summary>#681: a transient responder-side pending handshake — the keys an HsInit produced for a source the
+    /// directory does NOT already carry, held instead of creating a peer entry or installing keys. <see cref="Recv"/>
+    /// is the receive cipher built from the handshake's recv key at m1 time: it admits the completing Data frame and
+    /// its replay window carries that frame, so materialising hands the very cipher over (the frame is not replayable
+    /// through the fresh-entry boundary). <see cref="CreatedUtc"/> drives the expiry (the handshake retry window).
+    /// <see cref="Gate"/> serialises one pending's completion open + materialisation — <see cref="CipherState.Open"/>'s
+    /// check-and-mark is not atomic, and the receive loop's single-threaded dispatch is the norm but not a guarantee
+    /// across a transport switch.</summary>
+    private sealed class PendingResponderHandshake(Handshake done)
+    {
+        public readonly Handshake Done = done;
+        public readonly CipherState Recv = new(done.RecvKey!);
+        public readonly DateTime CreatedUtc = DateTime.UtcNow;
+        public readonly object Gate = new();
+    }
+
+    /// <summary>#681: hold an m1's responder keys for a source the directory does not carry — no peer entry, no
+    /// installed keys, until the completing Data frame materialises them (or the retry window expires them). A fresh
+    /// m1 for the same source replaces any earlier pending (its ephemerals are the freshest).</summary>
+    private void StorePendingResponderHandshake(string nodeIdHex, Handshake done)
+        => _pendingResponders[nodeIdHex] = new PendingResponderHandshake(done);
+
+    /// <summary>#681: drop pending responder handshakes older than the handshake retry window — an incomplete
+    /// handshake leaves nothing behind. Runs on the keepalive sweep; the pending table is otherwise bounded by the
+    /// sources that knock, and an expired pending only costs the next m1 a fresh one (the initiator re-initiates).</summary>
+    private void ExpirePendingResponderHandshakes()
+    {
+        if (_pendingResponders.IsEmpty)
+        {
+            return;
+        }
+
+        var horizon = DateTime.UtcNow - _handshakeRetryAfter;
+        foreach (var (nodeIdHex, pending) in _pendingResponders)
+        {
+            if (pending.CreatedUtc <= horizon)
+            {
+                _pendingResponders.TryRemove(nodeIdHex, out _);
+            }
+        }
+    }
 
     /// <summary>Stamps SO_MARK on a socket so an ip rule can route idnet's own traffic around the TUN (full-tunnel
     /// loop avoidance). Needs CAP_NET_ADMIN — best-effort, ignored otherwise (see <see cref="SocketMarking"/>).</summary>
