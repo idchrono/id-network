@@ -307,6 +307,34 @@ public class BackupServiceTests
         Assert.True(File.Exists(System.IO.Path.Combine(td.Path, "networks.json")));
     }
 
+    // ---- shared archive name patterns (#678) --------------------------------------------------------------
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void The_Shared_Archive_Patterns_Match_Both_Shapes_And_Nothing_Else()
+    {
+        // Spec #678: the archive name shapes live in one shared source (BackupService.ArchiveSearchPatterns)
+        // that adoption, the kept-archive count and the install service's re-own selection all enumerate.
+        // This pins its coverage: both current shapes match, while a .part publish survivor and stray files
+        // — including a prefix-named one — do not, the same exclusion every selection site relies on.
+        using var td = new BackupServiceTestSupport.TempDataDir();
+        var plaintext = "idnet-backup-2026.12.01-030000.tar.gz";
+        var sealedArchive = "idnet-backup-2026.12.02-030000.tar.gz.idnetenc";
+        var part = "idnet-backup-2026.12.03-030000.tar.gz.idnetenc.part"; // a publish survivor — never a finished archive
+        var prefixStray = "idnet-backup-stray.txt"; // carries the prefix but no archive shape
+        var stray = "notes.txt";
+        foreach (var name in new[] { plaintext, sealedArchive, part, prefixStray, stray })
+        {
+            File.WriteAllText(System.IO.Path.Combine(td.Path, name), "bytes");
+        }
+
+        // enumerate exactly the way the three selection sites do — the shared patterns, top level only
+        var matched = BackupService.ArchiveSearchPatterns
+            .SelectMany(pattern => Directory.EnumerateFiles(td.Path, pattern))
+            .Select(System.IO.Path.GetFileName)
+            .ToArray();
+        Assert.Equal([plaintext, sealedArchive], matched);
+    }
+
     // ---- config ------------------------------------------------------------------------------
 
     [Theory(Timeout = TestTimeouts.DefaultMs)]
