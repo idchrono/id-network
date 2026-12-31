@@ -1,11 +1,11 @@
 ---
 type: Reference
 title: Web management API contract
-description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, the server''s own self-update (/api/server/update*, the server-update SSE record — no release downloads, no public update source, no public /downloads/* routes), log queries, the dashboard feed, embedded server-node status (incl. the built-in exit''s gateway/exitNat), and auth/TOTP sessions.'
+description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, the server''s own self-update (/api/server/update*, the server-update SSE record — no release downloads, no public update source, no public /downloads/* routes), log queries, the dashboard feed, embedded server-node status (incl. the built-in exit''s gateway/exitNat), the settings cards (bind · trust-proxy · public-ip · the built-in TLS) and auth/TOTP sessions.'
 tags: [api, web-ui, rest, sse]
 status: stable
 
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T07:06:29+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T06:41:11+05:00 }
 ---
 
 # Web management API — contract (T0)
@@ -27,12 +27,13 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
   trio in each server's outermost middleware; deliberately **no CSP** — both SPAs ship as single-file bundles with inline
   scripts (an honest policy would need `unsafe-inline`), so further hardening stays the reverse proxy's job.
 
-- Plain HTTP (no TLS), bound to **127.0.0.1** by default — the bind address is a **Web UI setting** (the
+- Plain HTTP by default — the **built-in TLS** (`tls.enabled`, [GET/PUT /api/settings/tls](#get--put-apisettingstls--the-admins-https-built-in-tls)) serves https on the same bind and port with the operator's own PEM pair (restart-applied, validated fail-closed at startup) — bound to **127.0.0.1** by default — the bind address is a **Web UI setting** (the
    `webHost` key in
   `<data>/settings.json`, edited via [GET/PUT /api/settings/bind](#get--put-apisettingsbind--admin-bind-address)):
   it moves the primary bind to an explicit IP **this host carries** or `0.0.0.0` (the card refuses any other value
   when it is saved), is read at **startup only** (a Kestrel listener cannot
-  rebind — the card answers `restartRequired`), and costs one startup Warn since the traffic stays plain HTTP; a saved
+  rebind — the card answers `restartRequired`), and a bind beyond loopback costs one startup Warn while the traffic
+  stays plain HTTP (serving https via the built-in TLS turns that line into an Info); a saved
   non-loopback address that no longer binds at boot (a moved DHCP lease, a removed interface) falls back to loopback with one
   Error line and `bindError` on the card instead of exiting — and, once the embedded server node is registered, also
   binds the **node's overlay IP** (reachable by mesh members over the overlay; a wildcard primary bind covers that
@@ -791,6 +792,36 @@ listener on `127.0.0.1` instead (the banner, the `ssh -L` hint and the beyond-lo
 host), and records the failure as `WebBindFailure` on `WebOptions.BindFailure`; the mesh listener wires to that
 fallback instance as before. A failure of the loopback fallback itself (the port is taken) stays fatal (exit 1).
 
+### GET / PUT /api/settings/tls — the admin's https (built-in TLS)
+
+The built-in TLS (settings keys `tls.enabled` / `tls.certPath` / `tls.keyPath`, all **restart-applied** like `webHost` —
+a running Kestrel cannot swap its scheme live). `GET` →
+
+```json
+{ "enabled": true, "serving": false, "certPath": "/var/lib/idnet/tls/cert.pem", "keyPath": "/var/lib/idnet/tls/key.pem",
+  "subject": "CN=admin.example.com", "notAfterUtc": "2027-06-01T00:00:00+00:00", "restartRequired": true }
+```
+
+`enabled` is the saved `tls.enabled` (what the NEXT start serves), `serving` whether THIS process serves https now,
+`restartRequired` true while the two disagree — the same saved-vs-running shape the bind card uses. `certPath` /
+`keyPath` are the **resolved** paths (the saved settings, else the `<data>/tls/cert.pem` + `<data>/tls/key.pem`
+convention) and ride even while the setting is off (the card reports them); `subject` + `notAfterUtc` ride only while
+a certificate is loaded; all four are null-omitted while the host is unwired (a bare test host). The pair is validated
+fail-closed at the NEXT start, never here — `missing` /
+`unparseable` / `expired` each answer one Error naming the class and exit 1, the admin never falling back to plain
+http (the `security.json` pattern).
+
+`PUT { "enabled": bool, "certPath"?: string|null, "keyPath"?: string|null }` persists any subset and answers `204` —
+there is nothing live to echo, so the card re-GETs to show `restartRequired` until the next start. The WHOLE body
+validates before a byte moves (the trust-proxy posture): `400` with the established `bad '<field>' — …` wording and the
+store untouched otherwise (`bad 'enabled' — expected true, false or null`, `bad 'certPath'/'keyPath' — expected a file
+path or null`, or `a JSON body with 'enabled', 'certPath' and/or 'keyPath' is required` for an empty/non-object body).
+`null`/blank on a path clears it back to the `<data>/tls/` convention; `null` on `enabled` clears the switch (plain http
+at the next start). Without a wired `SettingsStore` (bare test hosts) `PUT` answers `503`. The join link and the admin
+origin follow `Request.Scheme` natively — https with the built-in TLS, no forwarded headers needed; the **mesh listener
+never takes it** (it rides the E2E-encrypted mesh and stays http). Setup guide:
+[web-admin-public-exposure](../guides/web-admin-public-exposure.md#built-in-tls-the-operatings-own-certificate).
+
 ### GET / PUT /api/settings/trust-proxy — forwarded-headers trust list
 
 The IP/CIDR list whose `X-Forwarded-For` / `X-Forwarded-Proto` this server believes (settings key `trustProxy`).
@@ -1001,6 +1032,7 @@ renders `stale — <reason>` (`#dash-stale` / `#mesh-stale`).
 | GET /api/server/update, POST /api/server/update/check, POST /api/server/update/run | `ServerUpdateService` (`WebOptions.ServerUpdate`): `Snapshot()` / `CheckAsync` (single-flight) / `ApplyAsync` (apply gate → `UpdateHttp.DownloadVerifiedAsync` → `SelfReplace.ReplaceExecutable` → `RequestShutdown`) → `ServerUpdateApplyResult(Status, Snapshot, Error?)` |
 | /api/downloads/{**rest} (any method) | REMOVED — an explicit `404 "not found"` map in `WebServer.MapRoutes`; `/downloads/*` falls through to the static catch-all (`404`) |
 | GET/PUT /api/settings/bind · trust-proxy · public-ip | `SettingsStore` (`<data>/settings.json`, keys `webHost` / `trustProxy` / `publicIpPin`) + `ProxyTrustState.SetEffective` (live swap) + `PublicAddress.SetPin` (live pin); bind read once at boot by `Program.cs` (`IPAddress.TryParse`, default loopback), validated on save (`NetworkInterface.GetAllNetworkInterfaces()` unicast addresses, `Socket.OSSupportsIPv6`, the node's `OverlayIp` — 400 otherwise) and, when the saved non-loopback address cannot be bound, answered on a `127.0.0.1` fallback with `WebOptions.BindFailure` → `bindError`; env `IDNET_WEB_TRUST_PROXY` / `IDNET_PUBLIC_IP` stay boot hard-overrides |
+| GET/PUT /api/settings/tls | `SettingsStore` (keys `tls.enabled` / `tls.certPath` / `tls.keyPath`, restart-applied like `webHost`) + `TlsSettings` (`src/IdNet.Server/Web/TlsSettings.cs`: `ResolvePaths` over the `<data>/tls/cert.pem`+`key.pem` convention, `Load` the fail-closed startup validation — `missing`/`unparseable`/`expired`, one Error naming the class + exit 1 — and `RunExpiryRecheck` the daily 14-day expiry Warn) + `WebOptions.Tls` (the loaded certificate; the primary listener serves https on the same bind+port via `ConfigureHttpsDefaults`/`UseHttps`, the mesh listener never takes it); PUT persists only — the pair is validated at the NEXT start |
 | GET /api/logs | `ServerLog.Recent()` (live ring) + `<data>/idnet.db` stored rows via `ILogStore.Query` / paged `QueryBackward` (`sort=newest` + cursor); merged, deduped, capped by `limit` with the `truncated` flag |
 | GET /api/logs/download | same sources via lazy `ILogStore.Enumerate`, streamed text/plain attachment (~64 MiB cap), no interface behind it |
 | GET/PUT /api/logs/level | `ServerLog.MinimumLevel` (`LoggingLevelSwitch`) + `ServerLog.LevelSource`; PUT persists through `SettingsStore` (`<data>/settings.json`, key `logLevel`) |

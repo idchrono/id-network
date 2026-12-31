@@ -205,3 +205,67 @@ describe("the demo answers the server update routes (spec #461)", () => {
         expect(call(s, "POST", "/api/server/update/run")).toEqual([409, { error: "an update is already being applied" }]);
     });
 });
+
+describe("the demo's built-in TLS card states (spec #640)", () => {
+    const call = (s: DemoState, method: string, path: string, body: Record<string, unknown> = {}) =>
+        route(s, method, new URL(`http://demo${path}`), body);
+
+    it("defaults to the off posture; on/expired seed the serving + expiry states the captures rely on", () => {
+        const off = createDemoState();
+        expect(off.tls).toEqual({ enabled: false, serving: false, certPath: "/var/lib/idnet/tls/cert.pem", keyPath: "/var/lib/idnet/tls/key.pem", restartRequired: false });
+
+        const on = createDemoState({ tls: "on" }).tls;
+        expect(on.enabled).toBe(true);
+        expect(on.serving).toBe(true);
+        expect(on.subject).toContain("mesh-control.example-company-infrastructure.net");
+        expect(Date.parse(on.notAfterUtc!)).toBeGreaterThan(Date.now()); // healthy — a future expiry
+
+        const expired = createDemoState({ tls: "expired" }).tls;
+        expect(expired.serving).toBe(true);
+        expect(Date.parse(expired.notAfterUtc!)).toBeLessThan(Date.now()); // lapsed — the card's expiry-warn state
+    });
+
+    it("GET answers the view; PUT {enabled} flips it and recomputes restartRequired, answering 204", () => {
+        const s = createDemoState(); // off — serving http
+        expect(call(s, "GET", "/api/settings/tls")).toEqual([200, s.tls]);
+
+        expect(call(s, "PUT", "/api/settings/tls", { enabled: true })).toEqual([204, null]);
+        expect(s.tls.enabled).toBe(true);
+        expect(s.tls.restartRequired).toBe(true); // saved on, still serving http → the restart notice
+
+        expect(call(s, "PUT", "/api/settings/tls", { enabled: false })).toEqual([204, null]);
+        expect(s.tls.enabled).toBe(false);
+    });
+
+    it("PUT rejects a non-boolean enabled with the endpoint's own wording", () => {
+        const s = createDemoState();
+        expect(call(s, "PUT", "/api/settings/tls", { enabled: "yes" })).toEqual([400, { error: "bad 'enabled' — expected true, false or null" }]);
+    });
+
+    it("PUT accepts the certPath/keyPath-only subsets the real endpoint persists, and 204s", () => {
+        const s = createDemoState(); // off — the <data>/tls/ convention paths ride the view
+        expect(call(s, "PUT", "/api/settings/tls", { certPath: "/srv/idnet/admin.crt" })).toEqual([204, null]);
+        expect(s.tls.certPath).toBe("/srv/idnet/admin.crt");
+        expect(s.tls.enabled).toBe(false); // the switch is untouched — only the given field moved
+        expect(call(s, "PUT", "/api/settings/tls", { keyPath: "/srv/idnet/admin.key" })).toEqual([204, null]);
+        expect(s.tls.keyPath).toBe("/srv/idnet/admin.key");
+        // null/blank on a path clears it back to the convention the resolved-path view reports
+        expect(call(s, "PUT", "/api/settings/tls", { certPath: null, keyPath: "  " })).toEqual([204, null]);
+        expect(s.tls.certPath).toBe("/var/lib/idnet/tls/cert.pem");
+        expect(s.tls.keyPath).toBe("/var/lib/idnet/tls/key.pem");
+    });
+
+    it("PUT answers the required-shape 400 for an empty/non-object body and each field's own wording, leaving the view untouched", () => {
+        const s = createDemoState();
+        const required = "a JSON body with 'enabled', 'certPath' and/or 'keyPath' is required";
+        expect(call(s, "PUT", "/api/settings/tls", {})).toEqual([400, { error: required }]);
+        expect(call(s, "PUT", "/api/settings/tls", { other: 1 })).toEqual([400, { error: required }]);
+        expect(call(s, "PUT", "/api/settings/tls", ["enabled"] as unknown as Record<string, unknown>)).toEqual([400, { error: required }]);
+        expect(call(s, "PUT", "/api/settings/tls", { certPath: 42 })).toEqual([400, { error: "bad 'certPath' — expected a file path or null" }]);
+        expect(call(s, "PUT", "/api/settings/tls", { keyPath: true })).toEqual([400, { error: "bad 'keyPath' — expected a file path or null" }]);
+        // the WHOLE body validates before a byte moves — the first offending field names itself, in the endpoint's order
+        expect(call(s, "PUT", "/api/settings/tls", { enabled: 42, certPath: 42 })).toEqual([400, { error: "bad 'enabled' — expected true, false or null" }]);
+        // every refusal left the view untouched (the store-untouched promise, in the demo's in-memory state)
+        expect(s.tls).toEqual({ enabled: false, serving: false, certPath: "/var/lib/idnet/tls/cert.pem", keyPath: "/var/lib/idnet/tls/key.pem", restartRequired: false });
+    });
+});

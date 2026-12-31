@@ -52,6 +52,14 @@ async function mutate(s: DemoState, p: string, init: RequestInit | undefined): P
         }
         return ok(s.publicIp);
     }
+    if (p === "/api/settings/tls") {
+        // spec #640: the card's toggle — PUT {enabled}, 204, restartRequired flips when saved != served.
+        if (!body || !("enabled" in body) || (body.enabled !== null && typeof body.enabled !== "boolean"))
+            return err(400, "bad 'enabled' — expected true, false or null");
+        const enabled = body.enabled === null ? false : (body.enabled as boolean);
+        s.tls = { ...s.tls, enabled, restartRequired: enabled !== s.tls.serving };
+        return ok(null, 204);
+    }
     return null;
 }
 
@@ -82,6 +90,7 @@ export function installDemoApi(opts: DemoApiOptions = {}): () => void {
         if (p === "/api/settings/bind") return json(s.bind);
         if (p === "/api/settings/trust-proxy") return json(s.trustProxy);
         if (p === "/api/settings/public-ip") return json(s.publicIp);
+        if (p === "/api/settings/tls") return json(s.tls);
         if (p === "/api/security/status") return json(s.security);
         if (p === "/api/backups") return json(s.backups);
         // spec #461: the Server updates card — check answers the seeded snapshot; a story press of Update answers the gate's

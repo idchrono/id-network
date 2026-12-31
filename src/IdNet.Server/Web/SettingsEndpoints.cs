@@ -8,7 +8,7 @@ using IdNet.Core.Settings;
 
 namespace IdNet.Server.Web;
 
-/// <summary>The /api/settings area (spec #236 task 02): the three settings cards the Web UI edits, persisted in
+/// <summary>The /api/settings area (spec #236 task 02): the settings cards the Web UI edits, persisted in
 /// <c>&lt;data&gt;/settings.json</c> — every env var that used to be a flag stays the boot-time hard override.
 /// Shape follows the <c>GET /api/logs/level</c> precedent: the current value plus a `source` token
 /// (`env` &gt; `settings` &gt; `default`), a bad body → 400 with the established `bad '&lt;field&gt;' — …` wording,
@@ -17,6 +17,13 @@ namespace IdNet.Server.Web;
 /// <c>GET/PUT /api/settings/bind</c> — the admin bind address (key <see cref="SettingsStore.WebHostKey"/>): PUT persists
 /// an IP literal (400 otherwise, store untouched); Kestrel binds at construction and cannot rebind, so GET reports
 /// <c>effectiveHost</c> (the running socket) and <c>restartRequired</c> until the next start serves the saved value.
+///
+/// <c>GET/PUT /api/settings/tls</c> — the built-in admin TLS (spec #640, keys <see cref="SettingsStore.TlsEnabledKey"/>
+/// / <see cref="SettingsStore.TlsCertPathKey"/> / <see cref="SettingsStore.TlsKeyPathKey"/>): GET reports the saved
+/// <c>enabled</c>, whether this process <c>serving</c>s https now, the resolved cert/key paths and — while a
+/// certificate is loaded — its <c>subject</c> + <c>notAfterUtc</c>; PUT persists any subset (400 otherwise, store
+/// untouched) and answers 204 — a running Kestrel cannot swap its scheme live, so <c>restartRequired</c> (saved
+/// enabled ≠ serving) holds until the next start, where the pair is validated fail-closed.
 ///
 /// <c>GET/PUT /api/settings/trust-proxy</c> — the forwarded-headers trust list (key <see cref="SettingsStore.TrustProxyKey"/>,
 /// a raw JSON array of IP/CIDR entries): PUT validates the WHOLE list before anything moves, persists, and swaps the
@@ -31,7 +38,7 @@ namespace IdNet.Server.Web;
 /// the pinned source token then reads `settings`, since the running value no longer comes from the env.
 ///
 /// Session-gated like every other /api route (the central gate in <see cref="AuthEndpoints.UseSessionGate"/> precedes the
-/// mapping). Without a wired SettingsStore (bare test hosts) bind and trust-proxy answer 503 — for bind there is
+/// mapping). Without a wired SettingsStore (bare test hosts) bind, tls and trust-proxy answer 503 on PUT — for bind there is
 /// nothing live to apply, and the trust list without persistence would silently evaporate on restart. The public-IP
 /// pin keeps its own posture: the live pin applies through the wired detector even with no store (nothing to
 /// evaporate for this process); the persistence step is simply skipped.</summary>
@@ -113,6 +120,131 @@ internal static class SettingsEndpoints
 
             o.Settings.Set(SettingsStore.WebHostKey, normalized);
             return Results.NoContent();
+        });
+
+        // ---- built-in TLS (spec #640) ---------------------------------------------------------------------
+        app.MapGet("/api/settings/tls", (HttpContext ctx) =>
+        {
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
+
+            return ApiResults.Ok(ctx, TlsView(o));
+        });
+
+        // PUT /api/settings/tls {"enabled": bool, "certPath"?: string|null, "keyPath"?: string|null} — persists any
+        // subset of the three restart-applied keys (the card's toggle sends just `enabled`; null/blank on a path
+        // clears it back to the <data>/tls/ convention). The WHOLE body validates before a byte moves, like the
+        // trust-proxy list; a running Kestrel cannot swap its scheme live, so the answer is 204 and the card re-GETs
+        // to show restartRequired until the next start — where the pair is validated fail-closed (TlsSettings.Load).
+        app.MapPut("/api/settings/tls", async (HttpContext ctx) =>
+        {
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
+
+            if (o.Settings is null)
+            {
+                return ApiResults.Err(ctx, "settings are not wired on this server", StatusCodes.Status503ServiceUnavailable);
+            }
+
+            JsonElement body;
+            try
+            {
+                body = await ctx.Request.ReadFromJsonAsync<JsonElement>(ApiResults.Json, ctx.RequestAborted);
+            }
+            catch (Exception e) when (e is JsonException or InvalidOperationException) // bad JSON / missing content-type is the caller's error, never a 500
+            {
+                return ApiResults.Err(ctx, $"invalid JSON body: {e.Message}", StatusCodes.Status400BadRequest);
+            }
+
+            if (body.ValueKind != JsonValueKind.Object)
+            {
+                return ApiResults.Err(ctx, "a JSON body with 'enabled', 'certPath' and/or 'keyPath' is required", StatusCodes.Status400BadRequest);
+            }
+
+            // Validate the WHOLE body first, write nothing until every field parses (the trust-proxy posture).
+            bool? enabled = null;
+            var enabledPresent = false;
+            string? certPath = null;
+            var certPresent = false;
+            string? keyPath = null;
+            var keyPresent = false;
+
+            if (body.TryGetProperty("enabled", out var en))
+            {
+                enabledPresent = true;
+                if (en.ValueKind is JsonValueKind.Null)
+                {
+                    enabled = false; // null clears — the admin ui serves plain http again at the next start
+                }
+                else if (en.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                {
+                    enabled = en.GetBoolean();
+                }
+                else
+                {
+                    return ApiResults.Err(ctx, "bad 'enabled' — expected true, false or null", StatusCodes.Status400BadRequest);
+                }
+            }
+
+            if (body.TryGetProperty("certPath", out var cp))
+            {
+                certPresent = true;
+                if (cp.ValueKind is JsonValueKind.Null or JsonValueKind.String && string.IsNullOrWhiteSpace(cp.GetString()))
+                {
+                    certPath = null; // cleared — the <data>/tls/cert.pem convention answers at the next start
+                }
+                else if (cp.ValueKind == JsonValueKind.String)
+                {
+                    certPath = cp.GetString()!.Trim();
+                }
+                else
+                {
+                    return ApiResults.Err(ctx, "bad 'certPath' — expected a file path or null", StatusCodes.Status400BadRequest);
+                }
+            }
+
+            if (body.TryGetProperty("keyPath", out var kp))
+            {
+                keyPresent = true;
+                if (kp.ValueKind is JsonValueKind.Null or JsonValueKind.String && string.IsNullOrWhiteSpace(kp.GetString()))
+                {
+                    keyPath = null;
+                }
+                else if (kp.ValueKind == JsonValueKind.String)
+                {
+                    keyPath = kp.GetString()!.Trim();
+                }
+                else
+                {
+                    return ApiResults.Err(ctx, "bad 'keyPath' — expected a file path or null", StatusCodes.Status400BadRequest);
+                }
+            }
+
+            if (!enabledPresent && !certPresent && !keyPresent)
+            {
+                return ApiResults.Err(ctx, "a JSON body with 'enabled', 'certPath' and/or 'keyPath' is required", StatusCodes.Status400BadRequest);
+            }
+
+            if (enabledPresent)
+            {
+                o.Settings.Set(SettingsStore.TlsEnabledKey, enabled!.Value);
+            }
+
+            if (certPresent)
+            {
+                o.Settings.Set<string?>(SettingsStore.TlsCertPathKey, certPath);
+            }
+
+            if (keyPresent)
+            {
+                o.Settings.Set<string?>(SettingsStore.TlsKeyPathKey, keyPath);
+            }
+
+            return Results.NoContent(); // 204 — applies at the NEXT start; nothing live to echo (the card re-GETs)
         });
 
         // ---- trust proxy ------------------------------------------------------------------------------
@@ -270,6 +402,29 @@ internal static class SettingsEndpoints
         }
 
         return addresses;
+    }
+
+    /// <summary>The TLS card (spec #640): <c>enabled</c> = the saved <c>tls.enabled</c> setting (what the NEXT start
+    /// serves), <c>serving</c> = whether this process serves https now, <c>restartRequired</c> = the two disagree —
+    /// the same saved-vs-running shape the bind card uses. <c>certPath</c>/<c>keyPath</c> are the resolved paths (the
+    /// saved settings, else the <c>&lt;data&gt;/tls/</c> convention); <c>subject</c> + <c>notAfterUtc</c> ride only
+    /// while a certificate is loaded (null-omitted otherwise, and entirely while the host is unwired). The pair is
+    /// validated fail-closed at the next start, never here — a PUT only persists.</summary>
+    private static object TlsView(WebOptions o)
+    {
+        var tls = o.Tls;
+        var enabled = o.Settings?.Get(SettingsStore.TlsEnabledKey, false) ?? false;
+        var serving = tls?.Serving ?? false;
+        return new
+        {
+            enabled,
+            serving,
+            certPath = tls?.CertPath,
+            keyPath = tls?.KeyPath,
+            subject = tls?.Subject,
+            notAfterUtc = tls?.NotAfterUtc,
+            restartRequired = enabled != serving,
+        };
     }
 
     /// <summary>The trust-proxy card: entries + source with the precedence env &gt; settings &gt; default — env read LIVE

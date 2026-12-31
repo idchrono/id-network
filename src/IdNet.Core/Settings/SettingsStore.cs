@@ -38,6 +38,22 @@ public sealed class SettingsStore
     /// env <c>IDNET_WEB_TRUST_PROXY</c> hard-overrides for the process while set.</summary>
     public const string TrustProxyKey = "trustProxy";
 
+    /// <summary>The built-in admin TLS switch (spec #640): a boolean, read at STARTUP only — restart-applied like
+    /// <see cref="WebHostKey"/> (a running Kestrel listener cannot swap its certificate scheme live), so the API
+    /// reports <c>restartRequired</c> until the next start. Absent/false = the admin ui serves plain http (today's
+    /// behavior); true makes the web port serve https with the operator's own PEM pair — a pair that is missing,
+    /// unparseable or expired FAILS the startup closed (one Error naming the class), never a silent http fallback.</summary>
+    public const string TlsEnabledKey = "tls.enabled";
+
+    /// <summary>The PEM certificate path the built-in TLS serves (spec #640), read at startup; absent = the
+    /// <c>&lt;data&gt;/tls/cert.pem</c> convention the exposure guide already names. A path that does not exist,
+    /// does not parse or expired fails the startup closed (see <see cref="TlsEnabledKey"/>).</summary>
+    public const string TlsCertPathKey = "tls.certPath";
+
+    /// <summary>The PEM key path pairing with <see cref="TlsCertPathKey"/> (spec #640), read at startup; absent =
+    /// the <c>&lt;data&gt;/tls/key.pem</c> convention. Same fail-closed startup validation as the certificate.</summary>
+    public const string TlsKeyPathKey = "tls.keyPath";
+
     /// <summary>The server keys retired by spec #461 with the server's release hosting: the downloads switch, the downloads
     /// dir and the public update source. The server <see cref="Forget"/>s them at boot, so they are ignored and dropped on the
     /// next save (the round-trip-unknown-keys rule would otherwise keep them forever).</summary>

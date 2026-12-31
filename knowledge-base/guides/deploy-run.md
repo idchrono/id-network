@@ -4,7 +4,7 @@ title: Deploy and run
 description: 'End-to-end deployment: server install (INSTALL.md one-liner or install-service by hand), the GitHub Actions release (the official update feed — the only update source; the one-time manifest-key and APK release keystore mint), VPS hardening, client join, verification, revocation, transport and log-level choice, backups, update/rollback (the server updates itself from the web UI), and the one-time move to GitHub-only updates.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-30T18:25:30+04:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T06:41:11+05:00 }
 ---
 
 # Deploy and run
@@ -358,7 +358,9 @@ supported alternative or addition
   it logs one Error `web bind: cannot listen on <ip>:<port> (<reason>) — serving the admin ui on 127.0.0.1; …`, serves on
   loopback instead and the card shows the `bind failed` notice with the reason until a new address is saved and the
   server restarted —
-  plain HTTP, so front it with TLS and keep 2FA on, and remember a
+  the UI speaks plain HTTP unless the built-in TLS is enabled (`tls.enabled` — the Access page's transport security
+  card serves the operator's own PEM pair as https on the same port), so front it with TLS (the built-in TLS or a
+  reverse proxy) and keep 2FA on, and remember a
   default-deny `scripts/open-firewall.sh` still keeps the port closed unless you allow it.
    The startup banner itself spells the recipe under the
   `web ui` line: `(remote access: ssh -L <port>:127.0.0.1:<port> <host>  then open http://127.0.0.1:<port>)`, with
@@ -374,16 +376,18 @@ supported alternative or addition
   in every log line (`admin code: S3cr…` — first 4 chars + …) and persists it 0600 to **`<data>/web-token`** (one
   startup `Warn` names the path; the file is re-minted on every unpinned start): still pin your own to keep one code across restarts. An operator-supplied code under 16 chars warns once at startup (≥32 random recommended).
   Exposing the UI publicly over HTTPS is documented in
-  [web-admin-public-exposure](web-admin-public-exposure.md) — **Nginx Proxy Manager** in front of the loopback port
-  (the built-in TLS path was removed; the guide's
-  removal note covers the upgrade). Trusted proxies are set per deploy with repeatable
+  [web-admin-public-exposure](web-admin-public-exposure.md) in two supported shapes — the **built-in TLS** (the admin
+  serves https itself on the same web port with the operator's own PEM pair, `tls.enabled`, restart-applied and
+  fail-closed; no ACME, no public :443/:80) and **Nginx Proxy Manager** in front of the loopback port. The old
+  built-in Let's Encrypt subsystem was removed; the guide's
+  [upgrade note](web-admin-public-exposure.md#upgrading-from-the-removed-lets-encrypt-path) covers it. Trusted proxies are set per deploy with repeatable
   `idnet-server install-service --trust-proxy <IP|CIDR>` — on a `--force` unit rewrite they land in one
   `Environment=IDNET_WEB_TRUST_PROXY=…` line (the runtime list is edited live on the Web UI `server access` card).
 - **Backups** are a server feature in the web UI (schedule/retention, Create now, Download) — the archive is a
   full credential dump of `/var/lib/idnet` (0600, sha-256 in the listing) except deliberate exclusions: the backup
   directory itself, root-level `security.json` (the TOTP secret; restoring brings the web admin up with 2FA OFF —
-  re-enroll via the Security tab or `--web-totp-reset`), the root-level `tls/` directory (leftover keys from the
-  removed built-in TLS feature), the root-level `bundle-extract/` directory (a regenerable single-file payload extract
+  re-enroll via the Security tab or `--web-totp-reset`), the root-level `tls/` directory (the built-in TLS's
+  certificate/key pair — the private key never rides a downloadable archive), the root-level `bundle-extract/` directory (a regenerable single-file payload extract
   cache, never a credential), any stray `*.tmp` file at
   any depth (the stores write atomically via tmp+rename, so a leftover is never the live copy), and the live SQLite
   store `idnet.db*` (logs + traffic/host metrics; a hot WAL database cannot be archived consistently), so a restored
@@ -405,8 +409,9 @@ supported alternative or addition
   **Breaking:** the built-in TLS flags
   (`--tls-domain` / `--tls-email` / `--tls-ca-staging`) are gone — a unit still passing them exits 2 the same way;
   re-run `install-service --force` and follow the guide's
-  [removal note](web-admin-public-exposure.md#removing-the-built-in-tls) (the stored update source and the
-  leftover `<data>/tls/`).
+  [upgrade note](web-admin-public-exposure.md#upgrading-from-the-removed-lets-encrypt-path) (the stored update source;
+  `<data>/tls/` is now the built-in TLS's default certificate directory — see the guide's
+  [built-in TLS section](web-admin-public-exposure.md#built-in-tls-the-operatings-own-certificate)).
   Publishing a release is the GitHub Actions release (push a version tag; see
   [Release via GitHub Actions](#release-via-github-actions-the-official-client-update-feed)) — the only
   publishing path. The version stamp lives inside the binary
@@ -426,7 +431,8 @@ supported alternative or addition
 In the browser: **Add device** → enter a name → the server mints the
 device's X25519 node key, stores the record, and shows a **one-time join link**
 (`{scheme}://{host}/join/<token>` — the origin you opened the admin UI on: `http://127.0.0.1:8787/…` through the
-`ssh -L` tunnel, `https://<domain>/…` behind the [reverse proxy](web-admin-public-exposure.md)) with a **QR code** and a live expiry countdown. The link is the credential
+`ssh -L` tunnel, `https://<domain>/…` behind the [reverse proxy](web-admin-public-exposure.md), `https://<host>:8787/…`
+with the built-in TLS enabled) with a **QR code** and a live expiry countdown. The link is the credential
 (it hands over the device's private key): 128-bit random token, **single-use** (the first import burns it), **valid
 10 minutes**, never persisted or logged. The admin UI no longer shows the key itself — only the link.
 
@@ -542,7 +548,9 @@ IK session ([PROTOCOL.md](../core/PROTOCOL.md#session-layer-client--server)); th
   whenever the server key changes.
 - **Serve the join link over TLS.** A join link delivers the device's private key and the server public key; over plain
   HTTP an on-path attacker can read it or swap `serverPubHex` for its own key. Hand links out through the `ssh -L`
-  tunnel or publish the web UI behind a TLS reverse proxy ([web-admin-public-exposure](web-admin-public-exposure.md)).
+  tunnel, publish the web UI behind a TLS reverse proxy, or enable the
+  [built-in TLS](web-admin-public-exposure.md#built-in-tls-the-operatings-own-certificate)
+  ([web-admin-public-exposure](web-admin-public-exposure.md)).
 
 ## Moving to GitHub-only updates
 

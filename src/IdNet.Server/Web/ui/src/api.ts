@@ -170,6 +170,28 @@ export const getPublicIp = (api: ApiFn): Promise<PublicIpSettings> => api<Public
 export const putPublicIp = (api: ApiFn, ip: string | null): Promise<PublicIpSettings> =>
     api<PublicIpSettings>("/api/settings/public-ip", { method: "PUT", body: JSON.stringify({ ip }) });
 
+// ---- built-in admin TLS (spec #640) -------------------------------------------------------------------------
+// The Access page's TLS card. Restart-applied like the bind setting: a running Kestrel cannot swap its scheme live,
+// so PUT answers 204 and the card re-GETs to show restartRequired until the next start — where the pair is validated
+// fail-closed (a missing/unparseable/expired certificate refuses the boot, never a silent http fallback).
+
+export interface TlsSettings {
+    enabled: boolean; // the saved tls.enabled setting — what the NEXT start serves
+    serving: boolean; // whether THIS process serves https on the web port now
+    certPath?: string; // the resolved certificate path (saved tls.certPath, else <data>/tls/cert.pem); omitted while unwired
+    keyPath?: string; // the resolved key path (saved tls.keyPath, else <data>/tls/key.pem); omitted while unwired
+    subject?: string; // the loaded certificate's subject — omitted while no certificate is loaded
+    notAfterUtc?: string; // the loaded certificate's expiry (ISO UTC) — omitted likewise
+    restartRequired: boolean; // enabled != serving — the saved value takes effect at the next start
+}
+
+// GET /api/settings/tls — the TLS card's status + certificate view.
+export const getTlsSettings = (api: ApiFn): Promise<TlsSettings> => api<TlsSettings>("/api/settings/tls");
+
+// PUT /api/settings/tls {enabled} — persists the switch; 204 (applies at the NEXT start, nothing live to echo).
+export const putTlsSettings = (api: ApiFn, enabled: boolean): Promise<void> =>
+    api<void>("/api/settings/tls", { method: "PUT", body: JSON.stringify({ enabled }) });
+
 // ---- the server's own update (spec #461) ---------------------------------------------------------------------------
 
 // GET /api/server/update — the Server updates card's snapshot (the running build, what the official feed publishes, the
