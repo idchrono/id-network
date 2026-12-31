@@ -12,8 +12,20 @@ namespace IdNet.Server.Backup;
 
 /// <summary>The persisted backup settings (backups.json in the data dir). <see cref="Directory"/> empty =
 /// the default <c>&lt;data&gt;/backups</c>; a non-empty value must be an absolute path (it may live outside
-/// the data dir, e.g. a bigger disk).</summary>
-public sealed record BackupConfig(bool Enabled, int IntervalHours, int Keep, string Directory);
+/// the data dir, e.g. a bigger disk). <see cref="Encryption"/> is the spec #638 opt-in passphrase encryption
+/// setting (default off).</summary>
+public sealed record BackupConfig(bool Enabled, int IntervalHours, int Keep, string Directory, BackupEncryptionConfig Encryption);
+
+/// <summary>Spec #638: the opt-in passphrase encryption setting of the backup config — <see cref="Enabled"/>
+/// off by default; <see cref="Iterations"/> is the PBKDF2-HMAC-SHA256 count, floored at
+/// <see cref="EncryptedBackupArchive.MinIterations"/> (the OWASP 2023 baseline — the config refuses less).
+/// The passphrase itself never rides this setting: it comes with the create request or the
+/// <c>IDNET_BACKUP_PASSPHRASE</c> env seam, and is never persisted.</summary>
+public sealed record BackupEncryptionConfig(bool Enabled, int Iterations);
+
+/// <summary>The partial spec #638 encryption update (the PATCH body's <c>encryption</c> block): nulls keep
+/// the current values — the same partial-patch semantics as the rest of <see cref="BackupService.UpdateConfig"/>.</summary>
+public sealed record BackupEncryptionPatch(bool? Enabled, int? Iterations);
 
 /// <summary>Spec #315 / #412: a run refused because the effective backup dir cannot be used — it either breaks the
 /// directory rules (it is the data dir or one of its parents, #315) or is unavailable (a configured dir that does not
@@ -23,8 +35,17 @@ public sealed record BackupConfig(bool Enabled, int IntervalHours, int Keep, str
 /// its own type; every service-side catch is a catch-all, so the run fails, logs and reports exactly as before.)</summary>
 public sealed class BackupDirectoryRejectedException(string message) : Exception(message);
 
-/// <summary>One backup archive (the backups.json manifest row and the web UI table row).</summary>
-public sealed record BackupInfo(string FileName, DateTime CreatedAtUtc, long SizeBytes, string Sha256);
+/// <summary>Spec #638: a backup run refused because encryption is enabled but no passphrase was supplied —
+/// neither on the create request (the web UI's POST field) nor through the <c>IDNET_BACKUP_PASSPHRASE</c> env
+/// seam. The run refuses BEFORE any archive or <c>.part</c> is written: an archive is never silently written
+/// unencrypted while the operator opted in. <c>POST /api/backups</c> maps it to 400; a scheduled run logs it
+/// (the Error line of <see cref="CreateAsync"/> + the #278 backoff) like any other failed run.</summary>
+public sealed class BackupPassphraseRequiredException(string message) : Exception(message);
+
+/// <summary>One backup archive (the backups.json manifest row and the web UI table row). <see cref="Encrypted"/>
+/// records the archive's format (spec #638): true on a sealed <c>.tar.gz.idnetenc</c> archive — the manifest
+/// carries it so a future restore tooling can tell the formats apart; false (the default) on a plaintext tar.gz.</summary>
+public sealed record BackupInfo(string FileName, DateTime CreatedAtUtc, long SizeBytes, string Sha256, bool Encrypted = false);
 
 /// <summary>The outcome of a backup run — the SSE `backup` event payload ({ "status", "fileName" }).</summary>
 public sealed record BackupResult(bool Completed, string? FileName, string? Error)
@@ -56,7 +77,11 @@ public sealed record BackupResult(bool Completed, string? FileName, string? Erro
 /// neither ever takes the server down.
 ///
 /// A backup is a FULL CREDENTIAL DUMP: archives are 0600 on the target and the download endpoint is
-/// Bearer-gated + no-store.</summary>
+/// Bearer-gated + no-store. Spec #638 adds an OPT-IN passphrase encryption: with <c>encryption</c> enabled in
+/// the config, new archives are sealed (<c>idnet-backup-&lt;stamp&gt;.tar.gz.idnetenc</c>, PBKDF2-HMAC-SHA256 +
+/// chunked ChaCha20-Poly1305 — see <see cref="EncryptedBackupArchive"/>) under a passphrase that rides only the
+/// create request or the <c>IDNET_BACKUP_PASSPHRASE</c> env seam — never persisted, never logged, never argv —
+/// while plaintext archives stay valid as they are.</summary>
 public class BackupService
 {
     public const int MinIntervalHours = 1;
@@ -64,6 +89,13 @@ public class BackupService
     public const int MinKeep = 1;
     public const int MaxKeep = 100;
     public const string DefaultFileNamePrefix = "idnet-backup-";
+
+    /// <summary>Spec #638: the env seam of the backup-encryption passphrase — the non-UI channel (the web UI's
+    /// create field is the other one). Env only, never argv, never logged; read per run, so a restarted unit
+    /// picks up a rotated value. The request's passphrase wins when both are supplied.</summary>
+    public const string PassphraseEnvVar = "IDNET_BACKUP_PASSPHRASE";
+
+    private const int DefaultEncryptionIterations = EncryptedBackupArchive.MinIterations; // the reset value when a persisted encryption.iterations is below the floor (#638, the #412 normalize pattern)
     private const string ManifestName = "backups.json";
     private const string CorruptManifestSuffix = ".corrupt"; // the SettingsStore quarantine pattern (#412): an unreadable manifest is moved here, never destroyed
     private const string DirMarkerName = ".idnet-backup-dir"; // #412: a configured backup dir is only usable when it carries this marker — an unmounted mount point does not, and the service never creates a configured dir implicitly
@@ -130,7 +162,16 @@ public class BackupService
         public DateTime CreatedAtUtc { get; set; }
         public long SizeBytes { get; set; }
         public string Sha256 { get; set; } = "";
-        [JsonIgnore] public BackupInfo Info => new(FileName, CreatedAtUtc, SizeBytes, Sha256);
+        public bool Encrypted { get; set; } // spec #638: the archive's format — a manifest predating it reads false
+        [JsonIgnore] public BackupInfo Info => new(FileName, CreatedAtUtc, SizeBytes, Sha256, Encrypted);
+    }
+
+    // Spec #638: the opt-in encryption setting, persisted in backups.json next to the schedule. A manifest
+    // without the block (or with it null) reads the default row — off at the iteration floor.
+    private sealed class EncryptionRow
+    {
+        public bool Enabled { get; set; }
+        public int Iterations { get; set; } = DefaultEncryptionIterations;
     }
 
     private sealed class StoredFile
@@ -139,6 +180,7 @@ public class BackupService
         public int IntervalHours { get; set; } = 24;
         public int Keep { get; set; } = 14;
         public string Directory { get; set; } = "";
+        public EncryptionRow Encryption { get; set; } = new();
         public List<EntryRow> Entries { get; set; } = [];
     }
 
@@ -150,7 +192,9 @@ public class BackupService
     private readonly Func<DateTimeOffset> _clock;
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
     private readonly Action<LogLevel, string>? _log;
+    private readonly Func<string?> _passphraseProvider; // spec #638: the env seam — read per run, never the argv
     private int _creating; // 0/1 single-flight gate
+    private string? _runPassphrase; // spec #638: the create request's passphrase — read by CreateNow under the single-flight slot (CreateAsync sets/clears it around the run), never logged
 
     /// <summary>Scheduler failure backoff floor (spec #278): while scheduled runs keep failing, the next attempt waits
     /// <c>min(interval, floor * 2^failures)</c> after the last attempt — never faster than this floor, capped at the
@@ -166,13 +210,17 @@ public class BackupService
     /// <param name="log">Leveled sink (the server's [backup] lines: lifecycle Info, failed run Error, skipped scheduled run Warn); null = silent.</param>
     /// <param name="clock">Injectable clock (tests); default UtcNow.</param>
     /// <param name="delay">Injectable scheduler delay (tests); default Task.Delay.</param>
-    public BackupService(string dataDir, Action<LogLevel, string>? log = null, Func<DateTimeOffset>? clock = null, Func<TimeSpan, CancellationToken, Task>? delay = null)
+    /// <param name="passphraseProvider">Spec #638: the non-UI passphrase seam, read per run when encryption is
+    /// enabled and the create request carries none; default reads the <see cref="PassphraseEnvVar"/> env var
+    /// (env only — never argv, never logged). Tests inject their own.</param>
+    public BackupService(string dataDir, Action<LogLevel, string>? log = null, Func<DateTimeOffset>? clock = null, Func<TimeSpan, CancellationToken, Task>? delay = null, Func<string?>? passphraseProvider = null)
     {
         _dataDir = Path.GetFullPath(dataDir);
         _manifest = Path.Combine(_dataDir, ManifestName);
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
         _delay = delay ?? ((ts, ct) => Task.Delay(ts, ct));
         _log = log;
+        _passphraseProvider = passphraseProvider ?? (() => Environment.GetEnvironmentVariable(PassphraseEnvVar));
         _file = new StoredFile();
         Directory.CreateDirectory(_dataDir);
         if (File.Exists(_manifest))
@@ -284,12 +332,13 @@ public class BackupService
 
     /// <summary>Partial config update: nulls keep the current values. Throws ArgumentException out of range
     /// (intervalHours 1..8760, keep 1..100, directory must be absolute when non-empty, and — spec #315 — the
-    /// resulting dir may not be the data dir or one of its parents) — the API maps it
-    /// to 400. Every check runs before anything is applied, so a rejection leaves backups.json unchanged. Saving a
-    /// NON-EMPTY directory CREATES it and writes the <c>.idnet-backup-dir</c> marker (#412) — the one path that ever
-    /// creates a configured dir; a dir that cannot be created is rejected the same 400 way, and archives already in
-    /// the new dir are adopted by the reconcile that follows.</summary>
-    public BackupConfig UpdateConfig(bool? enabled = null, int? intervalHours = null, int? keep = null, string? directory = null)
+    /// resulting dir may not be the data dir or one of its parents; spec #638 — encryption.iterations may not
+    /// fall below <see cref="EncryptedBackupArchive.MinIterations"/>) — the API maps it to 400. Every check runs
+    /// before anything is applied, so a rejection leaves backups.json unchanged. Saving a NON-EMPTY directory
+    /// CREATES it and writes the <c>.idnet-backup-dir</c> marker (#412) — the one path that ever creates a
+    /// configured dir; a dir that cannot be created is rejected the same 400 way, and archives already in the
+    /// new dir are adopted by the reconcile that follows.</summary>
+    public BackupConfig UpdateConfig(bool? enabled = null, int? intervalHours = null, int? keep = null, string? directory = null, BackupEncryptionPatch? encryption = null)
     {
         if (intervalHours is int i && i is < MinIntervalHours or > MaxIntervalHours)
         {
@@ -299,6 +348,13 @@ public class BackupService
         if (keep is int k && k is < MinKeep or > MaxKeep)
         {
             throw new ArgumentException($"keep must be {MinKeep}..{MaxKeep}, got {k}");
+        }
+
+        // spec #638: the KDF iteration floor is pinned — a weaker derivation than the OWASP 2023
+        // PBKDF2-HMAC-SHA256 baseline is refused before anything is applied (the 400 leaves the store untouched).
+        if (encryption is { Iterations: int ei } && ei < EncryptedBackupArchive.MinIterations)
+        {
+            throw new ArgumentException($"encryption.iterations must be >= {EncryptedBackupArchive.MinIterations} (the OWASP 2023 PBKDF2-HMAC-SHA256 floor), got {ei}");
         }
 
         if (directory is { Length: > 0 } d && !Path.IsPathRooted(d.Trim()))
@@ -346,6 +402,20 @@ public class BackupService
                 _file.Keep = kp;
             }
 
+            if (encryption is not null)
+            {
+                _file.Encryption ??= new EncryptionRow(); // a hand-edited manifest's "encryption": null — the default row stands in
+                if (encryption.Enabled is bool ee)
+                {
+                    _file.Encryption.Enabled = ee;
+                }
+
+                if (encryption.Iterations is int it)
+                {
+                    _file.Encryption.Iterations = it;
+                }
+            }
+
             if (newDir is not null)
             {
                 _file.Directory = newDir;
@@ -375,14 +445,20 @@ public class BackupService
     /// <summary>Snapshot the data dir into <c>&lt;dir&gt;/idnet-backup-&lt;stamp&gt;.tar.gz</c> (0600, atomic
     /// .part+rename), record it, apply retention. Single-flight: a second call while one runs throws
     /// InvalidOperationException (the API maps it to 409). The run itself is <see cref="CreateCoreAsync"/>
-    /// (virtual, so tests can gate it deterministically) with the slot held for its whole duration.</summary>
-    public async Task<BackupInfo> CreateAsync(CancellationToken ct = default)
+    /// (virtual, so tests can gate it deterministically) with the slot held for its whole duration.
+    /// Spec #638: <paramref name="passphrase"/> is the create request's optional passphrase — it rides the
+    /// single-flight slot into the run; when encryption is enabled and the request carries none, the
+    /// <see cref="PassphraseEnvVar"/> seam answers; with neither, the run refuses with
+    /// <see cref="BackupPassphraseRequiredException"/> before any write. The scheduled path passes no
+    /// passphrase and lives on the env seam.</summary>
+    public async Task<BackupInfo> CreateAsync(CancellationToken ct = default, string? passphrase = null)
     {
         if (Interlocked.Exchange(ref _creating, 1) != 0)
         {
             throw new InvalidOperationException("a backup is already running");
         }
 
+        _runPassphrase = passphrase; // set under the slot — CreateNow reads it while no other run can
         BackupResult result = new(false, null, "cancelled");
         try
         {
@@ -400,6 +476,7 @@ public class BackupService
         }
         finally
         {
+            _runPassphrase = null; // cleared before the slot is released — the Completed handler may start the next run
             Interlocked.Exchange(ref _creating, 0);
             if (!ct.IsCancellationRequested)
             {
@@ -513,7 +590,7 @@ public class BackupService
 
     // ---- internals (callers hold _gate unless noted) ----------------------------------------
 
-    private static BackupConfig SnapshotConfigLocked(StoredFile f) => new(f.Enabled, f.IntervalHours, f.Keep, f.Directory);
+    private static BackupConfig SnapshotConfigLocked(StoredFile f) => new(f.Enabled, f.IntervalHours, f.Keep, f.Directory, new BackupEncryptionConfig(f.Encryption.Enabled, f.Encryption.Iterations));
 
     private BackupConfig SnapshotConfigLocked() => SnapshotConfigLocked(_file);
 
@@ -636,6 +713,8 @@ public class BackupService
 
     /// <summary>The load-tolerant half of the config bounds (#412): an out-of-range intervalHours/keep resets to its
     /// default with one Warn each, instead of the old InvalidDataException that took the server down at every boot.
+    /// Spec #638 extends the same rule to the encryption block: a missing/null block reads the default row (off),
+    /// and an iteration count below the floor resets to the floor with one Warn — never a startup failure.
     /// The throwing <see cref="ValidateConfigLocked"/> stays on the run paths (CreateNow, the scheduler), where the
     /// live config is in range by construction.</summary>
     private void NormalizeConfigLocked()
@@ -650,6 +729,16 @@ public class BackupService
         {
             Log(LogLevel.Warn, $"backups file: keep {_file.Keep} out of range {MinKeep}..{MaxKeep} — default {DefaultKeep} in effect");
             _file.Keep = DefaultKeep;
+        }
+
+        if (_file.Encryption is null)
+        {
+            _file.Encryption = new EncryptionRow(); // a manifest predating spec #638, or a hand-edited "encryption": null
+        }
+        else if (_file.Encryption.Iterations < EncryptedBackupArchive.MinIterations)
+        {
+            Log(LogLevel.Warn, $"backups file: encryption.iterations {_file.Encryption.Iterations} below the {EncryptedBackupArchive.MinIterations} floor — default {DefaultEncryptionIterations} in effect");
+            _file.Encryption.Iterations = DefaultEncryptionIterations;
         }
     }
 
@@ -676,28 +765,44 @@ public class BackupService
     private BackupInfo CreateNow()
     {
         string dir, fileName;
+        bool encrypted;
+        int iterations = 0;
+        string? passphrase = null;
         lock (_gate)
         {
             ValidateConfigLocked();
             ValidateDirectoryLocked();
             ValidateAvailableLocked(); // #412: an unavailable dir refuses the run BEFORE any archive or .part is written
             dir = EffectiveDirectoryLocked();
-            fileName = UniqueNameLocked(_clock().UtcDateTime);
+            encrypted = _file.Encryption.Enabled; // spec #638: opt-in — off by default, the plaintext path below is byte-for-byte today's
+            if (encrypted)
+            {
+                iterations = _file.Encryption.Iterations;
+                passphrase = _runPassphrase ?? _passphraseProvider(); // the request's field wins; the env seam answers a scheduled or bodyless run
+                if (string.IsNullOrEmpty(passphrase))
+                {
+                    // never silently write a plaintext archive while the operator opted in — refuse before any write
+                    throw new BackupPassphraseRequiredException(
+                        $"backup encryption is enabled but no passphrase was supplied — send one with the create request (the web UI's passphrase field) or set {PassphraseEnvVar} (env only, never argv); an archive is never written unencrypted while encryption is on");
+                }
+            }
+
+            fileName = UniqueNameLocked(_clock().UtcDateTime, encrypted);
         }
-        // the .part file is <name>.tar.gz.part (never a final-looking name); rename publishes it atomically
+        // the .part file is <name>.tar.gz[.idnetenc].part (never a final-looking name); rename publishes it atomically
         var part = Path.Combine(dir, fileName + PartSuffix);
         try
         {
             long size;
             string sha;
-            CreateArchive(dir, fileName, part, out size, out sha);
+            CreateArchive(dir, fileName, part, encrypted, passphrase, iterations, out size, out sha);
             File.Move(part, Path.Combine(dir, fileName), overwrite: false); // the .part was born 0600 (#211) — the rename keeps the mode
             var created = _clock().UtcDateTime;
-            var info = new BackupInfo(fileName, created, size, sha);
+            var info = new BackupInfo(fileName, created, size, sha, encrypted);
             lock (_gate)
             {
                 _entries.RemoveAll(e => e.FileName == fileName); // #412: a reconcile that raced this run (a directory re-save mid-run) already adopted the just-renamed archive — the add site drops the same-FileName row first, never a duplicate (double listing; retention would delete the shared file under a second row)
-                _entries.Add(new EntryRow { FileName = fileName, CreatedAtUtc = created, SizeBytes = size, Sha256 = sha });
+                _entries.Add(new EntryRow { FileName = fileName, CreatedAtUtc = created, SizeBytes = size, Sha256 = sha, Encrypted = encrypted });
                 ApplyRetentionLocked();
                 PersistLocked();
             }
@@ -709,11 +814,13 @@ public class BackupService
         }
     }
 
-    private string UniqueNameLocked(DateTimeOffset now)
+    private string UniqueNameLocked(DateTimeOffset now, bool encrypted)
     {
+        // spec #638: the extension carries the format — a sealed archive is <stamp>.tar.gz.idnetenc, a plaintext one <stamp>.tar.gz
+        var suffix = encrypted ? ".tar.gz" + EncryptedBackupArchive.FileSuffix : ".tar.gz";
         for (int k = 0; k < 1000; k++)
         {
-            var name = $"{DefaultFileNamePrefix}{now.AddSeconds(k):yyyy.MM.dd-HHmmss}.tar.gz";
+            var name = $"{DefaultFileNamePrefix}{now.AddSeconds(k):yyyy.MM.dd-HHmmss}{suffix}";
             if (!File.Exists(Path.Combine(EffectiveDirectoryLocked(), name)))
             {
                 return name;
@@ -726,8 +833,10 @@ public class BackupService
     /// excluded names in <see cref="RootExcludedNames"/> and the root-level excluded subtrees in
     /// <see cref="RootExcludedDirs"/>) and write the ustar archive into
     /// <paramref name="part"/>. Directory entries precede
-    /// files. SHA-256 is computed over the archive bytes as they are written.</summary>
-    private void CreateArchive(string dir, string fileName, string part, out long size, out string sha)
+    /// files. SHA-256 is computed over the archive bytes as they are written — the CIPHERTEXT bytes when
+    /// <paramref name="encrypted"/> (spec #638: the sealed writer sits between the gzip stream and the hash
+    /// tee, so the manifest hash stays the file's actual hash). The plaintext path is byte-for-byte today's.</summary>
+    private void CreateArchive(string dir, string fileName, string part, bool encrypted, string? passphrase, int iterations, out long size, out string sha)
     {
         var root = _dataDir;
         var isBackupPath = (string p) =>
@@ -764,25 +873,33 @@ public class BackupService
         try { File.Delete(part); } catch (Exception) { /* fresh name, or already gone */ } // a stale tmp keeps its mode — the writer creates new instead
         using (var partFs = new FileStream(part, PartStreamOptions()))
         using (var tee = new TeeHashStream(partFs, shaAlg))
-        using (var gz = new GZipStream(tee, CompressionLevel.Optimal, leaveOpen: true)) // the archive is tar.gz
         {
-            foreach (var d in directories)
+            // spec #638: an encrypted run seals everything the gzip stream writes — header, fixed-size
+            // ChaCha20-Poly1305 chunks (AAD = chunk index) and the authenticated end marker. The writer never
+            // disposes the tee (the using chain below owns it, the gzip leaveOpen convention), and a null enc
+            // on the plaintext path makes the using a no-op — today's stream stack, unchanged.
+            EncryptedBackupWriter? enc = encrypted ? EncryptedBackupArchive.CreateWriter(tee, passphrase!, iterations) : null;
+            using (enc)
+            using (var gz = new GZipStream((Stream?)enc ?? tee, CompressionLevel.Optimal, leaveOpen: true)) // the archive is tar.gz
             {
-                var rel = Path.GetRelativePath(root, d).Replace('\\', '/');
-                TarGz.WriteHeader(gz, rel + "/", directory: true, 0, new DateTimeOffset(File.GetLastWriteTimeUtc(d)).ToUnixTimeSeconds(), mode: ReadMode(d)); // #277: the real directory mode, not a fixed 0755
+                foreach (var d in directories)
+                {
+                    var rel = Path.GetRelativePath(root, d).Replace('\\', '/');
+                    TarGz.WriteHeader(gz, rel + "/", directory: true, 0, new DateTimeOffset(File.GetLastWriteTimeUtc(d)).ToUnixTimeSeconds(), mode: ReadMode(d)); // #277: the real directory mode, not a fixed 0755
+                }
+                foreach (var f in files)
+                {
+                    var rel = Path.GetRelativePath(root, f).Replace('\\', '/');
+                    var fi = new FileInfo(f);
+                    var mtime = new DateTimeOffset(fi.LastWriteTimeUtc).ToUnixTimeSeconds();
+                    using var src = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.Asynchronous);
+                    TarGz.WriteFileEntry(gz, rel, fi.Length, mtime, src, mode: ReadMode(f) ?? (IsRootSecret(rel) ? ServiceFiles.Secret0600 : LegacyFile0644)); // #277: mode fidelity — a 0600 secret stays 0600 through backup+restore
+                }
+                // end blocks: the same convention WriteTar uses (two zero blocks)
+                var zeros = new byte[512];
+                gz.Write(zeros, 0, 512);
+                gz.Write(zeros, 0, 512);
             }
-            foreach (var f in files)
-            {
-                var rel = Path.GetRelativePath(root, f).Replace('\\', '/');
-                var fi = new FileInfo(f);
-                var mtime = new DateTimeOffset(fi.LastWriteTimeUtc).ToUnixTimeSeconds();
-                using var src = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.Asynchronous);
-                TarGz.WriteFileEntry(gz, rel, fi.Length, mtime, src, mode: ReadMode(f) ?? (IsRootSecret(rel) ? ServiceFiles.Secret0600 : LegacyFile0644)); // #277: mode fidelity — a 0600 secret stays 0600 through backup+restore
-            }
-            // end blocks: the same convention WriteTar uses (two zero blocks)
-            var zeros = new byte[512];
-            gz.Write(zeros, 0, 512);
-            gz.Write(zeros, 0, 512);
         }
         size = new FileInfo(part).Length;
         sha = Convert.ToHexString(shaAlg.Hash!).ToLowerInvariant(); // the final hash block was fed in TeeHashStream.Dispose
@@ -807,8 +924,9 @@ public class BackupService
 
     /// <summary>Reconcile the index against the effective dir (#412): runs ONLY while the dir is available — drop
     /// rows whose archive is missing (today's rule), then adopt regular files named
-    /// <c>idnet-backup-yyyy.MM.dd-HHmmss.tar.gz</c> that the index lacks (a restore of an older backups.json), with
-    /// their REAL size and streamed SHA-256 and the UTC stamp read from the name. Unavailable → rows untouched and
+    /// <c>idnet-backup-yyyy.MM.dd-HHmmss.tar.gz</c> (or the spec #638 sealed <c>…tar.gz.idnetenc</c>) that the index
+    /// lacks (a restore of an older backups.json), with their REAL size and streamed SHA-256 and the UTC stamp read
+    /// from the name — the name's suffix records the format in the manifest. Unavailable → rows untouched and
     /// one Warn: an unmounted disk's archives drop out of nothing, and the index survives to be listed again once the
     /// disk is back. An enumeration that fails anyway (a marked dir without read permission, a disk failing
     /// mid-enumeration) warns once and skips adoption — the rows are kept either way, so neither the load nor a
@@ -834,10 +952,11 @@ public class BackupService
         var adopted = 0;
         try
         {
-            foreach (var path in Directory.EnumerateFiles(dir, DefaultFileNamePrefix + "*.tar.gz"))
+            foreach (var path in Directory.EnumerateFiles(dir, DefaultFileNamePrefix + "*.tar.gz")
+                                           .Concat(Directory.EnumerateFiles(dir, DefaultFileNamePrefix + "*.tar.gz" + EncryptedBackupArchive.FileSuffix))) // spec #638: sealed archives are adopted like plaintext ones — the name's suffix records the format
             {
                 var name = Path.GetFileName(path);
-                if (indexed.Contains(name) || !TryArchiveStamp(name, out var createdUtc))
+                if (indexed.Contains(name) || !TryArchiveStamp(name, out var createdUtc, out var encrypted))
                 {
                     continue; // indexed already, or a name that is not an archive stamp — leave it alone
                 }
@@ -845,7 +964,7 @@ public class BackupService
                 try
                 {
                     var fi = new FileInfo(path);
-                    _entries.Add(new EntryRow { FileName = name, CreatedAtUtc = createdUtc, SizeBytes = fi.Length, Sha256 = StreamedSha256(path) });
+                    _entries.Add(new EntryRow { FileName = name, CreatedAtUtc = createdUtc, SizeBytes = fi.Length, Sha256 = StreamedSha256(path), Encrypted = encrypted });
                     adopted++;
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -867,26 +986,39 @@ public class BackupService
         return adopted;
     }
 
-    /// <summary>#412: the archive name's UTC stamp — <c>idnet-backup-yyyy.MM.dd-HHmmss.tar.gz</c> — or false when the
-    /// name is not a finished archive (a <c>.part</c> survivor, a stray file). The stamp is UTC because every name the
-    /// service writes is (<c>UniqueNameLocked</c> stamps <c>_clock().UtcDateTime</c>).</summary>
-    private static bool TryArchiveStamp(string fileName, out DateTime createdUtc)
+    /// <summary>#412: the archive name's UTC stamp — <c>idnet-backup-yyyy.MM.dd-HHmmss.tar.gz</c>, or the
+    /// spec #638 sealed shape <c>idnet-backup-yyyy.MM.dd-HHmmss.tar.gz.idnetenc</c> — or false when the
+    /// name is not a finished archive (a <c>.part</c> survivor, a stray file). <paramref name="encrypted"/>
+    /// reports which format the name carries (the manifest records it per archive). The stamp is UTC because
+    /// every name the service writes is (<c>UniqueNameLocked</c> stamps <c>_clock().UtcDateTime</c>).</summary>
+    private static bool TryArchiveStamp(string fileName, out DateTime createdUtc, out bool encrypted)
     {
         createdUtc = default;
+        encrypted = false;
         if (!fileName.StartsWith(DefaultFileNamePrefix, StringComparison.Ordinal))
         {
             return false;
         }
 
         var rest = fileName[DefaultFileNamePrefix.Length..];
-        if (!rest.EndsWith(".tar.gz", StringComparison.Ordinal))
+        var sealedSuffix = ".tar.gz" + EncryptedBackupArchive.FileSuffix;
+        if (rest.EndsWith(sealedSuffix, StringComparison.Ordinal))
+        {
+            encrypted = true;
+            rest = rest[..^sealedSuffix.Length];
+        }
+        else if (rest.EndsWith(".tar.gz", StringComparison.Ordinal))
+        {
+            rest = rest[..^".tar.gz".Length];
+        }
+        else
         {
             return false;
         }
 
         // AdjustToUniversal|AssumeUniversal: the stamp is UTC by construction, and the pair keeps the result Kind=Utc
         // at the parsed wall time — AssumeUniversal alone would hand back the LOCAL time of that instant.
-        return DateTime.TryParseExact(rest[..^".tar.gz".Length], "yyyy.MM.dd-HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out createdUtc);
+        return DateTime.TryParseExact(rest, "yyyy.MM.dd-HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out createdUtc);
     }
 
     private static string StreamedSha256(string path)
@@ -902,7 +1034,8 @@ public class BackupService
     {
         try
         {
-            return Directory.EnumerateFiles(dir, DefaultFileNamePrefix + "*.tar.gz").Count();
+            return Directory.EnumerateFiles(dir, DefaultFileNamePrefix + "*.tar.gz").Count()
+                 + Directory.EnumerateFiles(dir, DefaultFileNamePrefix + "*.tar.gz" + EncryptedBackupArchive.FileSuffix).Count(); // spec #638: sealed archives count like plaintext ones
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

@@ -105,6 +105,13 @@ export const MaintenanceBackupsUnavailable: Story = {
     name: "Maintenance · backup directory unavailable",
     render: () => <AdminSurface demo={{ backups: "unavailable" }}><MaintenancePage /></AdminSurface>,
 };
+// Spec #638 — the opt-in passphrase encryption state: the config's encryption block is on, so the Backups card's
+// toggle renders seeded on with the create-only passphrase field below it (the field rides the create request —
+// never saved), and the seeded archives carry the sealed .tar.gz.idnetenc shape.
+export const MaintenanceBackupsEncrypted: Story = {
+    name: "Maintenance · backups encrypted",
+    render: () => <AdminSurface demo={{ backups: "encrypted" }}><MaintenancePage /></AdminSurface>,
+};
 // Spec #334 — the built-in exit role on the dashboard's Mesh access card. The default story is the approved, NAT-installed
 // "on" state; these two are the fresh install (claim advertised, `server` record unapproved) and the approved-but-broken
 // NAT setup whose reason the card folds in.

@@ -609,25 +609,33 @@ keys), the root-level `bundle-extract/` directory (the single-file host's payloa
 `DOTNET_BUNDLE_EXTRACT_BASE_DIR` — regenerable and never a credential, and ~100-150 MB per kept archive is a disk
 self-DoS on small hosts) and the root-level `security.json`: the TOTP secret never rides a downloadable
 archive, so **restoring one brings the admin up with 2FA off** — re-enroll via the Security tab or `--web-totp-reset`) on a schedule. These endpoints are the whole management surface; a backup is a
-**full credential dump**, so the download is Bearer-gated + `no-store`. All five answer `503` "backups are not
+**full credential dump**, so the download is Bearer-gated + `no-store`. With the opt-in **passphrase encryption** on (the config's `encryption` block — off by default), new archives are
+**sealed**: `idnet-backup-….tar.gz.idnetenc`, PBKDF2-HMAC-SHA256 + chunked ChaCha20-Poly1305 under a passphrase that rides the create request or the `IDNET_BACKUP_PASSPHRASE` env seam —
+never persisted, never logged ([server.md](server.md#backups-data-dir-snapshot-web-ui-managed)). All five answer `503` "backups are not
 wired on this server" when the service is not constructed (test-only — the shipped server always wires it).
 
 ### GET /api/backups — config + archive list
 
 ```json
 {
-  "config":  { "enabled": true, "intervalHours": 24, "keep": 14, "directory": "" },
+  "config":  { "enabled": true, "intervalHours": 24, "keep": 14, "directory": "", "encryption": { "enabled": false, "iterations": 600000 } },
   "running": false,
   "backups": [ {
     "fileName": "idnet-backup-2026.09.23-120000.tar.gz",
     "createdAtUtc": "2026-09-23T12:00:00Z",
     "sizeBytes": 48213,
-    "sha256": "…"
+    "sha256": "…",
+    "encrypted": false
   } ]
 }
 ```
 
-`directory` empty = the default `<data>/backups`. `running` is true while a snapshot is in flight (the UI keeps
+`directory` empty = the default `<data>/backups`. `encryption` is the opt-in passphrase encryption setting —
+`enabled` off by default, `iterations` the PBKDF2-HMAC-SHA256 count (floor 600 000, the OWASP 2023 baseline); the
+server always sends the block, and a manifest predating it reads off at the floor. The **passphrase never rides the
+config** — it comes with the create request only (below). `encrypted` records the archive's format: `true` on a
+sealed `….tar.gz.idnetenc` archive, `false` on a plaintext one — the manifest carries it per archive so restore
+tooling can tell the formats apart, and the download's content type follows it (below). `running` is true while a snapshot is in flight (the UI keeps
 its "create now" button disabled on it — and also after a `409` from Create now, which says a backup
 *is* running: only a `running:false` payload re-enables the button there; any other failure does). `backups` is newest first and joined with the directory — a file deleted
 out from under the manifest drops out of the list.
@@ -644,10 +652,18 @@ it is set, `backups` is empty — the kept index is not offered, because its dow
 
 ### PATCH /api/backups/config — save the settings
 
-Partial body (nulls/omitted keep the current values): `{ "enabled"?, "intervalHours"?, "keep"?, "directory"? }`.
+Partial body (nulls/omitted keep the current values): `{ "enabled"?, "intervalHours"?, "keep"?, "directory"?, "encryption"?: { "enabled"?, "iterations"? } }`.
 Out of range → `400` (`intervalHours` 1..8760, `keep` 1..100, `directory` must be absolute when non-empty) with the
 reason as `error`; a missing/malformed body (absent Content-Type included) → `400 "a JSON body with the backup
 settings is required"` instead of a raw 500.
+
+The `encryption` block is the opt-in passphrase encryption setting (nulls keep the current values). The
+**passphrase never rides it** — it comes with the create request only (below). `encryption.iterations` below
+**600 000** (the OWASP 2023 PBKDF2-HMAC-SHA256 floor — `EncryptedBackupArchive.MinIterations`) → `400`
+(`encryption.iterations must be >= 600000 (the OWASP 2023 PBKDF2-HMAC-SHA256 floor), got <n>`), the store untouched like every other check. A **persisted** count
+below the floor (a hand-edited manifest) resets to the floor at load with one Warn — the #412 normalize pattern,
+never a startup failure. The Backups card's settings form carries only the toggle (`encryption: { enabled }` in
+its diff) — the iterations live server-side.
 
 The `directory` also has to follow the directory rules
 (`DirectoryOverlap.CheckBackupDir`). The resulting backup
@@ -678,6 +694,15 @@ Runs a snapshot synchronously (single-flight): `201 { "backup": { …the list ro
 "a backup is already running" while one is in flight (scheduled or manual). A large data dir can take a while —
 the request stays open until the archive is written and recorded.
 
+Optional body `{ "passphrase": "…" }` — the web UI's Backups-card field, the opt-in encryption's passphrase. It
+rides this JSON body only (never a query parameter, never logged, never argv); a bodyless or malformed request reads
+as "no passphrase". When `encryption` is enabled and no passphrase was supplied — the request's field first, then
+the `IDNET_BACKUP_PASSPHRASE` env seam (read per run; the field wins when both are supplied) — the run refuses
+**before any archive or `.part` is written** with `400` (`BackupPassphraseRequiredException`: "backup encryption is
+enabled but no passphrase was supplied — …"): an archive is never silently written unencrypted while the operator
+opted in. A scheduled run passes no request passphrase and lives on the env seam (a refusal there is logged like
+any other failed run, with the #278 backoff).
+
 A backup dir that breaks the directory rules (see
 `PATCH /api/backups/config` above) can still be in `backups.json`: it was saved before the API checked it. The run then fails before any archive or `.part` file is written, and the
 route answers `409` with the reason: `backup dir rejected: <reason>` (the same reason texts as the PATCH `400`). The
@@ -690,7 +715,9 @@ run fails the same way and also logs `[backup] scheduled run failed: …` at War
 
 ### GET /api/backups/{fileName} — download the archive
 
-Streams the archive: `Content-Type: application/gzip`, `Content-Disposition: attachment; filename="…"`,
+Streams the archive: `Content-Type: application/gzip` for a plaintext `….tar.gz`,
+`application/octet-stream` for a sealed `….tar.gz.idnetenc` (the extension carries the format — a sealed archive is
+not gzip to the wire), `Content-Disposition: attachment; filename="…"`,
 `Cache-Control: no-store`. `fileName` must be an exact manifest entry (no path separators — a traversal-shaped
 name is `404`), and the file must still exist on disk. Unknown or deleted → `404`. The credential may also be
 sent as a query param for plain `<a href>` downloads: `?token=<admin-token>` with 2FA off (the fallback the SSE
@@ -984,7 +1011,8 @@ data: {"state":"update-available"}
 
 The `address` event carries the detector's new value (see `GET /api/server/address`) and only fires while the
 detector is wired (the shipped server always is). The `backup` event fires after every run (scheduled or manual)
-with `status` `completed` | `failed` (`fileName` on success) and only fires while the backup service is wired. The
+with `status` `completed` | `failed` (`fileName` on success — the name carries the format, a sealed run's
+`….tar.gz.idnetenc` included) and only fires while the backup service is wired. The
 `server-update` event fires on every `ServerUpdateService.Changed` (a check landing or clearing an offer, a run
 starting, failing or settling) with the current `state`, and only fires while the service is wired (the web host
 runs). The `downloads` event is gone with the downloads feature.
@@ -1028,7 +1056,7 @@ renders `stale — <reason>` (`#dash-stale` / `#mesh-stale`).
 | GET /api/server/address | `PublicAddress` (the server's WAN-address detector: pin — env `IDNET_PUBLIC_IP` / `PUT /api/settings/public-ip` — → http echo → `none`; client traffic is never a source; `SetPin` raises `Changed` → SSE `address`; `StartRefreshLoop(ct, warn)` logs the one startup Warn when the first pass finds nothing) |
 | GET /api/server/mesh | `ServerNodeState.Current` (`state`/`overlayIp`/`reason`/`exitNat`) + the mesh host's bound port (`WebServer.MeshPortSnapshot`) + `WebOptions.ServerNodeGatewayApproved` (up && approved → `gateway`) — one merged single-node view; the view carries `gateway` + `exitNat` |
 | GET/PUT /api/dns | REMOVED (404/405) — the server serves no DNS at all; DNS is per-client ([client DNS modes](../features/system-dns/client-dns-modes.md)) |
-| GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots); the directory rule via `DirectoryOverlap.CheckBackupDir(dataDir, backupDir)` (the `DownloadsDirectory` hook is gone) and the availability gate (`DirectoryProblemLocked` — a configured dir that is missing or carries no `.idnet-backup-dir` marker; GET carries `directoryProblem`, omitted while the dir is fine) — `UpdateConfig` throws `ArgumentException` (→ 400; saving a non-empty dir creates it and writes the marker), a run throws `BackupDirectoryRejectedException` from `ValidateDirectoryLocked` or `ValidateAvailableLocked` (→ 409 on create; any other run failure, an archive write included, stays a 500 — the old `InvalidDataException` from a corrupt persisted interval/keep is gone: it resets to its default at load with one Warn) |
+| GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots); the directory rule via `DirectoryOverlap.CheckBackupDir(dataDir, backupDir)` (the `DownloadsDirectory` hook is gone) and the availability gate (`DirectoryProblemLocked` — a configured dir that is missing or carries no `.idnet-backup-dir` marker; GET carries `directoryProblem`, omitted while the dir is fine) — `UpdateConfig` throws `ArgumentException` (→ 400; saving a non-empty dir creates it and writes the marker; the `encryption` patch's iteration floor 600 000 refuses below it the same way), a run throws `BackupDirectoryRejectedException` from `ValidateDirectoryLocked` or `ValidateAvailableLocked` (→ 409 on create) or `BackupPassphraseRequiredException` when encryption is on and no passphrase was supplied — the create request's `passphrase` field or the `IDNET_BACKUP_PASSPHRASE` env seam (→ 400, nothing written; any other run failure, an archive write included, stays a 500 — the old `InvalidDataException` from a corrupt persisted interval/keep is gone: it resets to its default at load with one Warn) |
 | GET /api/server/update, POST /api/server/update/check, POST /api/server/update/run | `ServerUpdateService` (`WebOptions.ServerUpdate`): `Snapshot()` / `CheckAsync` (single-flight) / `ApplyAsync` (apply gate → `UpdateHttp.DownloadVerifiedAsync` → `SelfReplace.ReplaceExecutable` → `RequestShutdown`) → `ServerUpdateApplyResult(Status, Snapshot, Error?)` |
 | /api/downloads/{**rest} (any method) | REMOVED — an explicit `404 "not found"` map in `WebServer.MapRoutes`; `/downloads/*` falls through to the static catch-all (`404`) |
 | GET/PUT /api/settings/bind · trust-proxy · public-ip | `SettingsStore` (`<data>/settings.json`, keys `webHost` / `trustProxy` / `publicIpPin`) + `ProxyTrustState.SetEffective` (live swap) + `PublicAddress.SetPin` (live pin); bind read once at boot by `Program.cs` (`IPAddress.TryParse`, default loopback), validated on save (`NetworkInterface.GetAllNetworkInterfaces()` unicast addresses, `Socket.OSSupportsIPv6`, the node's `OverlayIp` — 400 otherwise) and, when the saved non-loopback address cannot be bound, answered on a `127.0.0.1` fallback with `WebOptions.BindFailure` → `bindError`; env `IDNET_WEB_TRUST_PROXY` / `IDNET_PUBLIC_IP` stay boot hard-overrides |

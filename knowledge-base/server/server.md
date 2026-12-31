@@ -618,8 +618,22 @@ dump**: restoring it is restoring the entire server's identity, so the download 
 `no-store`. The tar is written by the dependency-free **`TarGz`** writer (`src/IdNet.Server/Backup/TarGz.cs`, ustar
 records, deterministic member order, no external `tar` binary).
 
+With the opt-in **passphrase encryption** on (the config's `encryption` block — off by default), new archives are
+**sealed**: `idnet-backup-<stamp>.tar.gz.idnetenc`, written by **`EncryptedBackupArchive`**
+(`src/IdNet.Server/Backup/EncryptedBackupArchive.cs` — no new dependency, both primitives ship with .NET): a
+57-byte header (magic `IDNETENC`, format version, KDF iterations, 32-byte salt, 12-byte nonce) followed by 64 KiB
+ChaCha20-Poly1305 chunks (AAD = chunk index, the chunk nonce the archive nonce with the index XORed into its last 8
+bytes) and an authenticated empty end marker — so truncation or reordering fails authentication — keyed by
+PBKDF2-HMAC-SHA256 (floor 600 000 iterations, the OWASP 2023 baseline) over the passphrase + the archive's salt.
+The manifest's sha-256 is over the archive bytes as written — the **ciphertext** bytes when sealed (the sealed writer
+sits between the gzip stream and the hash tee). Plaintext archives stay valid byte-for-byte as before; the name's
+suffix and the manifest's `encrypted` bit record the format per archive.
+
 The **web UI is the only control surface** (there is no CLI backup command): configure (enabled / interval in
-hours 1–8760 / retention 1–100 / optional target dir — the target dir must follow the [directory rules](#directory-rules)), **Create now**, and download/delete archives. The form
+hours 1–8760 / retention 1–100 / optional target dir — the target dir must follow the [directory rules](#directory-rules)
+/ the opt-in **encryption toggle** — "encrypt new archives with a passphrase"), **Create now** (the card's
+create-only **passphrase** field rides the request when encryption is on — never part of the saved form, cleared
+once the archive lands), and download/delete archives. The form
 validates those bounds **inline before the PATCH** (whole numbers in range, directory empty or absolute — the number
 inputs' min/max don't fire outside a `<form>`, so out-of-range values used to reach the service and come back as its
 developer-toned 400. The
@@ -631,15 +645,30 @@ unchanged form toasts **nothing to save** without a round trip. Endpoints
 
 - Settings persist to `<data>/backups.json` before the response; a scheduler loop creates a snapshot every
   `IntervalHours` while enabled (re-reading the config every 60 s while disabled) and prunes to the newest `Keep`.
-- The **manifest** (`backups.json`) rows carry `fileName` / `createdAtUtc` / `sizeBytes` / `sha256` and are
+- The **manifest** (`backups.json`) rows carry `fileName` / `createdAtUtc` / `sizeBytes` / `sha256` / **`encrypted`**
+  (the archive's format — a manifest predating the setting reads false) and are
   **reconciled against the directory on load** — an archive deleted out-of-band drops out of the list, and an
   archive that exists but is not indexed (a restore of an older manifest) is **adopted** with its real size and a
-  streamed SHA-256, the UTC stamp read from its name, and counted by retention. A manifest that cannot be
+  streamed SHA-256, the UTC stamp read from its name (the name's suffix records the format: `….tar.gz` plaintext,
+  `….tar.gz.idnetenc` sealed), and counted by retention — sealed archives count like plaintext ones. A manifest that cannot be
   read is **quarantined** to `backups.json.corrupt` (the `SettingsStore` pattern — best effort, overwriting a stale
   `.corrupt`), the service runs on **defaults** with the archives re-indexed and one Warn naming the quarantine —
   it never takes the server down — and an out-of-range `intervalHours`/`keep` resets to its default with one Warn
   each instead of the old load-time `InvalidDataException`; the load-time rewrite is best effort too.
   Archives are newest-first in the listing.
+- **Opt-in passphrase encryption.** The `encryption` block of `backups.json` (`enabled` — off by default — and
+  `iterations`, the PBKDF2-HMAC-SHA256 count floored at 600 000, the OWASP 2023 baseline): a missing/null block
+  reads the default row (off at the floor), and a persisted count below the floor resets to the floor with one Warn
+  at load (the #412 normalize pattern — never a startup failure); the config route refuses a below-floor count with a
+  400 before anything is applied. When enabled, every new run seals (the format above) under a passphrase that rides
+  **only** the create request's `passphrase` field or the **`IDNET_BACKUP_PASSPHRASE`** env seam (`BackupService`
+  reads it per run, so a restarted unit picks up a rotated value; the request's field wins when both are supplied) —
+  never persisted (the setting carries only enabled + iterations), never logged, never argv. With neither supplied
+  the run refuses **before any archive or `.part` is written** (`BackupPassphraseRequiredException` → `400` on
+  create; a scheduled run logs it like any other failed run, with the #278 backoff) — an archive is never silently
+  written unencrypted while the operator opted in. The download serves the sealed bytes (`application/octet-stream`
+  by extension). **An encrypted archive is only as recoverable as its passphrase** — a lost passphrase makes it
+  unrecoverable; there is no recovery path, by design.
 - **Directory availability.** The default `<data>/backups` is always available and still created on demand;
   a **configured** directory is available only when it exists AND carries the `.idnet-backup-dir` marker — written
   when the directory is saved, and at load (upgrade rule) for a pre-marker directory that already holds an indexed
@@ -670,7 +699,13 @@ unchanged form toasts **nothing to save** without a round trip. Endpoints
 unit), start. The start is verified, not best effort: the unit goes through the installer's shared health
 check (`ServiceHealth` — active, then still `active/running` with the same `MainPID`/`NRestarts` across a 5 s settle
 window), and a unit that does not stay running fails the restore with exit 1 and stderr naming the safety copy and a
-`journalctl -u <unit>` hint, instead of reporting success over a down service. Restoring an *older*
+`journalctl -u <unit>` hint, instead of reporting success over a down service. A **sealed** archive
+(`….tar.gz.idnetenc`) must be **decrypted with the passphrase first** — `idnet-server restore` consumes a plaintext
+`.tar.gz` (its read-only `tar -tzf` probe fails on a sealed file) — via the server's own reader
+(`EncryptedBackupArchive.CreateReader`), then restore the decrypted tar.gz as above; the manifest's `encrypted` bit
+and the name's suffix tell the formats apart so restore tooling can too. **An encrypted archive is only as
+recoverable as its passphrase** — a lost passphrase makes it unrecoverable; there is no recovery path, by design.
+Restoring an *older*
 backup is supported (it is just a newer copy of an older state). The Backups page intro names the
 command (`sudo idnet-server restore <archive>.tar.gz` with the effect spelled out) — the UI still
 does not restore, it just stops leaving the operator guessing where restoring happens. See

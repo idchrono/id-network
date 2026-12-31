@@ -5,7 +5,7 @@ description: The house rules for anything that writes or logs a credential — o
 tags: [security, secrets, file-modes, redaction]
 status: stable
 
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-30T19:15:05+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-31T06:37:46+05:00 }
 ---
 
 # Purpose
@@ -96,7 +96,11 @@ content is replay state, and a partially trusted table would reopen the replay w
   tests pin them verbatim; redaction may change only the URL tail. The rejection is token-free by construction —
   `ClientConfig.InsecureHttpMessage(host)` is handed the host, never the uri, and the CLI's matching `Warn`
   (`ClientHost.InsecureConfigFetchWarning`) takes only the flag + the url's scheme/host shape.
-- Backups still carry every credential file on purpose (the restore contract; only the server's own root exclusions apply).
+- Backups still carry every credential file on purpose (the restore contract; only the server's own root exclusions apply)
+  — and with the opt-in passphrase encryption on, a sealed `….tar.gz.idnetenc` archive carries them **under the
+  seal** (PBKDF2-HMAC-SHA256 + chunked ChaCha20-Poly1305): a stolen sealed archive stays unreadable without the
+  passphrase, which rides only the create request or `IDNET_BACKUP_PASSPHRASE` — never persisted, logged or argv —
+  and a lost passphrase makes the archive unrecoverable by design.
   The restore side earns that trust: `TarGz` records each member's real mode (files floored at 0600,
   setuid/high bits dropped), `idnet-server restore` extracts `--no-same-owner --no-same-permissions`, re-imposes
   **0700 on the data dir and 0600 on the secret files** (even for a fresh `--data` and archives written by the old

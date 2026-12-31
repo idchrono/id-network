@@ -36,7 +36,7 @@ credential to one click on "Sign in" (a rejected submit keeps the gate visible, 
 | Overview | `PageHeader` → `SummaryStrip` of four `SummaryTile`s (devices · mesh · uptime · traffic this month) → host `Panel` (range chips + freshness line in its head, `StatTile`/`Sparkline` grid) → mesh `Panel` (address + copy, plus the exit line: `exit node — on (this host NATs the mesh's internet)` / `awaiting gateway approval in Devices` / `degraded: <reason>`) → **server access** `Panel` (below the mesh card: bind-address field with a `restart required` notice, or the `bind failed` notice `#bind-failed` when this boot could not bind the saved address and fell back to loopback — it replaces the restart notice and names the saved address, the reason and the address serving — trusted-proxies entry list with an env-pin notice, public-IPv4 pin field — the three `GET/PUT /api/settings/*` endpoints) → devices `Panel` (search, an online-first `Switch` and `+ add device` in its head; `Table` body) → device-traffic `Panel` (`Table` with a totals `tfoot`) |
 | Logs | `PageHeader` → one full-width `Panel` holding the kit `LogConsole` with `compactTime`, `showCount` and `toolbarActions={<LogManagement mode="toolbar">}` (one toolbar row: search, level chips, line count, a `Switch` for follow, download, `.gz`, clean 7 d) → a second `Panel` with the log-level control (`GET/PUT /api/logs/level`) outside that row |
 | Access | `PageHeader` → `SummaryStrip` of live states (2FA only; the child reports its loaded state up) → the 2FA `Panel` (QR enrolment and setup blocks as `Panel inset`, the QR drawn by `QrCode`) → the **transport security** `Panel` (`TlsCard` — the built-in TLS: a serving-status line (`https` / `plain http` badge), the loaded certificate's subject + expiry with the 14-day warn / expired notice, the resolved cert/key paths, the `restart required` notice, the enable `Switch`; `GET/PUT /api/settings/tls`) |
-| Maintenance | `PageHeader` ("this server's own updates, the data-directory archives and the disk's debris") → `SummaryStrip` (`maint-server` **server build** — the running stamp, toned by the update state — · `maint-archives` **archives**) → the **Server updates** card (`ServerUpdatePanel` — [server self-update](server-self-update.md); it replaced the downloads panel) → backups `Panel` (a scheduled-backups `Switch` + config rows, create, archives table; the `backup directory unavailable` warn notice `#backups-dir-problem` above the form when `GET /api/backups` carries `directoryProblem` — a configured backup dir that is missing or unmarked) → the temporary-files card |
+| Maintenance | `PageHeader` ("this server's own updates, the data-directory archives and the disk's debris") → `SummaryStrip` (`maint-server` **server build** — the running stamp, toned by the update state — · `maint-archives` **archives**) → the **Server updates** card (`ServerUpdatePanel` — [server self-update](server-self-update.md); it replaced the downloads panel) → backups `Panel` (a scheduled-backups `Switch` + config rows — including the opt-in **encryption toggle** ("encrypt new archives with a passphrase") and its create-only passphrase field, `backups-passphrase` — create, archives table; the `backup directory unavailable` warn notice `#backups-dir-problem` above the form when `GET /api/backups` carries `directoryProblem` — a configured backup dir that is missing or unmarked) → the temporary-files card |
 
 ## Public pages
 
@@ -60,7 +60,7 @@ matrix is switchable:
 IDNET_UI_DEMO_DEVICES=none      # no device has joined yet
 IDNET_UI_DEMO_SECURITY=pending  # unconfirmed 2FA setup (QR); =on enables it
 IDNET_UI_DEMO_LOGS=none         # empty log file
-IDNET_UI_DEMO_BACKUPS=none|unavailable  # no archive | the configured backup dir is gone (unmounted disk) — the Backups card shows the "backup directory unavailable" warn notice above its form
+IDNET_UI_DEMO_BACKUPS=none|unavailable|encrypted  # no archive | the configured backup dir is gone (unmounted disk) — the Backups card shows the "backup directory unavailable" warn notice above its form | the opt-in passphrase encryption is on — the encryption toggle renders seeded on with the create-only passphrase field, the seeded archives carry the sealed .tar.gz.idnetenc shape
 IDNET_UI_DEMO_BIND=failed       # server access card bind section: restart (saved 0.0.0.0 under a loopback socket) | failed (saved 192.0.2.1 with bindError, loopback serving, the bind-failed notice); default clean
 IDNET_UI_DEMO_SERVERUPDATE=available  # Server updates card: current (default) | available | error | unavailable (the older idnet unit) | updating
 IDNET_UI_DEMO_EXIT=pending      # built-in exit line: pending (claim advertised, unapproved) | degraded (NAT failed); default on
@@ -100,7 +100,8 @@ or `npm test`).
   address could not be bound, loopback serving, the `bind failed` notice) — the Access built-in TLS states
   `AccessTlsOn` and `AccessTlsExpired` (the transport security card serving https / with an expired certificate), and the backups
   dir-unavailable state `MaintenanceBackupsUnavailable` (the `backup directory unavailable` warn notice above the
-  Backups form); the card's own primitive story is `Server/ServerUpdatePanel`.
+  Backups form) and the backups encrypted state `MaintenanceBackupsEncrypted` (the encryption toggle seeded on with
+  the create-only passphrase field); the card's own primitive story is `Server/ServerUpdatePanel`.
 
 # Dependencies
 

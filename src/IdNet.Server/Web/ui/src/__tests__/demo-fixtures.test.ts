@@ -5,6 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { createDemoState, dashboardFor, type DemoState } from "../../demo/fixtures";
 import { route } from "../../demo/plugin";
+import type { BackupConfig, BackupEntry } from "../types";
 
 const query = (s: string): URLSearchParams => new URLSearchParams(s);
 
@@ -138,6 +139,33 @@ describe("the IDNET_UI_DEMO_* switches reach the mock's states", () => {
         expect(unavailable.backups.directoryProblem).toContain("does not exist");
         expect(unavailable.backups.directoryProblem).toContain(unavailable.backups.config.directory!);
         expect(createDemoState().backups.directoryProblem).toBeNull(); // the default full state is healthy too
+    });
+
+    it("backups=encrypted seeds the encryption-on state with the sealed archive shape (spec #638)", () => {
+        const s = createDemoState({ backups: "encrypted" });
+        expect(s.backups.config.encryption).toEqual({ enabled: true, iterations: 600000 });
+        expect(s.backups.backups).toHaveLength(12);
+        expect(s.backups.backups.every((b) => b.fileName.endsWith(".tar.gz.idnetenc") && b.encrypted === true)).toBe(true);
+        // every other state carries the block off — the server always sends it (the UI reads a missing block as off)
+        expect(createDemoState().backups.config.encryption).toEqual({ enabled: false, iterations: 600000 });
+        expect(createDemoState({ backups: "none" }).backups.config.encryption).toEqual({ enabled: false, iterations: 600000 });
+    });
+});
+
+describe("the demo answers the backups routes in the encrypted state (spec #638)", () => {
+    it("PATCH merges the partial encryption block; POST creates a sealed archive and never stores the passphrase", () => {
+        const s = createDemoState({ backups: "encrypted" });
+        const [status, config] = route(s, "PATCH", new URL("http://demo/api/backups/config"), { encryption: { enabled: false } });
+        expect(status).toBe(200);
+        expect((config as BackupConfig).encryption).toEqual({ enabled: false, iterations: 600000 }); // the partial kept the iterations
+
+        const s2 = createDemoState({ backups: "encrypted" });
+        const [postStatus, body] = route(s2, "POST", new URL("http://demo/api/backups"), { passphrase: "demo-only-passphrase" });
+        expect(postStatus).toBe(201);
+        const backup = (body as { backup: BackupEntry }).backup;
+        expect(backup.fileName).toMatch(/\.tar\.gz\.idnetenc$/); // the extension carries the format
+        expect(backup.encrypted).toBe(true);
+        expect(JSON.stringify(s2.backups)).not.toContain("demo-only-passphrase"); // the passphrase never rides the demo state
     });
 });
 
