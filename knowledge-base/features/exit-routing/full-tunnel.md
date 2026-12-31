@@ -4,7 +4,7 @@ title: Full tunnel (the only connection shape)
 description: Every desktop connection is a full tunnel (or an exit-node-role session) — the rule order is the ONE routing rule table (app/domain/ip rows, first enabled match wins, local rows lead, the Default catches the rest), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows, openwrt]
 status: stable
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-29T03:25:00+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-31T06:10:24+05:00 }
 ---
 
 # Purpose
@@ -516,6 +516,12 @@ toggle only the prio-100 catch-all and never touch them.
 | 98 | direct carve-outs `to <ip>/32 lookup main` (`local` rules on the TUN base) + the "this device" apps `fwmark 0x4946/0xffff lookup main` | `Rt.PrioDirect` |
 | 99 | idnet's own marked sockets → main (loop avoidance) | `Rt.PrioMarked` |
 | 100 | catch-all into table 200 (TUN base) / per-domain into-tunnel `/32`s (LOCAL base) | `Rt.PrioTunnel` |
+
+A dual-stack session installs the same priorities twice — once for `ip rule` and once for `ip -6 rule` — so the v6
+overlay /48, default, marked-socket escape and catch-all ride their own policy table (`NetConfig.FullTunnelV6Commands` /
+`LocalExitBaseV6Commands`); the LAN bypass stays v4 (advertised LAN subnets are v4-only). Against an older (v4-only)
+server every v6 row is skipped and the v4 shape is byte-identical
+([overlay addressing](../../core/architecture.md#overlay-addressing)).
 
 The TUN base's catch-all install survives killed-run debris:
 when the prio-100 slot holds more than the idempotent teardown's single converge delete removes, the catch-all re-add dies

@@ -25,16 +25,22 @@ public enum InboundSourceVerdict
 /// <item>any other src in the overlay space (100.64.0.0/10) → DropSpoofedOverlay, for gateways too.</item>
 /// <item>src outside the overlay space → Allow only when P is a gateway (internet / LAN replies), else DropForeignSource.</item>
 /// <item>P has no overlay IP → DropUnknownPeer; truncated / bad IHL / non-4-non-6 version → DropMalformed.</item>
-/// <item>IPv6 → Allow, unchanged (the overlay is IPv4-only; nothing inside it can be impersonated over v6).</item>
+/// <item>IPv6 (spec #639, the v6 branch mirrors the v4 one): src == P's overlay IPv6 → Allow; any other src in the
+/// UULA overlay space (fc00::/7 — every network's random /48 lives inside it) → DropSpoofedOverlay, for gateways
+/// too; src outside it → Allow only when P is a gateway (internet v6 replies), else DropForeignSource; P has no
+/// overlay IPv6 → DropUnknownPeer; shorter than the fixed header → DropMalformed.</item>
 /// </list></summary>
 public static class InboundSourcePolicy
 {
     private const int MinIpv4Header = 20;
     private const int SourceOffset = 12; // the IPv4 source address: bytes 12..15 of the base header
+    private const int MinIpv6Header = IpV6.HeaderLen; // 40 — the fixed header both addresses live in
+    private const int SourceOffsetV6 = 8; // the IPv6 source address: bytes 8..23 of the fixed header
 
     /// <summary>The verdict for one decrypted, non-empty IP packet from a peer whose directory entry says
-    /// <paramref name="peerOverlayIp"/> / <paramref name="peerIsGateway"/>.</summary>
-    public static InboundSourceVerdict Evaluate(ReadOnlySpan<byte> packet, IPAddress? peerOverlayIp, bool peerIsGateway)
+    /// <paramref name="peerOverlayIp"/> / <paramref name="peerIsGateway"/>. <paramref name="peerOverlayIpv6"/> (spec
+    /// #639) is the peer's /128 overlay IPv6 — null for a v4-only member; the v6 branch reads nothing else from it.</summary>
+    public static InboundSourceVerdict Evaluate(ReadOnlySpan<byte> packet, IPAddress? peerOverlayIp, bool peerIsGateway, IPAddress? peerOverlayIpv6 = null)
     {
         if (packet.IsEmpty)
         {
@@ -44,7 +50,7 @@ public static class InboundSourcePolicy
         var version = packet[0] >> 4;
         if (version == 6)
         {
-            return InboundSourceVerdict.Allow;
+            return EvaluateV6(packet, peerOverlayIpv6, peerIsGateway);
         }
 
         if (version != 4 || packet.Length < MinIpv4Header)
@@ -78,7 +84,45 @@ public static class InboundSourcePolicy
         return peerIsGateway ? InboundSourceVerdict.Allow : InboundSourceVerdict.DropForeignSource;
     }
 
-    /// <summary>The IPv4 source of a packet for diagnostics ("?" when there is none to read).</summary>
-    public static string DescribeSource(ReadOnlySpan<byte> packet) =>
-        packet.Length >= MinIpv4Header && (packet[0] >> 4) == 4 ? new IPAddress(packet.Slice(SourceOffset, 4)).ToString() : "?";
+    /// <summary>Spec #639: the v6 half of <see cref="Evaluate"/> — the same table the v4 branch runs, over the fixed
+    /// header's 16-byte source. Allocation-free: the peer's address is compared as bytes straight out of the packet.</summary>
+    private static InboundSourceVerdict EvaluateV6(ReadOnlySpan<byte> packet, IPAddress? peerOverlayIpv6, bool peerIsGateway)
+    {
+        if (packet.Length < MinIpv6Header)
+        {
+            return InboundSourceVerdict.DropMalformed; // no room for the fixed header's source field
+        }
+
+        Span<byte> peerIp = stackalloc byte[16];
+        if (peerOverlayIpv6 is null || peerOverlayIpv6.AddressFamily != AddressFamily.InterNetworkV6 || !peerOverlayIpv6.TryWriteBytes(peerIp, out _))
+        {
+            return InboundSourceVerdict.DropUnknownPeer; // a v4-only member's directory entry carries no v6 — nothing it sends over v6 can be attributed
+        }
+
+        var src = packet.Slice(SourceOffsetV6, 16);
+        if (src.SequenceEqual(peerIp))
+        {
+            return InboundSourceVerdict.Allow;
+        }
+
+        if (IpV6.IsOverlaySpace(src))
+        {
+            return InboundSourceVerdict.DropSpoofedOverlay; // another member's /48 space — spoofed, gateways included
+        }
+
+        return peerIsGateway ? InboundSourceVerdict.Allow : InboundSourceVerdict.DropForeignSource; // an internet v6 reply rides the gateway only
+    }
+
+    /// <summary>The source IP of a packet for diagnostics ("?" when there is none to read) — both families (spec #639).</summary>
+    public static string DescribeSource(ReadOnlySpan<byte> packet)
+    {
+        if (packet.Length >= MinIpv4Header && (packet[0] >> 4) == 4)
+        {
+            return new IPAddress(packet.Slice(SourceOffset, 4)).ToString();
+        }
+
+        return packet.Length >= MinIpv6Header && (packet[0] >> 4) == 6
+            ? new IPAddress(packet.Slice(SourceOffsetV6, 16)).ToString()
+            : "?";
+    }
 }

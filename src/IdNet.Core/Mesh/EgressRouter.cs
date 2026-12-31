@@ -176,7 +176,10 @@ internal sealed class EgressRouter
     private Peer? KernelPeer(FlowKey flow) =>
         _ctx.Opt.KernelRouteFor is { } kernel && kernel(flow) is { } id && TryGetAdvertisedGateway(id, out var p) ? p : null;
 
-    private static bool IsOverlayDestination(IPAddress? ip) => ip is not null && IpV4.IsOverlaySpace(ip);
+    private static bool IsOverlayDestination(IPAddress? ip) =>
+        ip is not null && (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6
+            ? IpV6.IsOverlaySpace(ip) // spec #639: the network's /48 lives inside fc00::/7 — mesh v6 is never a block/reflection target
+            : IpV4.IsOverlaySpace(ip));
 
     /// <summary>Destinations a block <c>Default</c> must not refuse (plan one-routing-table #283, AC6): the host names its own
     /// DNS egress through <see cref="MeshNode.Options.RouteDefaultExempt"/> — the same addresses its rows closure already exempts from
@@ -349,7 +352,7 @@ internal sealed class EgressRouter
     {
         local = false;
         refused = false;
-        if (IpV4.IsOverlaySpace(ip))
+        if (IsOverlayDestination(ip))
         {
             return _ctx.Opt.PacketAppFor is not null || _ctx.Opt.KernelRouteFor is not null
                 ? PickFlowExitPeer(pkt, ip, out refused)

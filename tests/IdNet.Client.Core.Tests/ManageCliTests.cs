@@ -352,7 +352,7 @@ public class ManageCliTests : IAsyncLifetime, IDisposable
     {
         public string Name => "loopback-test";
         public ITun CreateTun() => LoopbackTun.CreatePair().A;
-        public void ConfigureInterface(string iface, IPAddress ip, string subnet) { }
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null) { }
         public void SetupFullTunnel(TunnelRouting r) { }
         public void TeardownFullTunnel(TunnelRouting r) { }
         public string? ExitNodeUnsupported => null;
@@ -380,7 +380,7 @@ public class ManageCliTests : IAsyncLifetime, IDisposable
     {
         public string Name => "never-touched";
         public ITun CreateTun() => throw new PlatformNotSupportedException("a one-shot dispatch must not open a TUN");
-        public void ConfigureInterface(string iface, IPAddress ip, string subnet) => throw new PlatformNotSupportedException();
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null) => throw new PlatformNotSupportedException();
         public void SetupFullTunnel(TunnelRouting r) => throw new PlatformNotSupportedException();
         public void TeardownFullTunnel(TunnelRouting r) { }
         public string? ExitNodeUnsupported => "test platform";

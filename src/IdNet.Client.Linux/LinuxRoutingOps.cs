@@ -9,10 +9,12 @@ namespace IdNet.Client.Linux;
 internal interface ILinuxRoutingOps
 {
     // ---- the two bases and the live flip between them (every session) ----
-    void SetupFullTunnel(string iface, IReadOnlyList<string>? localSubnets);
+    /// <summary><paramref name="subnetIpv6"/> (spec #639) is the session's IPv6 overlay /48 — null against an old
+    /// (v4-only) server: the v6 route/rule half is then skipped and the v4 shape is unchanged.</summary>
+    void SetupFullTunnel(string iface, IReadOnlyList<string>? localSubnets, string? subnetIpv6 = null);
     void TeardownFullTunnel(IReadOnlyList<string>? localSubnets);
-    void SetupLocalExitBase(string iface);
-    void InstallGlobalTunnelDefault(IReadOnlyList<string>? localSubnets);
+    void SetupLocalExitBase(string iface, string? subnetIpv6 = null);
+    void InstallGlobalTunnelDefault(IReadOnlyList<string>? localSubnets, string? subnetIpv6 = null);
     void RemoveGlobalTunnelDefault(IReadOnlyList<string>? localSubnets);
     void AddTunnelRoute(IPAddress ip);
 
@@ -53,10 +55,10 @@ internal sealed class NetConfigRoutingOps : ILinuxRoutingOps
     public static readonly NetConfigRoutingOps Instance = new();
     private NetConfigRoutingOps() { }
 
-    public void SetupFullTunnel(string iface, IReadOnlyList<string>? localSubnets) => NetConfig.SetupFullTunnel(iface, localSubnets: localSubnets);
+    public void SetupFullTunnel(string iface, IReadOnlyList<string>? localSubnets, string? subnetIpv6 = null) => NetConfig.SetupFullTunnel(iface, localSubnets: localSubnets, subnetIpv6: subnetIpv6);
     public void TeardownFullTunnel(IReadOnlyList<string>? localSubnets) => NetConfig.TeardownFullTunnel(localSubnets: localSubnets);
-    public void SetupLocalExitBase(string iface) => NetConfig.SetupLocalExitBase(iface);
-    public void InstallGlobalTunnelDefault(IReadOnlyList<string>? localSubnets) => NetConfig.InstallGlobalTunnelDefault(localSubnets);
+    public void SetupLocalExitBase(string iface, string? subnetIpv6 = null) => NetConfig.SetupLocalExitBase(iface, subnetIpv6);
+    public void InstallGlobalTunnelDefault(IReadOnlyList<string>? localSubnets, string? subnetIpv6 = null) => NetConfig.InstallGlobalTunnelDefault(localSubnets, subnetIpv6);
     public void RemoveGlobalTunnelDefault(IReadOnlyList<string>? localSubnets) => NetConfig.RemoveGlobalTunnelDefault(localSubnets);
     public void AddTunnelRoute(IPAddress ip) => NetConfig.AddTunnelRoute(ip);
     public void CleanupRouting() => NetConfig.CleanupRouting();

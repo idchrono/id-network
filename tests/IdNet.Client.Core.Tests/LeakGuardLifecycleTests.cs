@@ -114,7 +114,7 @@ public sealed class LeakGuardLifecycleTests
 
         public string Name => "guarded-fake";
         public ITun CreateTun() { TunCreations++; return LoopbackTun.CreatePair().A; }
-        public void ConfigureInterface(string iface, IPAddress ip, string subnet) { }
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null) { }
         public void SetupFullTunnel(TunnelRouting r) { }
         public void TeardownFullTunnel(TunnelRouting r) { }
         public string? ExitNodeUnsupported { get; set; } // #416: settable — the Windows/OpenWrt refusal shape (a platform that refuses the exit role)

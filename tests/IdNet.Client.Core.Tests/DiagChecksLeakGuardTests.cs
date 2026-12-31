@@ -250,7 +250,7 @@ public sealed class DiagChecksLeakGuardTests
     {
         public string Name => "guarded-probe";
         public ITun CreateTun() => IdNet.Core.Tun.LoopbackTun.CreatePair().A;
-        public void ConfigureInterface(string iface, System.Net.IPAddress ip, string subnet) { }
+        public void ConfigureInterface(string iface, System.Net.IPAddress ip, string subnet, System.Net.IPAddress? ipv6 = null, string? subnetIpv6 = null) { }
         public void SetupFullTunnel(TunnelRouting r) { }
         public void TeardownFullTunnel(TunnelRouting r) { }
         public string? ExitNodeUnsupported => null;

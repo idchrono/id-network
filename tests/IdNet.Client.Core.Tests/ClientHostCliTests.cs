@@ -260,7 +260,7 @@ public class ClientHostCliTests : IDisposable
         }
 
         public ITun CreateTun() => throw new PlatformNotSupportedException("a dispatch test must not open a TUN");
-        public void ConfigureInterface(string iface, System.Net.IPAddress ip, string subnet) => throw new PlatformNotSupportedException();
+        public void ConfigureInterface(string iface, System.Net.IPAddress ip, string subnet, System.Net.IPAddress? ipv6 = null, string? subnetIpv6 = null) => throw new PlatformNotSupportedException();
         public void SetupFullTunnel(TunnelRouting routing) => throw new PlatformNotSupportedException();
         public void TeardownFullTunnel(TunnelRouting routing) { }
         public string? ExitNodeUnsupported => "test platform";

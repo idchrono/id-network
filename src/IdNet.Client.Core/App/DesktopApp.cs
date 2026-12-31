@@ -400,7 +400,9 @@ public sealed class DesktopApp
             transport = e.ActiveTransport,           // plan tcp-data-transport: the data plane IN USE ("udp" | "tcp", null while idle) — what the connection indicator shows
             requestedTransport = e.RequestedTransport, // …and what this session asked for; a mismatch means TCP fell back to UDP (the server offers no data-link)
             overlayIp = e.OverlayIp?.ToString(),
+            overlayIpv6 = e.OverlayIpv6?.ToString(), // spec #639: the session's /128 overlay IPv6 — null (omitted) while idle or against an old v4-only server
             subnet = e.Subnet,
+            subnetIpv6 = e.SubnetIpv6, // spec #639: the joined network's UULA /48 — null (omitted) against an old server
             serverVersion = e.ServerVersion,
             nodeId = e.NodeIdHex.Length > 0 ? e.NodeIdHex : null,
             appVersion = AppVersion.Current,
@@ -435,6 +437,7 @@ public sealed class DesktopApp
                 nodeId = g.NodeIdHex,
                 name = g.Name,
                 overlayIp = g.OverlayIp,
+                overlayIpv6 = g.OverlayIpv6, // spec #639: the gateway's /128 overlay IPv6 — null (omitted) on a v4-only member
                 g.Version,
             }),
             activeGateway = e.ActiveGatewayNodeId,
@@ -451,6 +454,7 @@ public sealed class DesktopApp
         nodeId = p.NodeIdHex,
         name = p.Name,
         overlayIp = p.OverlayIp,
+        overlayIpv6 = p.OverlayIpv6, // spec #639: the peer's /128 overlay IPv6 — null (omitted) on a v4-only member
         dnsName = p.DnsName,
         online = p.Online,
         lastSeenUtc = p.LastSeenUtc,

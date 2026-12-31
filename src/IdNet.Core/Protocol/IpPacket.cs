@@ -5,7 +5,8 @@ using IdNet.Core.Mesh;
 namespace IdNet.Core.Protocol;
 
 /// <summary>Pure raw-packet inspection for IPv4 — no node state, so the mesh data plane and the DNS tunnel
-/// forwarding share one implementation. The mesh is IPv4-only in this MVP (the version gate below enforces it).</summary>
+/// forwarding share one implementation. The version gate below enforces IPv4; the mesh's v6 half reads through
+/// <see cref="IpV6"/> (spec #639, dual-stack overlay) — the two share no parsing.</summary>
 public static class IpV4
 {
     /// <summary>The destination IPv4 of a raw IP packet. The dst address sits at fixed offset 16 of the base header
@@ -176,6 +177,39 @@ public static class IpV4
     /// per-packet hot paths need not allocate an <see cref="IPAddress"/>. Anything that is not 4 bytes is not overlay space.</summary>
     public static bool IsOverlaySpace(ReadOnlySpan<byte> b) =>
         b.Length == 4 && b[0] == 100 && (b[1] & 0xC0) == 64; // second octet in [64..127] -> the /10 block
+}
+
+/// <summary>Pure raw-packet inspection for IPv6 — the v6 half of <see cref="IpV4"/> (spec #639, dual-stack overlay).
+/// The mesh's v6 space is the network's random UULA /48; nothing here parses extension headers or payloads — the data
+/// plane only ever needs the fixed header's addresses, so every check is a bounds check plus a slice.</summary>
+public static class IpV6
+{
+    /// <summary>The fixed header's length — extension headers follow it and are never walked (the fixed header carries both addresses).</summary>
+    public const int HeaderLen = 40;
+
+    private const int SourceOffset = 8;  // the IPv6 source address: bytes 8..23 of the fixed header
+    private const int DestinationOffset = 24; // the destination: bytes 24..39
+
+    /// <summary>The destination IPv6 of a raw IP packet, or null when the packet is not a whole IPv6 datagram
+    /// (wrong version nibble, shorter than the fixed header). Allocation-free apart from the returned address.</summary>
+    public static IPAddress? Destination(ReadOnlySpan<byte> pkt) =>
+        IsVersion(pkt) && pkt.Length >= HeaderLen ? new IPAddress(pkt.Slice(DestinationOffset, 16)) : null;
+
+    /// <summary>The source IPv6 of a raw IP packet — the same gate as <see cref="Destination"/>.</summary>
+    public static IPAddress? Source(ReadOnlySpan<byte> pkt) =>
+        IsVersion(pkt) && pkt.Length >= HeaderLen ? new IPAddress(pkt.Slice(SourceOffset, 16)) : null;
+
+    /// <summary>True when the address is inside the IPv6 overlay space — the unique-local block <c>fc00::/7</c>, the
+    /// twin of <see cref="IpV4.IsOverlaySpace(IPAddress)"/>'s CGNAT check: every hosted network's random /48 is minted
+    /// inside it, so a v6 source there is mesh space (a member's, or a spoof), never the internet.</summary>
+    public static bool IsOverlaySpace(IPAddress ip) => IsOverlaySpace(ip.GetAddressBytes());
+
+    /// <summary>The same <c>fc00::/7</c> check over raw address bytes (a 16-byte IPv6 address straight out of a packet
+    /// header), so the per-packet hot paths need not allocate an <see cref="IPAddress"/>. Anything that is not 16 bytes
+    /// is not overlay space.</summary>
+    public static bool IsOverlaySpace(ReadOnlySpan<byte> b) => b.Length == 16 && (b[0] & 0xFE) == 0xFC; // top two bits 11 → fc00::/7
+
+    private static bool IsVersion(ReadOnlySpan<byte> pkt) => pkt.Length > 0 && (pkt[0] >> 4) == 6;
 }
 
 /// <summary>Minimal IPv4/UDP datagram codec for DNS tunnel forwarding: build a query packet to inject into the TUN,

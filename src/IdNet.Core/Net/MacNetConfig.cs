@@ -14,25 +14,41 @@ public static class MacNetConfig
 {
     /// <summary>Address the utun, bring it up. The connected subnet route is created automatically by
     /// <c>ifconfig</c> when the address/netmask is applied — no explicit <c>route add</c> needed (macOS 26's
-    /// rewritten <c>route(8)</c> no longer resolves interface names as gateways via gethostbyname).</summary>
-    public static void ConfigureInterface(string iface, IPAddress ip, string subnet = "100.64.0.0/16")
+    /// rewritten <c>route(8)</c> no longer resolves interface names as gateways via gethostbyname).
+    /// <paramref name="ipv6"/> / <paramref name="subnetIpv6"/> (spec #639) carry the node's /128 overlay IPv6 and
+    /// the network's UULA /48 — utun is dual-stack, so the v6 address rides the same ifconfig family; a /128
+    /// creates no connected route of its own, so the /48 mesh route is added explicitly (gateway = the utun's own
+    /// v6 address, the macOS 26 rule) after a quiet delete that converges over a previous session's row.</summary>
+    public static void ConfigureInterface(string iface, IPAddress ip, string subnet = "100.64.0.0/16", IPAddress? ipv6 = null, string? subnetIpv6 = null)
     {
-        foreach (var (cmd, args) in ConfigureCommands(iface, ip, subnet))
+        if (subnetIpv6 is not null && ipv6 is not null)
+        {
+            RunIpcQuiet("route", $"-inet6 delete -net {subnetIpv6}"); // converge: the prefix is stable across reassigns, the gateway may be the previous assignment's
+        }
+
+        foreach (var (cmd, args) in ConfigureCommands(iface, ip, subnet, ipv6, subnetIpv6))
         {
             RunIpc(cmd, args);
         }
     }
 
     /// <summary>The ordered commands for <see cref="ConfigureInterface"/> (exposed for tests; no execution).</summary>
-    internal static IReadOnlyList<(string Cmd, string Args)> ConfigureCommands(string iface, IPAddress ip, string subnet)
+    internal static IReadOnlyList<(string Cmd, string Args)> ConfigureCommands(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null)
     {
         var prefix = NetConfig.Prefix(subnet);
-        return
-        [
+        var list = new List<(string, string)>
+        {
             ("ifconfig", $"{iface} inet {ip} {Netmask(prefix)}"),
             ("ifconfig", $"{iface} mtu 1400"),
             ("ifconfig", $"{iface} up"),
-        ];
+        };
+        if (ipv6 is not null && subnetIpv6 is not null) // spec #639: the dual-stack halves — /128 address + the /48 mesh route via the utun's own v6 address
+        {
+            list.Add(("ifconfig", $"{iface} inet6 {ipv6} prefixlen 128"));
+            list.Add(("route", $"-inet6 add -net {subnetIpv6} {ipv6}"));
+        }
+
+        return list;
     }
 
     /// <summary>Full tunnel: two /1 default routes via the utun (all of IPv4, without touching the real default
@@ -41,8 +57,11 @@ public static class MacNetConfig
     /// would swallow it), then the server escape, then the /1 pair — the control path must never stand carved
     /// out of nothing while the tunnel defaults install. <paramref name="localSubnets"/> are CIDRs that must stay
     /// on the physical interface (LAN bypass). On macOS 26 the rewritten <c>route(8)</c> no longer resolves
-    /// interface names as gateways, so the utun's own <paramref name="overlayIp"/> is used instead.</summary>
-    public static void SetupFullTunnel(string iface, IPAddress serverIp, IPAddress overlayIp, IReadOnlyList<string>? localSubnets = null)
+    /// interface names as gateways, so the utun's own <paramref name="overlayIp"/> is used instead.
+    /// <paramref name="overlayIpv6"/> (spec #639) adds the v6 twin: the <c>::/1</c> + <c>8000::/1</c> split via
+    /// the utun's own v6 address — the mesh's /48 route is ConfigureInterface's (it survives this teardown-first);
+    /// null = the v4 shape, byte-identical to before.</summary>
+    public static void SetupFullTunnel(string iface, IPAddress serverIp, IPAddress overlayIp, IReadOnlyList<string>? localSubnets = null, IPAddress? overlayIpv6 = null)
     {
         var directlyConnected = DirectlyConnectedCidrs();
         TeardownFullTunnel(serverIp, localSubnets, directlyConnected);
@@ -54,7 +73,7 @@ public static class MacNetConfig
             throw new InvalidOperationException($"could not resolve the physical gateway for {serverIp}");
         }
 
-        foreach (var (cmd, args) in FullTunnelCommands(iface, serverIp, gw, overlayIp, localSubnets, directlyConnected))
+        foreach (var (cmd, args) in FullTunnelCommands(iface, serverIp, gw, overlayIp, localSubnets, directlyConnected, overlayIpv6))
         {
             RunIpc(cmd, args);
         }
@@ -62,7 +81,7 @@ public static class MacNetConfig
 
     /// <summary>The ordered commands for <see cref="SetupFullTunnel"/> (exposed for tests; no execution).</summary>
     internal static IReadOnlyList<(string Cmd, string Args)> FullTunnelCommands(string iface, IPAddress serverIp, IPAddress? gw, IPAddress overlayIp,
-        IReadOnlyList<string>? localSubnets = null, IReadOnlyCollection<string>? directlyConnected = null)
+        IReadOnlyList<string>? localSubnets = null, IReadOnlyCollection<string>? directlyConnected = null, IPAddress? overlayIpv6 = null)
     {
         var tunGw = overlayIp.ToString();
         var list = new List<(string, string)>();
@@ -82,6 +101,12 @@ public static class MacNetConfig
         }
         list.Add(("route", $"add -net 0.0.0.0/1 {tunGw}"));
         list.Add(("route", $"add -net 128.0.0.0/1 {tunGw}"));
+        if (overlayIpv6 is not null) // spec #639: the v6 /1 split — the utun's own v6 address is the gateway (macOS 26 rule); no v6 LAN bypass or escape (LAN subnets stay v4, the server is dialed over v4)
+        {
+            var tunGw6 = overlayIpv6.ToString();
+            list.Add(("route", $"-inet6 add -net ::/1 {tunGw6}"));
+            list.Add(("route", $"-inet6 add -net 8000::/1 {tunGw6}"));
+        }
 
         return list;
     }
@@ -271,6 +296,8 @@ public static class MacNetConfig
 
         list.Add(("route", "delete -net 0.0.0.0/1"));
         list.Add(("route", "delete -net 128.0.0.0/1"));
+        list.Add(("route", "-inet6 delete -net ::/1"));      // spec #639: the v6 /1 split goes with its v4 twin — absent reads as success (a v4-only session never installed it)
+        list.Add(("route", "-inet6 delete -net 8000::/1"));
         return list;
     }
 
@@ -285,8 +312,8 @@ public static class MacNetConfig
     /// route(8): a gateway must be an address, not an interface name).</summary>
     internal static string TunnelHostRouteCommand(IPAddress ip, IPAddress overlayIp) => $"add -host {ip} {overlayIp.ToString()}";
 
-    /// <summary>Add ONLY the global tunnel default — the /1 pair plus the server escape route (no SO_MARK on Darwin: without it idnet's own control link would loop into its own tunnel). The gateway must be resolved BEFORE the /1s exist, or every lookup answers with the utun itself. No interface name is needed anywhere: macOS 26 route(8) takes addresses as gateways. LAN bypass routes come with it (the /1 split would otherwise swallow them), in <see cref="FullTunnelCommands"/> order — before the /1s.</summary>
-    public static void InstallGlobalTunnelDefault(IPAddress serverIp, IPAddress overlayIp, IReadOnlyList<string>? localSubnets = null)
+    /// <summary>Add ONLY the global tunnel default — the /1 pair plus the server escape route (no SO_MARK on Darwin: without it idnet's own control link would loop into its own tunnel). The gateway must be resolved BEFORE the /1s exist, or every lookup answers with the utun itself. No interface name is needed anywhere: macOS 26 route(8) takes addresses as gateways. LAN bypass routes come with it (the /1 split would otherwise swallow them), in <see cref="FullTunnelCommands"/> order — before the /1s. <paramref name="overlayIpv6"/> (spec #639) adds the v6 /1 split via the utun's own v6 address — null = the v4 shape.</summary>
+    public static void InstallGlobalTunnelDefault(IPAddress serverIp, IPAddress overlayIp, IReadOnlyList<string>? localSubnets = null, IPAddress? overlayIpv6 = null)
     {
         var gw = ResolveGateway(serverIp); // MUST precede the /1 install — afterwards `route get` returns the tunnel itself
         if (gw is null)
@@ -305,9 +332,17 @@ public static class MacNetConfig
         RunIpcQuiet("route", "delete -net 128.0.0.0/1");
         RunIpc("route", $"add -net 0.0.0.0/1 {overlayIp.ToString()}");
         RunIpc("route", $"add -net 128.0.0.0/1 {overlayIp.ToString()}");
+        if (overlayIpv6 is not null) // spec #639: the v6 /1 split — delete-then-add converges over a crashed run
+        {
+            var tunGw6 = overlayIpv6.ToString();
+            RunIpcQuiet("route", "-inet6 delete -net ::/1");
+            RunIpcQuiet("route", "-inet6 delete -net 8000::/1");
+            RunIpc("route", $"-inet6 add -net ::/1 {tunGw6}");
+            RunIpc("route", $"-inet6 add -net 8000::/1 {tunGw6}");
+        }
     }
 
-    /// <summary>Remove ONLY the global tunnel default (best effort, never throws) — the live full-tunnel → local-default switch; session end is covered by <see cref="TeardownFullTunnel"/>.</summary>
+    /// <summary>Remove ONLY the global tunnel default (best effort, never throws) — the live full-tunnel → local-default switch; session end is covered by <see cref="TeardownFullTunnel"/>. The v6 /1 split goes with it (spec #639 — absent reads as success).</summary>
     public static void RemoveGlobalTunnelDefault(IPAddress? serverIp = null, IReadOnlyList<string>? localSubnets = null)
     {
         foreach (var cidr in LanBypassTargets(localSubnets, DirectlyConnectedCidrs()))
@@ -317,6 +352,8 @@ public static class MacNetConfig
 
         RunIpcQuiet("route", "delete -net 0.0.0.0/1");
         RunIpcQuiet("route", "delete -net 128.0.0.0/1");
+        RunIpcQuiet("route", "-inet6 delete -net ::/1");
+        RunIpcQuiet("route", "-inet6 delete -net 8000::/1");
         if (serverIp is not null)
         {
             RunIpcQuiet("route", $"delete -host {serverIp}"); // the escape route goes with its /1s — in local-default mode idnet's own traffic takes the physical default naturally

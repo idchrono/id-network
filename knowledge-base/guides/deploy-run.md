@@ -489,9 +489,10 @@ checked when the link is redeemed); the record stays for the audit trail (and it
 
 ### The single `default` network
 
-The server hosts exactly ONE network — the implicit **`default`** (`100.64.0.0/16`); there is no network management
+The server hosts exactly ONE network — the implicit **`default`** (`100.64.0.0/16` over IPv4 plus a random UULA /48
+over IPv6); there is no network management
 (create/rename/delete are gone from the API and the web UI) and no per-network anything. Every client joins
-`default`; `<data>/networks.json` holds only its id / name / subnet:
+`default`; `<data>/networks.json` holds only its id / name / subnet / ipv6Subnet:
 
 - Client configs carry `network: "default"` (the wire field stays); a `Register` naming another network is refused
   silently.

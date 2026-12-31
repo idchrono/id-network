@@ -30,6 +30,7 @@ public sealed class OpenWrtPlatform : IClientPlatform, ILeakGuard
     // LAN bypass CIDRs of the current session — the IPv4 part of the router's LAN truth (#419), not the configured
     // rows alone: setup, teardown and a live mode switch all carry this list.
     private IReadOnlyList<string>? _localSubnets;
+    private string? _subnetIpv6; // spec #639: the session's IPv6 overlay /48 — the live mode switch re-installs the v6 catch-all with the v4 one
 
     public string Name => "OpenWrt";
 
@@ -52,7 +53,7 @@ public sealed class OpenWrtPlatform : IClientPlatform, ILeakGuard
     /// <c>kmod-tun</c> for a missing module).</summary>
     public ITun CreateTun() => new LinuxTun("idnet%d", diag: m => AppLog.Debug(m));
 
-    public void ConfigureInterface(string iface, IPAddress ip, string subnet) => NetConfig.ConfigureInterface(iface, ip, subnet);
+    public void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null) => NetConfig.ConfigureInterface(iface, ip, subnet, ipv6: ipv6, subnetIpv6: subnetIpv6); // spec #639: the /128 address + /48 route ride the same step (null against an old server)
 
     /// <summary>The fw4 zone first (#406 — fw4 rejects LAN→tunnel forwarding without it; a failure throws before any
     /// routing, nothing to tear down), then the reused TUN base (catch-all at prio 100) plus the LAN MASQUERADE. The
@@ -67,15 +68,16 @@ public sealed class OpenWrtPlatform : IClientPlatform, ILeakGuard
         EnsureFirewallZoneAction();
         var truth = OpenWrtGateway.CaptureLanTruth(r);
         _localSubnets = truth.WanCaptureOk ? OpenWrtGateway.BypassCidrs(truth.Cidrs) : r.LocalSubnets;
+        _subnetIpv6 = r.SubnetIpv6; // spec #639: the v6 base rows follow the session, like the LAN bypass
         try
         {
-            NetConfig.SetupFullTunnel(r.Interface, r.ServerIp, _localSubnets, r.OverlayIp);
+            NetConfig.SetupFullTunnel(r.Interface, r.ServerIp, _localSubnets, r.OverlayIp, r.SubnetIpv6, r.OverlayIpv6);
         }
         catch (Exception ex) when (ex.Message.Contains("File exists", StringComparison.Ordinal))
         {
             AppLog.Warn($"full-tunnel base install hit a leftover routing rule ({ex.Message}) — draining idnet's own routing leftovers and retrying once");
             NetConfig.CleanupRouting();
-            NetConfig.SetupFullTunnel(r.Interface, r.ServerIp, _localSubnets, r.OverlayIp);
+            NetConfig.SetupFullTunnel(r.Interface, r.ServerIp, _localSubnets, r.OverlayIp, r.SubnetIpv6, r.OverlayIpv6);
         }
 
         AppLog.Info($"openwrt gateway: LAN bypass {string.Join(", ", _localSubnets ?? [])}");
@@ -111,11 +113,12 @@ public sealed class OpenWrtPlatform : IClientPlatform, ILeakGuard
         EnsureFirewallZoneAction();
         var truth = OpenWrtGateway.CaptureLanTruth(r);
         _localSubnets = truth.WanCaptureOk ? OpenWrtGateway.BypassCidrs(truth.Cidrs) : r.LocalSubnets;
-        NetConfig.SetupLocalExitBase(r.Interface);
+        _subnetIpv6 = r.SubnetIpv6; // spec #639: the v6 base rows follow the session, like the LAN bypass
+        NetConfig.SetupLocalExitBase(r.Interface, r.SubnetIpv6);
         OpenWrtGateway.Install(r.Interface, truth.Cidrs);
     }
 
-    public void InstallGlobalTunnelDefault() => NetConfig.InstallGlobalTunnelDefault(_localSubnets);
+    public void InstallGlobalTunnelDefault() => NetConfig.InstallGlobalTunnelDefault(_localSubnets, _subnetIpv6); // spec #639: the v6 catch-all flips with the v4 one
     public void RemoveGlobalTunnelDefault() => NetConfig.RemoveGlobalTunnelDefault(_localSubnets);
     public void AddDirectRoute(IPAddress ip) => NetConfig.AddDirectRoute(ip);
     public void AddTunnelRoute(IPAddress ip) => NetConfig.AddTunnelRoute(ip);

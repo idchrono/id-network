@@ -64,6 +64,7 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
     private AndroidTun? _tun;               // current inner device behind the probe wrapper (responder writes land here)
     private TunSelfTest? _probe;            // attached/swapped into _deferred while a session lives
     private IPAddress? _establishedIp;      // address baked into the CURRENT interface generation (reassignment baseline)
+    private IPAddress? _establishedIpv6;    // spec #639: the /128 overlay IPv6 baked into the CURRENT generation — the v6 reassignment baseline
     private IPAddress? _dnsCarrier;         // address dns-forwarding pointed the resolver at (loopback, or a carrier IP on loopback-rejecting devices)
     private volatile TunDnsResponder? _dns; // dns-forwarding responder answering on the tunnel fd (only when mode=doh at establish)
     private bool _dnsRedirectInstalled;     // bookkeeping for Setup/TeardownDnsRedirect as Engine sees them
@@ -240,7 +241,7 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
             // watchdogs and responders are OURS to stop). A live fd here would be a bug — closing it is also correct.
             StopSelfTest();
             DisposeDnsLocked("a new session starts");
-            _tun = null; _probe = null; _pfd = null; _establishedIp = null; _dnsCarrier = null; _dnsRedirectInstalled = false; _dnsCarrier = null;
+            _tun = null; _probe = null; _pfd = null; _establishedIp = null; _establishedIpv6 = null; _dnsCarrier = null; _dnsRedirectInstalled = false; _dnsCarrier = null;
             var deferred = new DeferredTun("idnet");
             _deferred = deferred;
             return deferred;
@@ -249,8 +250,10 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
 
     /// <summary>First call: bake address + routes (+ DNS) with one Establish and attach the real device under the
     /// probe wrapper. Later calls carrying a DIFFERENT ip are Engine's overlay-IP-reassignment watch: Android can only
-    /// change an in-place tunnel address by establishing a fresh interface — Swap keeps the node (and its buffered plane) alive.</summary>
-    public void ConfigureInterface(string iface, IPAddress ip, string subnet)
+    /// change an in-place tunnel address by establishing a fresh interface — Swap keeps the node (and its buffered plane) alive.
+    /// <paramref name="ipv6"/> / <paramref name="subnetIpv6"/> (spec #639) carry the node's /128 overlay IPv6 and the
+    /// network's UULA /48 — baked beside the v4 entries when the server assigned them (null = the v4-only bake).</summary>
+    public void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null)
     {
         lock (_gate)
         {
@@ -259,22 +262,22 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
                 throw new InvalidOperationException("CreateTun was never called for this session");
             }
 
-            if (_establishedIp is not null && _establishedIp.Equals(ip))
+            if (_establishedIp is not null && _establishedIp.Equals(ip) && Equals(_establishedIpv6, ipv6))
             {
-                return; // idempotent re-configure of the same address
+                return; // idempotent re-configure of the same addresses
             }
 
             bool reattach = _establishedIp is not null;
             if (reattach)
             {
-                AppLog.Info($"overlay IP reassigned {_establishedIp} -> {ip}: re-establishing the tunnel interface (the only way Android changes it in place)");
+                AppLog.Info($"overlay IP reassigned {_establishedIp} -> {ip} (v6 {_establishedIpv6?.ToString() ?? "none"} -> {ipv6?.ToString() ?? "none"}): re-establishing the tunnel interface (the only way Android changes it in place)");
             }
 
-            Establish(deferred, ip, subnet, reattach);
+            Establish(deferred, ip, subnet, ipv6, subnetIpv6, reattach);
         }
     }
 
-    private void Establish(DeferredTun deferred, IPAddress ip, string subnet, bool reattach)
+    private void Establish(DeferredTun deferred, IPAddress ip, string subnet, IPAddress? ipv6, string? subnetIpv6, bool reattach)
     {
         var p = _announced ?? throw new InvalidOperationException("AnnounceConnect never ran — refusing to guess the session shape");
         var service = _service ?? throw new InvalidOperationException("no live VpnService instance attached — connect must be requested while the foreground service runs");
@@ -285,6 +288,18 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
         builder.SetSession("idnet")
             .AddAddress($"{ip}", prefix)
             .AddRoute(subnet.Split('/')[0], prefix);
+        // Spec #639: the dual-stack halves bake beside the v4 entries — the /128 address, the /48 mesh route and
+        // (full tunnel) the ::/0 catch-all. Empty against an old server: the v4-only bake stands, byte-identical.
+        var v6 = VpnBake.OverlayV6Plan(ipv6, subnetIpv6, defaultRoute);
+        foreach (var (address, addressPrefix) in v6.Addresses)
+        {
+            builder.AddAddress(address, addressPrefix);
+        }
+
+        foreach (var (route, routePrefix) in v6.Routes)
+        {
+            builder.AddRoute(route, routePrefix);
+        }
         // The fd is non-blocking by default on Android and every connect died instantly before task-04 found this:
         // AndroidTun's reader assumes blocking reads (IdNetVpnService comment "netd wiring race was never a race").
         builder.SetBlocking(true);
@@ -420,7 +435,7 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
 
         var swTun = System.Diagnostics.Stopwatch.StartNew();
         var pfd = builder.Establish() ?? throw new InvalidOperationException("VpnService.Builder established nothing — another tunnel app holds the slot?");
-        AppLog.Info($"tun interface up in {swTun.ElapsedMilliseconds} ms ({ip}/{prefix}{(defaultRoute ? " full-tunnel" : " exit-node")}{(dns is not null ? " dns-forwarding" : "")})");
+        AppLog.Info($"tun interface up in {swTun.ElapsedMilliseconds} ms ({ip}/{prefix}{(ipv6 is not null ? $", v6 {ipv6}" : "")}{(defaultRoute ? " full-tunnel" : " exit-node")}{(dns is not null ? " dns-forwarding" : "")})");
 
         AndroidTun tun = null!; // declared first so the gone-hook closure below can name it
         tun = new AndroidTun(pfd, "idnet", consume: dns is null ? null : (pkt, len) => dns.Consume(pkt.AsSpan(0, len)),
@@ -428,7 +443,7 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
         var probe = new TunSelfTest(tun);
         var oldDns = _dns;
         var replacedStub = _guardPfd; _guardPfd = null; // this session's blocking interface IS the guard now — the stub it replaced is retired below
-        _pfd = pfd; _tun = tun; _probe = probe; _establishedIp = ip; _dns = dns; _dnsCarrier = carrier ?? IPAddress.Loopback; // commit BEFORE attach so every closure sees the live device
+        _pfd = pfd; _tun = tun; _probe = probe; _establishedIp = ip; _establishedIpv6 = ipv6; _dns = dns; _dnsCarrier = carrier ?? IPAddress.Loopback; // commit BEFORE attach so every closure sees the live device (spec #639: the v6 baseline commits with it)
         if (replacedStub is not null)
         {
             try { replacedStub.Close(); } catch { /* the framework replaced it with this Establish already */ }
@@ -776,7 +791,8 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
         builder.SetSession("idnet leak guard")
             .SetBlocking(true)
             .AddAddress($"{_establishedIp ?? GuardStubAddress}", 32) // last session's overlay IP keeps the stub consistent with the mesh route; else the link-local placeholder
-            .AddRoute("0.0.0.0", 0);
+            .AddRoute("0.0.0.0", 0)
+            .AddRoute("::", 0); // spec #639: the v6 half of the block — the stub blackholes v6 egress too (the LAN exclusions below cover v6 CIDRs as they cover v4)
         foreach (var cidr in policy.LanCidrs)
         {
             try { builder.ExcludeRoute(new IpPrefix(Java.Net.InetAddress.GetByAddress(IPAddress.Parse(cidr.Split('/')[0]).GetAddressBytes()), (short)(cidr.Contains('/') ? int.Parse(cidr.Split('/')[1]) : 32))); }
@@ -813,7 +829,7 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowIdentities, ILeak
                 try { stub.Close(); } catch { /* already closed */ }
             }
 
-            _pfd = null; _tun = null; _probe = null; _establishedIp = null;
+            _pfd = null; _tun = null; _probe = null; _establishedIp = null; _establishedIpv6 = null; // spec #639: both baselines die with the interface
         }
     }
 

@@ -209,6 +209,32 @@ public class WinPlatformTests
         Assert.False(platform.GetProperty("apps").GetBoolean()); // plan linux-per-app-split-tunnel: no per-app inventory on Windows → /api/apps 404, card hidden
     }
 
+    // ---- spec #639 AC 6: the v6 overlay route plan — Wintun is dual-stack native, the rows ride the same IP Helper API ----
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void Full_Tunnel_Routes_Grow_The_V6_One_Split_On_The_Tunnel()
+    {
+        var tun = IdNet.Core.Tun.NetLuid.FromUlong(1);
+        var phys = IdNet.Core.Tun.NetLuid.FromUlong(2);
+        var routes = IdNet.Core.Net.WinNetConfig.FullTunnelRoutes(tun, phys, IPAddress.Parse("203.0.113.10"), IPAddress.Parse("192.168.1.1"), null, IPAddress.Parse("fd6a:f42c:9107::7"));
+        Assert.Contains(routes, r => r.DestCidr == "::/1" && r.IfLuid == tun.AsUlong && IPAddress.IPv6Any.Equals(r.NextHop)); // no next hop: the Wintun driver takes whole packets
+        Assert.Contains(routes, r => r.DestCidr == "8000::/1" && r.IfLuid == tun.AsUlong);
+        Assert.Contains(routes, r => r.DestCidr == "0.0.0.0/1" && r.IfLuid == tun.AsUlong); // the v4 split stands beside it
+
+        var v4Only = IdNet.Core.Net.WinNetConfig.FullTunnelRoutes(tun, phys, IPAddress.Parse("203.0.113.10"), IPAddress.Parse("192.168.1.1"), null);
+        Assert.DoesNotContain(v4Only, r => r.DestCidr.Contains(':', StringComparison.Ordinal)); // AC 8: against an old server the plan is byte-identical to before #639
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void The_Overlay_V6_Route_Is_An_OnLink_Row_On_The_Tunnel()
+    {
+        // A /128 address creates no connected route of its own — the network's /48 goes through the tunnel explicitly.
+        var route = IdNet.Core.Net.WinNetConfig.OverlayV6Route(IdNet.Core.Tun.NetLuid.FromUlong(1), "fd6a:f42c:9107::/48");
+        Assert.Equal("fd6a:f42c:9107::/48", route.DestCidr);
+        Assert.Equal(1UL, route.IfLuid);
+        Assert.Equal(IPAddress.IPv6Any, route.NextHop); // no gateway — the driver takes whole packets
+    }
+
     // ---- helpers -------------------------------------------------------------------------------
 
     private static DesktopApp NewApp(out string profilesPath)

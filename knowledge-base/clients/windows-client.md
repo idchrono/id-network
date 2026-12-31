@@ -4,7 +4,7 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-29T03:25:00+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-31T06:10:24+05:00 }
 ---
 
 # Windows client (`idnet-client-win`) — architecture
@@ -39,8 +39,8 @@ into the SCM dispatcher and is deliberately absent from the user-facing usage te
 | member | Windows |
 |---|---|
 | `CreateTun()` | elevation check first (actionable message — AV/EDR driver-blocks surface as the same access-denied), then a **Wintun** adapter named "idnet" via `wintun.dll` (see below); an existing adapter is reused, so a crash leaves nothing to clean up beyond its routes |
-| `ConfigureInterface` | IP Helper: tunnel MTU on the interface row + flush/add our unicast address (`WinNetConfig.ConfigureInterface`) — adding it auto-creates the on-link route for the overlay subnet |
-| `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape out the physical gateway (+ LAN-bypass rows from `routing.json`) (see below) — runs on every full-tunnel connect (every consumer session is one); teardown matches routes by destination and never throws |
+| `ConfigureInterface` | IP Helper: tunnel MTU on the interface row + flush/add our unicast address (`WinNetConfig.ConfigureInterface`) — adding it auto-creates the on-link route for the overlay subnet; a dual-stack session flushes/adds the AF_INET6 twin too (the /128 address + the network's /48 on-link row — a /128 creates no connected route of its own; see [Routing](#routing-winnetconfig)) |
+| `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape out the physical gateway (+ LAN-bypass rows from `routing.json`), plus the `::/1` + `8000::/1` v6 twin on a dual-stack session (see below) — runs on every full-tunnel connect (every consumer session is one); teardown matches routes by destination and never throws |
 | `RefreshControlEscape` / `WatchNetworkChanges` | the healing pair: re-carve the escape /32 onto the CURRENT physical egress before every control re-dial (decision pure over a `ForwardTable4` snapshot; converges to NO-OP when already current — the second terminator of a notification loop, after the watch's own filter); `WinNetworkMonitor`: `NotifyRouteChange2(AF_INET)` callbacks — IP Helper runs them on its own threads, no thread of ours; `CancelMibChangeNotify2` stops them on `Dispose` — reporting **default-route changes only** (`WinNetConfig.IsDefaultRouteChange`: a `/0` row, or a callback without row data; idnet's own `/1` halves, `/32` escape and `/32` host routes never signal, so they cannot drop a healthy control link) → raw events, the HOST debounces + force-reconnects (see [full tunnel](../features/exit-routing/full-tunnel.md)); the same callback ALSO queues `WinDnsOverride.RetryPendingRestores` (single-flight via `Interlocked` — a change burst coalesces into one pass, a change arriving during the run into one more pass after it) so a re-plugged adapter's default-route change through this same monitor lands its kept-pending DNS restore |
 | `ExitNodeUnsupported` | **refused**: exit-node NAT is `iptables` MASQUERADE, which Windows has no equivalent of (`SetupExitNodeNat` throws `PlatformNotSupportedException`) |
 | `SetupDnsRedirect` / `TeardownDnsRedirect` | the adapter-DNS override: EVERY UP DNS-carrying adapter's server list pointed at the address the bind-fallback chain picked, per-adapter snapshot in `%LOCALAPPDATA%\idnet\dns-override.json` (see [Client DNS](#client-dns-fixed-egress) and [win-dns-override](../features/system-dns/win-dns-override.md)) |
@@ -88,7 +88,12 @@ networking would be dead on arrival (wireguard-go's open-handle approach sideste
 IP Helper API P/Invoke — atomic row operations, no console parsing. The full-tunnel shape is the **macOS pattern**, not
 wireguard-go's lower-metric 0.0.0.0/0: all of IPv4 as a `/1` split on the Wintun LUID (`CreateIpForwardEntry2` for
 `0.0.0.0/1` + `128.0.0.0/1`, next hop "no gateway" — the driver takes whole packets), which wins by prefix length alone, so
-**no interface-metric manipulation is needed at all**. Installed in this order:
+**no interface-metric manipulation is needed at all**. Wintun is dual-stack native, so a dual-stack session grows the
+split's v6 twin — `::/1` + `8000::/1` on the same LUID, again with no next hop — and `ConfigureInterface` adds the
+/128 overlay IPv6 beside the v4 address plus the network's /48 as an explicit on-link row (`OverlayV6Route`; the /48's
+prefix is the per-install random UULA, so unlike the /1 halves it has no stateless teardown pattern and dies with the
+adapter). Against an older (v4-only) server every v6 step is skipped and the v4 shape is byte-identical
+([overlay addressing](../core/architecture.md#overlay-addressing)). Installed in this order:
 
 1. **LAN-bypass rows first** (from machine-local `routing.json`): each CIDR stays on the physical egress out its gateway.
 2. **The per-server escape**: a `/32` host route for the resolved server IP out the physical default gateway — idnet's own
@@ -97,8 +102,10 @@ wireguard-go's lower-metric 0.0.0.0/0: all of IPv4 as a `/1` split on the Wintun
 3. **The `/1` flip** last.
 
 Teardown is a **stateless matcher**, not an undo log (`IsOurRoute`): both `/1` halves are always ours (nothing else in the
-world installs that pair), and escape/bypass rows match by exact destination+prefix — so it works even after a crash, with
-no saved state. `cleanup-routing` is just this flush with no inputs.
+world installs that pair), the v6 twins `::/1` + `8000::/1` are matched the same way, and escape/bypass rows match by exact
+destination+prefix — so it works even after a crash, with no saved state. The network's /48 on-link row is NOT matched
+(its prefix is the per-install random UULA — no stateless pattern exists for it); like the v4 /16 connected route it dies
+with the Wintun adapter when the session ends. `cleanup-routing` is just this flush with no inputs.
 
 The marshalled structs (`MIB_IPFORWARD_ROW2`, `MIB_UNICASTIPADDRESS_ROW`, `MIB_IPINTERFACE_ROW`, …) are laid out field-for-field
 against the Windows SDK headers and wireguard-windows' Go types; verified x64/arm64 sizes: SockaddrInet=28, IpAddressPrefix=30,

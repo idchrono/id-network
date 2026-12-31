@@ -295,7 +295,7 @@ public sealed class FullTunnelEngineTests
         public TunnelState? EstablishedWhile { get; set; }
         private int _fired;
 
-        public override void ConfigureInterface(string iface, IPAddress ip, string subnet)
+        public override void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null)
         {
             base.ConfigureInterface(iface, ip, subnet);
             if (Interlocked.Exchange(ref _fired, 1) == 0)
@@ -978,7 +978,7 @@ public sealed class FullTunnelEngineTests
 
         public string Name => "recording";
         public ITun CreateTun() { Log("create-tun"); return LoopbackTun.CreatePair().A; }
-        public virtual void ConfigureInterface(string iface, IPAddress ip, string subnet) => Log($"configure-interface {ip}");
+        public virtual void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null) => Log($"configure-interface {ip}");
         public void SetupFullTunnel(TunnelRouting r)
         {
             LastRouting = r;

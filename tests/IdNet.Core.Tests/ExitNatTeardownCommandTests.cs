@@ -23,6 +23,14 @@ public class ExitNatTeardownCommandTests
         "iptables -D FORWARD -g IDFWD",
         "iptables -F IDFWD",
         "iptables -X IDFWD",
+        // spec #639: the ip6tables twins of the two chains — a host that never took the v6 half reads as clean,
+        // exactly like a v4-only host reading the v4 half above.
+        "ip6tables -t nat -D POSTROUTING -j IDNET6",
+        "ip6tables -t nat -F IDNET6",
+        "ip6tables -t nat -X IDNET6",
+        "ip6tables -D FORWARD -j IDFWD6",
+        "ip6tables -F IDFWD6",
+        "ip6tables -X IDFWD6",
     ];
 
     private sealed class RecordingRunner : IProcessRunner

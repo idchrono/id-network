@@ -53,7 +53,9 @@ public sealed record DeviceStatus(
     bool Gateway = false,       // advertises internet exit (full-tunnel) service — the EFFECTIVE role (claim && approval, plan #213)
     bool GatewayClaimed = false, // the raw registration claim beside the effective flag: an unapproved claim shows here (plan #213)
     string ClientVersion = "",  // build stamp reported at registration
-    string Transport = "udp")   // data-plane path the server delivers this member's frames over: "tcp" while a data-link is bound, else "udp" (plan tcp-data-transport)
+    string Transport = "udp",   // data-plane path the server delivers this member's frames over: "tcp" while a data-link is bound, else "udp" (plan tcp-data-transport)
+    string? OverlayIpv6 = null  // spec #639: the member's /128 overlay IPv6 inside the network's UULA /48 — null while the network is v4-only or the member never registered one
+)
 { }
 
 /// <summary>Presence transition pushed to management subscribers (bridged onto the SSE stream). Joined=true — member
@@ -111,7 +113,8 @@ public sealed record ClientStatus(
     string? NodeIdHex = null, // the record's node key fingerprint — the id identity rotation (#197) keys on
     bool EverConnected = false, // the record's identity has been used at least once (joined before) — #197's destructive row gate
     bool ApprovedGateway = false, // the record's server-approved gateway flag (plan #213) — the UI toggle and the effective role's approval half
-    bool GatewayClaimed = false) // the live session's raw gateway CLAIM beside the effective flag: true + Gateway false = waiting for approval (plan #213, display-only)
+    bool GatewayClaimed = false, // the live session's raw gateway CLAIM beside the effective flag: true + Gateway false = waiting for approval (plan #213, display-only)
+    string? OverlayIpv6 = null) // spec #639: the live session's /128 overlay IPv6 beside OverlayIp; null while offline or v4-only
 { }
 
 public sealed record ExitTrafficStats(long TxBytes, long RxBytes);
@@ -173,10 +176,15 @@ public interface IClientAdmin
 /// Lookups are case-insensitive on the device name and match the normalized form (see DnsServer.NormalizeName):
 /// "ALICE.PC" finds "alice-pc". Collisions are disambiguated at registration (the later joiner gets a short node-id
 /// suffix on its name), so a name always resolves to a single member. Only currently registered members resolve — an
-/// offline member is NXDOMAIN, never a stale answer, because its IP lease may already be handed to someone else.</summary>
+/// offline member is NXDOMAIN, never a stale answer, because its IP lease may already be handed to someone else.
+/// <see cref="TryResolveIpv6"/> is the spec #639 twin: the same name against the member's /128 overlay IPv6 — a
+/// dual-stack network answers both, a v4-only one answers the AAAA lookup with nothing (the resolver then answers
+/// NODATA, never a wrong family).</summary>
 public interface IDeviceDirectory
 {
     bool TryResolve(string deviceName, out string? overlayIp);
+
+    bool TryResolveIpv6(string deviceName, out string? overlayIpv6);
 }
 
 /// <summary>In-memory INetworkRegistry + IDeviceDirectory for tests and web/DNS development — the executable
@@ -264,5 +272,21 @@ public sealed class InMemoryNetworkRegistry : INetworkRegistry, IDeviceDirectory
         }
 
         overlayIp = null; return false;
+    }
+
+    public bool TryResolveIpv6(string deviceName, out string? overlayIpv6)
+    {
+        lock (_gate)
+        {
+            foreach (var d in _devices)
+            {
+                if (string.Equals(d.Name, deviceName, StringComparison.OrdinalIgnoreCase))
+                {
+                    overlayIpv6 = d.OverlayIpv6; return true; // spec #639: the same member walk — null when the device has no v6 half
+                }
+            }
+        }
+
+        overlayIpv6 = null; return false;
     }
 }

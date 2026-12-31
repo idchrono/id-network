@@ -23,12 +23,13 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- The five Android-free IdNet.Client.Droid pure files, linked directly (the pattern the old single suite used): the Droid app itself is net10.0-android and cannot be referenced from a host test project, so its deliberately Android-free logic files compile for both targets — one source of truth. -->
+    <!-- The six Android-free IdNet.Client.Droid pure files, linked directly (the pattern the old single suite used): the Droid app itself is net10.0-android and cannot be referenced from a host test project, so its deliberately Android-free logic files compile for both targets — one source of truth. -->
     <Compile Include="..\..\src\IdNet.Client.Droid\ApkUpdate.cs" Link="Droid\ApkUpdate.cs" />
     <Compile Include="..\..\src\IdNet.Client.Droid\DownloadBridge.cs" Link="Droid\DownloadBridge.cs" />
     <Compile Include="..\..\src\IdNet.Client.Droid\JoinConfirm.cs" Link="Droid\JoinConfirm.cs" />
     <Compile Include="..\..\src\IdNet.Client.Droid\JoinErrors.cs" Link="Droid\JoinErrors.cs" />
     <Compile Include="..\..\src\IdNet.Client.Droid\NetworkResetWhy.cs" Link="Droid\NetworkResetWhy.cs" />
+    <Compile Include="..\..\src\IdNet.Client.Droid\VpnBake.cs" Link="Droid\VpnBake.cs" />
   </ItemGroup>
 
 </Project>
