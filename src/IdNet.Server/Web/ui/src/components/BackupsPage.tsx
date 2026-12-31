@@ -10,9 +10,11 @@ import { useAdmin } from "../store";
 // the end of "create now", a delete) re-seeds it ONLY while it is pristine — every field still equal to `loaded`, the
 // last snapshot read from the server. A dirty form survives until "save settings" advances the snapshot or "discard"
 // explicitly restores the server values. `creating` stays server-driven; only the value fields have these semantics.
-type FormFields = { enabled: boolean; intervalHours: string; keep: string; directory: string };
+// Spec #638: `encryptionEnabled` joins the settings form (it persists, so it diffs and PATCHes like the rest); the
+// PASSPHRASE stays OUT of it — it rides only the create request, is never seeded from the server, never saved.
+type FormFields = { enabled: boolean; intervalHours: string; keep: string; directory: string; encryptionEnabled: boolean };
 
-const EMPTY_FORM: FormFields = { enabled: false, intervalHours: "", keep: "", directory: "" };
+const EMPTY_FORM: FormFields = { enabled: false, intervalHours: "", keep: "", directory: "", encryptionEnabled: false };
 
 // The form-field slice of a GET /api/backups payload — the snapshot the pristine comparison measures against.
 const snapshotOf = (d: BackupsResponse): FormFields => ({
@@ -20,15 +22,16 @@ const snapshotOf = (d: BackupsResponse): FormFields => ({
     intervalHours: String(d.config.intervalHours),
     keep: String(d.config.keep),
     directory: d.config.directory || "",
+    encryptionEnabled: d.config.encryption?.enabled === true, // a payload without the block reads off, like the service's load
 });
 
 const sameFields = (a: FormFields, b: FormFields): boolean =>
-    a.enabled === b.enabled && a.intervalHours === b.intervalHours && a.keep === b.keep && a.directory === b.directory;
+    a.enabled === b.enabled && a.intervalHours === b.intervalHours && a.keep === b.keep && a.directory === b.directory && a.encryptionEnabled === b.encryptionEnabled;
 
 // The partial PATCH body (the named partial-patch pattern, kept by this page's diffSettings): only fields that differ from the `loaded`
 // snapshot; omitted fields keep the server's values — BackupConfigBody reads a missing field as null and
-// BackupService.UpdateConfig keeps those. Matches the server record BackupConfigBody(bool?, int?, int?, string?).
-type ConfigPatch = { enabled?: boolean; intervalHours?: number; keep?: number; directory?: string };
+// BackupService.UpdateConfig keeps those. Matches the server record BackupConfigBody(bool?, int?, int?, string?, BackupEncryptionBody?).
+type ConfigPatch = { enabled?: boolean; intervalHours?: number; keep?: number; directory?: string; encryption?: { enabled?: boolean; iterations?: number } };
 
 function diffSettings(loaded: FormFields, f: FormFields): ConfigPatch {
     const body: ConfigPatch = {};
@@ -36,6 +39,7 @@ function diffSettings(loaded: FormFields, f: FormFields): ConfigPatch {
     if (f.intervalHours !== loaded.intervalHours) body.intervalHours = parseInt(f.intervalHours, 10);
     if (f.keep !== loaded.keep) body.keep = parseInt(f.keep, 10);
     if (f.directory.trim() !== loaded.directory) body.directory = f.directory.trim();
+    if (f.encryptionEnabled !== loaded.encryptionEnabled) body.encryption = { enabled: f.encryptionEnabled }; // spec #638: the toggle is the only encryption field the settings form carries — the iterations live server-side
     return body;
 }
 
@@ -63,6 +67,9 @@ export default function BackupsPage({ onState }: { onState?: (b: BackupsResponse
     const [saving, setSaving] = useState(false);
     const [creating, setCreating] = useState(false);
     const [errText, setErr] = useState("");
+    // Spec #638: the passphrase — deliberately NOT part of FormFields: it is never seeded from the server, never
+    // diffed, never PATCHed; it rides only the create request's body and is cleared once the archive lands.
+    const [passphrase, setPassphrase] = useState("");
 
     useEffect(() => {
         if (!data) return;
@@ -119,6 +126,14 @@ export default function BackupsPage({ onState }: { onState?: (b: BackupsResponse
             <Field label="directory (optional)">
                 <Input placeholder="absolute path — default: a backups/ subdir of the data dir" value={form.directory} onChange={(e) => setForm({ ...form, directory: e.target.value })} />
             </Field>
+            {/* spec #638: the opt-in encryption toggle — part of the settings form (saved via the PATCH diff);
+                the passphrase field below it is create-only and never saved. */}
+            <Switch id="backups-encryption" block checked={form.encryptionEnabled} onChange={(v) => setForm({ ...form, encryptionEnabled: v })} ariaLabel="encrypt new archives with a passphrase" label="encrypt new archives with a passphrase" />
+            {form.encryptionEnabled ? (
+                <Field label="passphrase (create now only — never saved)" htmlFor="backups-passphrase">
+                    <Input id="backups-passphrase" type="password" autoComplete="new-password" placeholder="sent with the create request — stored nowhere, logged nowhere" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} />
+                </Field>
+            ) : null}
             <ModalFooter error={errText}>
                 {/* plan #125 C5: primary LAST — save settings / discard read first, the create-now primary closes the row */}
                 <Button
@@ -163,9 +178,13 @@ export default function BackupsPage({ onState }: { onState?: (b: BackupsResponse
                     onClick={() => {
                         setErr("");
                         setCreating(true);
-                        void api<CreateBackupResult>("/api/backups", { method: "POST" }).then(
+                        // spec #638: the passphrase rides this request's body only (the server's env seam answers
+                        // when it is absent); an empty field sends no body — the server's 400 names the reason then.
+                        const body = passphrase ? JSON.stringify({ passphrase }) : undefined;
+                        void api<CreateBackupResult>("/api/backups", { method: "POST", body }).then(
                             (res) => {
                                 toast(`backup created: ${res.backup.fileName}`);
+                                setPassphrase(""); // single use — the field starts empty again
                                 void loadBackups();
                             },
                             (e: Error) => {

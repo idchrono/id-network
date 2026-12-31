@@ -80,6 +80,17 @@ export interface BackupConfig {
     intervalHours: number;
     keep: number;
     directory?: string | null; // empty/absent = the default <data>/backups
+    // spec #638: the opt-in passphrase encryption setting — the server always sends it; a missing block reads
+    // as off (the service's load does the same for a manifest predating the feature).
+    encryption?: BackupEncryptionConfig | null;
+}
+
+// spec #638: the opt-in encryption setting (backups.json's encryption block). The PASSPHRASE never rides it:
+// it comes with the create request (the Backups card's field) or the IDNET_BACKUP_PASSPHRASE env seam, and is
+// never persisted.
+export interface BackupEncryptionConfig {
+    enabled: boolean;
+    iterations: number; // PBKDF2-HMAC-SHA256 count — the server's floor is 600 000 (OWASP 2023)
 }
 
 export interface BackupEntry {
@@ -87,6 +98,7 @@ export interface BackupEntry {
     createdAtUtc?: string | null;
     sizeBytes: number;
     sha256: string;
+    encrypted?: boolean; // spec #638: the manifest records the archive's format — true on a sealed .idnetenc archive
 }
 
 export interface BackupsResponse {
