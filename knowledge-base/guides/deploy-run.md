@@ -72,7 +72,8 @@ Droid sources instead), so it runs without the workload), `web-ui-tests`
 it lived outside CI),
 `release-build` (the android workload + the verification build),
 `script-tests` (`scripts/tests/run-all.sh` — every hermetic `scripts/tests/*.test.sh` harness: the `build.sh
---release` layout, the GitHub Release install bootstraps, `open-firewall.sh`, the `.githooks/pre-commit` hook;
+--release` layout, the GitHub Release install bootstraps, `open-firewall.sh`, the pinned gh CLI install
+(`scripts/ensure-gh.sh`), the `.githooks/pre-commit` hook;
 the job
 runs on Node 24 via `setup-node`, when `ui-compare.test.sh` — the hermetic harness of the visual-check
 `--compare` machinery — made the harness set node-dependent; the runner's job PATH carries no node otherwise — plus
@@ -92,10 +93,13 @@ other was retired on 2026-12-24, when its registration was deleted). `script-tes
 checkout and none of the host's caches; `jq` ships with the host) runs on `idnet` too since it only starts after
 every gate finished. `release.yml` also runs on the `idnet` fleet (`runs-on: [self-hosted, linux, x64, idnet]`): it
 only triggers on a tag push, never on an untrusted fork PR, and uses the runner host's persistent caches.
-**The fleet image does not guarantee CLI tools on PATH** — `gh` was absent (the `2026.12.25.2110` release run built
-every artifact and signed the manifest, then died at `gh release create` with `gh: command not found`) — so a
-workflow that needs a tool installs its own pinned copy instead of assuming the host provides it: the pattern
-`release.yml` establishes (a sha256-checked gh tarball installed only when PATH lacks `gh`). Since
+**The fleet image does not guarantee CLI tools on PATH** — verified 2026-12-31 on all four hosts
+(`github-runner-1..4`): `gh` is absent from PATH for both the root and the runner user, and no cached gh artifact
+exists anywhere under the runners' `_work` directories — and the `2026.12.25.2110` release run proved the
+consequence (it built every artifact and signed the manifest, then died at `gh release create` with `gh: command not
+found`). So a workflow that needs a tool installs its own pinned copy instead of assuming the host provides it:
+`release.yml`'s `scripts/ensure-gh.sh` (a sha256-checked gh 2.108.0 tarball installed only when PATH lacks `gh`, the
+verified tarball cached in the host-persistent `$RUNNER_WORKSPACE/.cache/gh`, so a warm host fetches nothing). Since
 the repository is public, the fork-PR approval policy is `all_external_contributors`: a workflow from a fork PR runs
 only after the maintainer approves it, never automatically on the host. **Caches live on each runner host's own
 persistent directories, not the GitHub Actions cache**, so a run on a warm host costs almost no dependency traffic:
@@ -107,7 +111,15 @@ and does **not** use `setup-node`'s `cache: npm`: the
 GitHub cache would fetch (and re-upload on a miss) a ~50 MB archive per run, while the local cache dir — populated by
 the job's first `npm ci`, never the developer's multi-gigabyte `~/.npm` — already holds every package, and
 `npm ci --prefer-offline --no-audit --no-fund` installs from it without registry or audit round-trips (a package
-missing from the cache is still fetched). Both android-workload steps run `dotnet workload list` first and
+missing from the cache is still fetched). The two remaining per-run downloads get the same treatment — pinned to
+runner-owned dirs under `$RUNNER_WORKSPACE/.cache/` via `GITHUB_ENV` (job-level env can't reference the runner
+context): `IDNET_WINTUN_CACHE_DIR=$RUNNER_WORKSPACE/.cache/wintun`, pinned in `ci.yml`'s `release-build` and in
+`release.yml` — `build.sh`'s `fetch_wintun` verifies the cached DLL against `WINTUN_DLL_SHA256` before using it (a
+mismatch is deleted and re-fetched, never reused) and seeds the dir after every verified download, so the cache
+outlives the checkout the runner wipes between jobs; and `GH_CACHE_DIR=$RUNNER_WORKSPACE/.cache/gh` for
+`scripts/ensure-gh.sh`'s gh tarball (verified before use, seeded after a verified download). A warm host fetches
+neither wintun.dll nor the gh CLI; a host's first run pays both downloads once — the caches seed on first use.
+Both android-workload steps run `dotnet workload list` first and
 call `dotnet workload install android` only when the workload is missing: the persistent SDK in `~/.dotnet` already
 carries it, and a bare install queries the workload feed for updates on every run. No workflow uses the GitHub Actions
 cache any more — `release.yml` runs on the same fleet and pins the same `$RUNNER_WORKSPACE/.npm-cache` per host; the
@@ -125,7 +137,9 @@ with more gates queued than idle runners, the surplus waits for a runner to free
 `--connect-timeout 30 --max-time 120` and the `wget` fallback with `--connect-timeout=30 --read-timeout=30 --tries=2`
 (the unbounded fallback held the 2026-12-25 `release-build`
 to its full 30-minute job timeout on a stalled `wintun.net` response), so a stalled `wintun.net` response fails the
-gate instead of holding its runner (and the gates queued behind it when no idle runner is left).
+gate instead of holding its runner (and the gates queued behind it when no idle runner is left). On a warm host the
+fetch never happens at all: the job pins `IDNET_WINTUN_CACHE_DIR` to the host's persistent `.cache/wintun` dir, and
+the cached DLL is verified against `WINTUN_DLL_SHA256` before use.
 The workflow does not deploy to the VPS: a running server finds the release itself (its ~6 h check, or **check now**
 on the Maintenance page's **Server updates** card) and installs it on the admin's press
 ([server self-update](../features/server-web-ui/server-self-update.md)); a host that cannot self-update is updated
@@ -184,14 +198,18 @@ fire. The run goes red with `release tag 'v…' must match YYYY.MM.DD.HHMM with 
 delete the tag (`git push --delete origin <tag>`) and push the bare one.
 
 `.github/workflows/release.yml` then runs on the tag on the `idnet` runner fleet (`[self-hosted, linux, x64, idnet]` — every platform cross-compiles from Linux via
-`scripts/build.sh`): tag-shape guard (`^\d{4}\.\d{2}\.\d{2}\.\d{4}$`) → **channel guard** (`git rev-list
+`scripts/build.sh`): the runner-env pins via `GITHUB_ENV` (`TMPDIR`, `NPM_CONFIG_CACHE`,
+`IDNET_WINTUN_CACHE_DIR` and `GH_CACHE_DIR` — runner-owned dirs on the host) → `actions/checkout` (full history —
+the channel guard needs `origin/master`) → the pinned gh CLI step (`bash scripts/ensure-gh.sh` — a sha256-checked
+tarball of gh 2.108.0 installed into a runner-owned dir via `GITHUB_PATH` only when `PATH` lacks `gh`, the verified
+tarball cached under `$RUNNER_WORKSPACE/.cache/gh`; it runs after checkout because the script lives in the repo, and
+a bad install still fails the run before any build and long before `gh release create`, so a red run publishes
+nothing) → tag-shape guard (`^\d{4}\.\d{2}\.\d{2}\.\d{4}$`) → **channel guard** (`git rev-list
 --first-parent origin/master`: the tagged commit must lie on `origin/master`'s first-parent chain — releases are cut
 only from master; a tag on `develop`'s chain, or anywhere else, stops the run without publishing; first-parent, not
 ancestry, because the `develop` → `master` release PR makes every `develop` commit an ancestor of `master` — and the
 sync PR the reverse — so a plain-ancestry check would publish a `develop` tag, or a re-run of one, as stable) →
-the pinned gh CLI step (a sha256-checked tarball of gh 2.108.0 installed into a runner-owned dir via `GITHUB_PATH`
-only when `PATH` lacks `gh` — the fleet does not guarantee it; it runs before the guards, so a bad install fails the
-run before the build starts) → `dotnet test IdNet.slnx -c Release` (the ten per-product test projects under `tests/`)
+`dotnet test IdNet.slnx -c Release` (the ten per-product test projects under `tests/`)
 + the two vitest suites +
 `scripts/tests/run-all.sh` (the release gate — the SDK from `global.json`, Node 24; `TMPDIR` is pinned to the
 runner-owned temp dir as a belt-and-braces — every
