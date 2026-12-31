@@ -64,7 +64,7 @@ public sealed class EngineSessionCollectionTests
         new(@"AppLog\.|UnobservedTaskLogging\.|ClientHost\.RunAsync|RouteMatchKind\.Domain", RegexOptions.CultureInvariant),
         new(@"ConfigPaths\.", RegexOptions.CultureInvariant),
         new(@"Console\.(SetOut|SetError)", RegexOptions.CultureInvariant),
-        new(@"InstallDirApplierOverride|ServiceRuntime\.IsServiceMode", RegexOptions.CultureInvariant),
+        new(@"InstallDirApplierOverride|ServiceRuntime\.", RegexOptions.CultureInvariant),
     ];
 
     /// <summary>A class that really runs an Engine/DesktopApp session (the engine-only lane's discipline).</summary>
