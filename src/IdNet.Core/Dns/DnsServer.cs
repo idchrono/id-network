@@ -162,13 +162,16 @@ public static class DnsWire
         }
     }
 
-    /// <summary>Builds the response for a query: echoes the question, optionally one A answer (name as a 0xC00C
-    /// pointer to the question), RA set. Rcode carries NOERROR/NXDOMAIN/REFUSED.</summary>
+    /// <summary>Builds the response for a query: echoes the question, optionally one address answer (name as a
+    /// 0xC00C pointer to the question), RA set. The record's type follows the query's: an A query answers an A
+    /// record, an AAAA query (spec #639) an AAAA record — the caller passes the address of that family. Rcode
+    /// carries NOERROR/NXDOMAIN/REFUSED.</summary>
     public static byte[] BuildResponse(ushort id, string name, ushort qtype, int rcode, bool recursionDesired, int ttl, IPAddress? aRecord)
     {
         var nameBytes = EncodeName(name);
         var hasAnswer = aRecord is not null;
-        var pkt = new byte[HeaderLen + nameBytes.Length + 4 + (hasAnswer ? 16 : 0)];
+        var isV6 = hasAnswer && qtype == TypeAAAA; // spec #639: the answer record's type rides the query's
+        var pkt = new byte[HeaderLen + nameBytes.Length + 4 + (hasAnswer ? (isV6 ? 28 : 16) : 0)];
         WriteU16(pkt, 0, id);
         WriteU16(pkt, 2, (ushort)(FlagQR | (recursionDesired ? FlagRD : 0) | FlagRA | (rcode & 0x000F)));
         WriteU16(pkt, 4, 1); // qdcount
@@ -181,21 +184,21 @@ public static class DnsWire
         {
             var at = HeaderLen + nameBytes.Length + 4;
             pkt[at] = 0xC0; pkt[at + 1] = 0x0C; // pointer to the question name
-            WriteU16(pkt, at + 2, TypeA);
+            WriteU16(pkt, at + 2, isV6 ? TypeAAAA : TypeA);
             WriteU16(pkt, at + 4, 1);
             WriteU32(pkt, at + 6, (uint)ttl);
-            WriteU16(pkt, at + 10, 4);
-            aRecord.GetAddressBytes().CopyTo(pkt.AsSpan(at + 12, 4));
+            WriteU16(pkt, at + 10, (ushort)(isV6 ? 16 : 4));
+            aRecord.GetAddressBytes().CopyTo(pkt.AsSpan(at + 12, isV6 ? 16 : 4));
         }
         return pkt;
     }
 
     /// <summary>Full answer builder for forwarded/cached responses (plan dns-doh-failover-cache): echoes the
     /// querier's exact question bytes (taken verbatim from <paramref name="query"/> — case included), then renders
-    /// the answer records — any number of A records and a CNAME chain — each with its own TTL. The tuple list is
-    /// exactly what <see cref="TryParseResponse"/> surfaces. Record owners are re-rendered, never patched in place:
-    /// the first record points at the question (0xC00C), each further CNAME is owned by the previous CNAME target
-    /// (fully encoded) and the A records follow the chain. Empty <paramref name="answers"/> renders a bare
+    /// the answer records — any number of A / AAAA (spec #639) records and a CNAME chain — each with its own TTL. The
+    /// tuple list is exactly what <see cref="TryParseResponse"/> surfaces. Record owners are re-rendered, never patched
+    /// in place: the first record points at the question (0xC00C), each further CNAME is owned by the previous CNAME
+    /// target (fully encoded) and the address records follow the chain. Empty <paramref name="answers"/> renders a bare
     /// NOERROR/NXDOMAIN/SERVFAIL. RD is echoed from the query, RA set, as <see cref="BuildResponse"/> does.</summary>
     public static byte[] BuildAnswerResponse(ReadOnlySpan<byte> query, int rcode, IReadOnlyList<(ushort Type, int Ttl, IPAddress? A, string? CnameTarget)> answers)
     {
@@ -213,6 +216,7 @@ public static class DnsWire
             var rdataLen = a.Type switch
             {
                 TypeA when a.A is not null => 4,
+                TypeAAAA when a.A is not null => 16, // spec #639: a forwarded AAAA answer re-renders like its A twin
                 TypeCNAME when a.CnameTarget is { } t => EncodeName(t).Length,
                 _ => throw new ArgumentException($"unsupported answer entry (type {a.Type} or missing data)", nameof(answers)),
             };
@@ -249,11 +253,12 @@ public static class DnsWire
             WriteU16(pkt, at, a.Type);
             WriteU16(pkt, at + 2, 1); // IN class
             WriteU32(pkt, at + 4, (uint)a.Ttl);
-            if (a.Type == TypeA)
+            if (a.Type is TypeA or TypeAAAA) // spec #639: both address families render the same way, each over its own rdata length
             {
-                WriteU16(pkt, at + 8, 4);
-                a.A!.GetAddressBytes().CopyTo(pkt.AsSpan(at + 10, 4));
-                at += 14;
+                var rdata = a.A!.GetAddressBytes();
+                WriteU16(pkt, at + 8, (ushort)rdata.Length);
+                rdata.CopyTo(pkt.AsSpan(at + 10));
+                at += 10 + rdata.Length;
             }
             else
             {
@@ -269,9 +274,9 @@ public static class DnsWire
 
     public const ushort TypeCNAME = 5;
 
-    /// <summary>Parses a response header + answer section. A and CNAME records are surfaced; other types are skipped.
-    /// CNAME targets are returned as <see cref="CnameTarget"/> so callers can follow the chain to an A record.
-    /// <paramref name="answers"/> is empty on NOERROR-without-data and on errors.
+    /// <summary>Parses a response header + answer section. A, AAAA (spec #639) and CNAME records are surfaced; other
+    /// types are skipped. CNAME targets are returned as <see cref="CnameTarget"/> so callers can follow the chain to an
+    /// A record. <paramref name="answers"/> is empty on NOERROR-without-data and on errors.
     /// <paramref name="questionName"/> is the name from the echoed question section — the domain the answers
     /// belong to (what the client's DNS observer maps to the answered IPs; empty when unparseable).</summary>
     public static bool TryParseResponse(ReadOnlySpan<byte> data, out ushort id, out int rcode, out string questionName, out List<(ushort Type, int Ttl, IPAddress? A, string? CnameTarget)> answers)
@@ -323,6 +328,12 @@ public static class DnsWire
                 var ip = new byte[4];
                 data.Slice(r + 10, 4).CopyTo(ip);
                 answers.Add((TypeA, ttl, new IPAddress(ip), null));
+            }
+            else if (type == TypeAAAA && rdlen == 16) // spec #639: AAAA answers surface beside A — the resolver's zone path and the tests read them off the same list
+            {
+                var ip = new byte[16];
+                data.Slice(r + 10, 16).CopyTo(ip);
+                answers.Add((TypeAAAA, ttl, new IPAddress(ip), null));
             }
             else if (type == TypeCNAME && rdlen > 0)
             {
@@ -453,7 +464,8 @@ public static class DnsWire
 }
 
 /// <summary>The embedded DNS resolver for the mesh (plan T6): answers <c>&lt;device&gt;.&lt;network&gt;.idnet</c>
-/// A-queries from the live member directory, so mesh nodes reach each other by name. With a DoH client attached
+/// A- and AAAA-queries (spec #639) from the live member directory, so mesh nodes reach each other by name in both
+/// overlay families. With a DoH client attached
 /// (plan dns-over-https) queries outside <c>*.idnet</c> are forwarded over HTTPS to the provider; without one the
 /// old REFUSED behaviour is preserved — and a DoH failure is SERVFAIL, never plaintext :53 on the WAN
 /// (plan dns-two-mode-unification: the plain-upstream forwarding paths died with the gateway modes). The desktop
@@ -862,23 +874,29 @@ public sealed class DnsServer : IAsyncDisposable
             var norm = NormalizeName(namePart);
 
             IPAddress? ip = null;
+            IPAddress? ip6 = null; // spec #639: the member's /128 overlay IPv6 — the AAAA half of the same directory walk
             if (norm.Length > 0)
             {
                 TryResolveIt(norm, out ip);
+                TryResolveItV6(norm, out ip6);
             }
 
             Interlocked.Increment(ref _answeredLocal); // a zone answer either way — the operator wants to see the zone is being used
-            if (ip is null)
+            if (ip is null && ip6 is null)
             {
                 reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNxDomain, rd, 0, null);
             }
-            else if (qtype == DnsWire.TypeA)
+            else if (qtype == DnsWire.TypeA && ip is not null)
             {
                 reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, rd, TtlSeconds, ip);
             }
+            else if (qtype == DnsWire.TypeAAAA && ip6 is not null)
+            {
+                reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, rd, TtlSeconds, ip6); // spec #639: the AAAA record rides the directory's v6 half
+            }
             else
             {
-                reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, rd, 0, null); // AAAA/anything else: NODATA — the overlay is IPv4
+                reply = DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, rd, 0, null); // the name resolves in the other family, or is neither A nor AAAA: NODATA
             }
 
             return new Answered(reply, DnsResolution.MeshDirectory, null, false, null);
@@ -960,6 +978,24 @@ public sealed class DnsServer : IAsyncDisposable
                 && IPAddress.TryParse(s, out var parsed))
             {
                 ip = parsed;
+                return true;
+            }
+        }
+        catch { /* a broken directory must not take the resolver down */ }
+        return false;
+    }
+
+    /// <summary>Spec #639: the v6 twin of <see cref="TryResolveIt"/> — the directory's /128 overlay IPv6 for the
+    /// zone's AAAA answers. Same fault tolerance: a broken directory answers nothing, never takes the resolver down.</summary>
+    private bool TryResolveItV6(string normalizedDeviceName, out IPAddress? ip6)
+    {
+        ip6 = null;
+        try
+        {
+            if (_directory.TryResolveIpv6(normalizedDeviceName, out var s) && s is not null
+                && IPAddress.TryParse(s, out var parsed))
+            {
+                ip6 = parsed;
                 return true;
             }
         }

@@ -151,7 +151,7 @@ public class DesktopWebApiAppBlockKernelSplitTests
         public (string? Id, string? Error) NormalizeAppId(string id) => normalizeAppId?.Invoke(id) ?? (id, null);
         public IReadOnlyList<SystemDnsServer> DetectSystemDns() => systemDns ?? [];
         public ITun CreateTun() => throw new NotSupportedException();
-        public void ConfigureInterface(string iface, IPAddress ip, string subnet) => throw new NotSupportedException();
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null) => throw new NotSupportedException();
         public void SetupFullTunnel(TunnelRouting routing) => throw new NotSupportedException();
         public void TeardownFullTunnel(TunnelRouting routing) { }
         public string? ExitNodeUnsupported => "not needed in this test";

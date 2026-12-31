@@ -212,7 +212,7 @@ public class DiagChecksDnsTests
         public string? LocalExitUnsupported => null;
         public IReadOnlyList<SystemDnsServer> DetectSystemDns() => servers;
         public ITun CreateTun() => throw new NotSupportedException();
-        public void ConfigureInterface(string iface, IPAddress ip, string subnet) => throw new NotSupportedException();
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null) => throw new NotSupportedException();
         public void SetupFullTunnel(TunnelRouting routing) => throw new NotSupportedException();
         public void TeardownFullTunnel(TunnelRouting routing) { }
         public void SetupExitNodeNat() => throw new NotSupportedException();

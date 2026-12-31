@@ -206,6 +206,38 @@ public class WebApiTests : IAsyncLifetime
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Get_Clients_Carries_The_V6_Overlay_Address_Beside_The_V4_One() // spec #639 AC 1: the web API device list carries both
+    {
+        string clientId;
+        using (var created = await AuthAsync(HttpMethod.Post, "/api/clients", new { name = "dual-stack" }))
+        {
+            clientId = JsonDocument.Parse(await created.Content.ReadAsStringAsync()).RootElement.GetProperty("client").GetProperty("clientId").GetString()!;
+        }
+
+        var liveId = _clients.GetClients().Single(c => c.ClientId == clientId).NodeIdHex;
+        _registry.UpsertDevice(new DeviceStatus(liveId, "dual-stack", "100.64.1.2",
+            Online: true, LastSeenUtc: new DateTime(2026, 9, 16, 4, 40, 0, DateTimeKind.Utc),
+            Gateway: false, ClientVersion: "2026.09.16", OverlayIpv6: "fd6a:f42c:9107::2"));
+
+        using var res = await AuthAsync(HttpMethod.Get, "/api/clients");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        using (var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync()))
+        {
+            var row = doc.RootElement.GetProperty("clients")[0];
+            Assert.Equal("100.64.1.2", row.GetProperty("overlayIp").GetString());
+            Assert.Equal("fd6a:f42c:9107::2", row.GetProperty("overlayIpv6").GetString()); // the /128 rides beside the v4 address
+        }
+
+        // Offline rows carry neither: nulls are omitted by the WhenWritingNull convention — the v4-only wire shape is unchanged.
+        Assert.True(_registry.RemoveDevice(liveId));
+        using var res2 = await AuthAsync(HttpMethod.Get, "/api/clients");
+        using var doc2 = JsonDocument.Parse(await res2.Content.ReadAsStringAsync());
+        var row2 = doc2.RootElement.GetProperty("clients")[0];
+        Assert.False(row2.TryGetProperty("overlayIpv6", out _));
+        Assert.False(row2.TryGetProperty("overlayIp", out _));
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Get_Clients_Reports_Transport_For_Online_Rows_Only()
     {
         string tcpId, offId;

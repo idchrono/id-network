@@ -132,7 +132,38 @@ public class DnsServerTests
         await using var _dns = dns;
         var (rcode, answers) = Query(dns, "alice.work.idnet", DnsWire.TypeAAAA);
         Assert.Equal(DnsWire.RcodeNoError, rcode);
-        Assert.Empty(answers); // the overlay is IPv4-only
+        Assert.Empty(answers); // the member carries no v6 half (spec #639): the name resolves over v4, so NODATA — never NXDOMAIN
+    }
+
+    // ---- spec #639: the zone answers AAAA beside A from the directory's v6 half ------------------------------------
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Aaaa_Resolves_The_Members_Overlay_Ipv6()
+    {
+        var (reg, dns) = StartFixture();
+        await using var _dns = dns;
+        reg.UpsertDevice(new DeviceStatus("dd44", "dual", "100.64.0.30", true, DateTime.UtcNow, OverlayIpv6: "fd6a:f42c:9107::30"));
+        var (rcode, answers) = Query(dns, "dual.work.idnet", DnsWire.TypeAAAA);
+        Assert.Equal(DnsWire.RcodeNoError, rcode);
+        var aaaa = Assert.Single(answers);
+        Assert.Equal(DnsWire.TypeAAAA, aaaa.Type);
+        Assert.Equal(IPAddress.Parse("fd6a:f42c:9107::30"), aaaa.A); // the AAAA matches the directory
+        Assert.Equal(DnsServer.TtlSeconds, aaaa.Ttl);
+
+        // …and the SAME name still answers its A record: both families, one directory walk.
+        var (rcodeA, answersA) = Query(dns, "dual.work.idnet", DnsWire.TypeA);
+        Assert.Equal(DnsWire.RcodeNoError, rcodeA);
+        Assert.Equal(IPAddress.Parse("100.64.0.30"), Assert.Single(answersA).A);
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Aaaa_For_An_Unknown_Name_Is_NxDomain()
+    {
+        var (reg, dns) = StartFixture();
+        await using var _dns = dns;
+        var (rcode, answers) = Query(dns, "ghost.work.idnet", DnsWire.TypeAAAA);
+        Assert.Equal(DnsWire.RcodeNxDomain, rcode);
+        Assert.Empty(answers);
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]

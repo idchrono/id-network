@@ -396,4 +396,52 @@ public class IpPacketTests
         Assert.True(UdpOverIpv4.TryParse(pkt, out _, out _, out _, out var parsed));
         Assert.Equal(8, parsed.Length);
     }
+
+    // ---- spec #639: IpV6 — the v6 half of the raw-packet inspection ---------------------------------------------
+
+    private static byte[] V6Packet(IPAddress src, IPAddress dst, int length = 48)
+    {
+        var pkt = new byte[length];
+        pkt[0] = 0x60; // version 6
+        src.GetAddressBytes().CopyTo(pkt.AsSpan(8, 16));
+        dst.GetAddressBytes().CopyTo(pkt.AsSpan(24, 16));
+        return pkt;
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void V6_Destination_Reads_The_Dst_Address_Of_A_V6_Packet() =>
+        Assert.Equal(IPAddress.Parse("fd6a:f42c:9107::9"), IpV6.Destination(V6Packet(IPAddress.Parse("fd6a:f42c:9107::1"), IPAddress.Parse("fd6a:f42c:9107::9"))));
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void V6_Source_Reads_The_Src_Address() =>
+        Assert.Equal(IPAddress.Parse("fd6a:f42c:9107::1"), IpV6.Source(V6Packet(IPAddress.Parse("fd6a:f42c:9107::1"), IPAddress.Parse("fd6a:f42c:9107::9"))));
+
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
+    [InlineData(4)]  // an IPv4 packet — the v6 reader refuses it
+    [InlineData(5)]
+    public void V6_Destination_Rejects_Non_V6_Packets(int versionNibble)
+    {
+        var pkt = UdpPacket(1, 2, 40000, 53, 28, new byte[8]);
+        pkt[0] = (byte)(versionNibble << 4 | 5);
+        Assert.Null(IpV6.Destination(pkt));
+        Assert.Null(IpV6.Source(pkt));
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void V6_Destination_Rejects_A_Short_Packet() =>
+        Assert.Null(IpV6.Destination(V6Packet(IPAddress.IPv6Loopback, IPAddress.IPv6Loopback)[..39])); // one byte short of the fixed header
+
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
+    [InlineData("fd6a:f42c:9107::1", true)]   // inside the network's /48
+    [InlineData("fc00::1", true)]             // the bottom of the UULA block
+    [InlineData("fdff:ffff:ffff::1", true)]   // the top of fc00::/7
+    [InlineData("2001:db8::1", false)]        // a global unicast — the internet, not overlay space
+    [InlineData("fe80::1", false)]            // link-local
+    [InlineData("::1", false)]                // loopback
+    public void V6_IsOverlaySpace_Matches_The_Uula_Block(string ip, bool expected) =>
+        Assert.Equal(expected, IpV6.IsOverlaySpace(IPAddress.Parse(ip)));
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void V6_IsOverlaySpace_Rejects_Non_16_Byte_Addresses() =>
+        Assert.False(IpV6.IsOverlaySpace(IPAddress.Parse("100.64.0.1").GetAddressBytes())); // a v4 address is never v6 overlay space
 }

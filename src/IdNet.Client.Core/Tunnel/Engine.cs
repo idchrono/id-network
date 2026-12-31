@@ -83,6 +83,7 @@ public sealed class Engine
         public Action<UpdateAnnouncement?>? UpdateHandler; // plan client-auto-update: the exact UpdateChanged delegate — unsubscribed on teardown
         public required DateTime StartedUtc;
         public IPAddress? ConfiguredIp;
+        public IPAddress? ConfiguredIpv6; // spec #639: the /128 overlay IPv6 the interface currently holds — the reassignment watch reconfigures when the server hands a new one
         public bool TornDown; // TeardownAsync can be reached twice (error path + finally); only the first counts — later callers wait on TeardownCompleted (issue #241)
         public Task? TeardownCompleted; // set together with TornDown under InstallLock: the owner's completion signal, awaited by every later caller
 
@@ -160,7 +161,7 @@ public sealed class Engine
         public LocalExitRouter? LocalExit;
 
         /// <summary>What the platform needs to install or remove this session's routing.</summary>
-        public TunnelRouting Routing => new(Tun.Name, ServerIp, ConfiguredIp, Params.LocalSubnets);
+        public TunnelRouting Routing => new(Tun.Name, ServerIp, ConfiguredIp, Params.LocalSubnets, Node.OverlayIpv6, Node.OverlaySubnetIpv6); // spec #639: the v6 halves ride the same record — null against an old server
     }
 
     /// <summary>What the session's loopback resolver is built as: zone-only (foreign names REFUSED) or DoH
@@ -473,6 +474,10 @@ public sealed class Engine
     public string? RequestedTransport => _session is not null ? (_session.Params.Transport == DataTransport.Tcp ? "tcp" : "udp") : null;
     public IPAddress? OverlayIp => _session?.Node.OverlayIp;
     public string Subnet => _session?.Node.OverlaySubnet ?? "100.64.0.0/16";
+    /// <summary>Spec #639: the live session's /128 overlay IPv6 (null while idle or against an old v4-only server)
+    /// and the joined network's UULA /48 CIDR — the dual-stack halves the web state and the Android responder read.</summary>
+    public IPAddress? OverlayIpv6 => _session?.Node.OverlayIpv6;
+    public string? SubnetIpv6 => _session?.Node.OverlaySubnetIpv6;
     /// <summary>The live session's TUN interface name — the leak guard's interface exemption is only known once a session
     /// exists, which is why the guard arms before the dial without it and refreshes at Connected (plan leak-guard-desktop).
     /// Null while idle.</summary>
@@ -1547,8 +1552,8 @@ public sealed class Engine
 
                 // The redirecting kind binds the chain's pick; zone-only never redirects and keeps plain loopback.
                 var dnsBind = kind == ResolverKind.ZoneOnly ? IPAddress.Loopback : s.DnsBindAddress ?? IPAddress.Loopback;
-                // plan resolver-self-name-nxdomain: the zone also answers THIS node's own name (the peer list never contains self) — read LIVE from the session, so an overlay-IP reassignment is reflected without a rebuild and there is no answer to lie about before registration. The lambda captures only s.
-                var directory = new MeshDeviceDirectory(() => s.Node.GetPeers(), () => (s.Node.RegisteredName, s.Node.OverlayIp));
+                // plan resolver-self-name-nxdomain: the zone also answers THIS node's own name (the peer list never contains self) — read LIVE from the session, so an overlay-IP reassignment is reflected without a rebuild and there is no answer to lie about before registration. The lambda captures only s. Spec #639: the self seam also carries the node's /128 overlay IPv6 (the AAAA half of its own name).
+                var directory = new MeshDeviceDirectory(() => s.Node.GetPeers(), () => (s.Node.RegisteredName, s.Node.OverlayIp, s.Node.OverlayIpv6));
                 DnsServer dns;
                 DnsForwarder? forwarder = null;
                 if (kind == ResolverKind.Doh)
@@ -2236,8 +2241,9 @@ public sealed class Engine
             // skips: nothing installs after the removals, and Connected is published as one of the steps.
             if (!RunInstallStep(s, () =>
             {
-                _platform.ConfigureInterface(s.Tun.Name, ip, s.Node.OverlaySubnet);
+                _platform.ConfigureInterface(s.Tun.Name, ip, s.Node.OverlaySubnet, s.Node.OverlayIpv6, s.Node.OverlaySubnetIpv6); // spec #639: the v6 address + /48 route ride the same step (null against an old server)
                 s.ConfiguredIp = ip;
+                s.ConfiguredIpv6 = s.Node.OverlayIpv6;
             }))
             {
                 return;
@@ -2409,12 +2415,14 @@ public sealed class Engine
             FireStateChanged();
 
             // A server restart resets its IP allocation counter: on (re)register the node may get a NEW overlay IP
-            // while the kernel interface still holds the old one. Watch for reassignment and reconfigure.
+            // while the kernel interface still holds the old one. Watch for reassignment and reconfigure. Spec #639:
+            // the /128 overlay IPv6 is watched beside it — a restart re-sequences both, and the interface must follow.
             while (!ct.IsCancellationRequested)
             {
                 try { await Task.Delay(TimeSpan.FromSeconds(5), ct); } catch (OperationCanceledException) { break; }
                 var cur = s.Node.OverlayIp;
-                if (cur is null || cur.Equals(s.ConfiguredIp))
+                var cur6 = s.Node.OverlayIpv6;
+                if (cur is null || (cur.Equals(s.ConfiguredIp) && Equals(cur6, s.ConfiguredIpv6)))
                 {
                     continue;
                 }
@@ -2426,8 +2434,9 @@ public sealed class Engine
                     // rides the owner's teardown).
                     if (!RunInstallStep(s, () =>
                     {
-                        _platform.ConfigureInterface(s.Tun.Name, cur, s.Node.OverlaySubnet);
+                        _platform.ConfigureInterface(s.Tun.Name, cur, s.Node.OverlaySubnet, cur6, s.Node.OverlaySubnetIpv6);
                         s.ConfiguredIp = cur;
+                        s.ConfiguredIpv6 = cur6;
                         if (s.AppDirectInstalled && _platform is IAppLocalEgress ale)
                         {
                             try { ale.InstallAppDirect(s.Routing); } // plan macos-app-groups: the reflection block matches the overlay source — follow the new one

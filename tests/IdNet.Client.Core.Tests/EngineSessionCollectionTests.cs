@@ -23,9 +23,12 @@ namespace IdNet.Tests;
 /// A mis-split (a class serialized for state it does not touch, or a state-touching class left unserialized) fails
 /// this test over the static-state signals above — the AppLog/UnobservedTaskLogging/ClientHost.RunAsync/
 /// RouteMatchKind.Domain surface, the <c>ConfigPaths</c> override, <c>Console.SetOut/SetError</c> and the ACL/
-/// ServiceRuntime seams. Known limitation: the guard sees static-state USE, not AppLog EMISSION — a future
-/// engine-session class emitting supervisor/fallback/full-tunnel-failure lines would pollute the engine-shared
-/// raw counts without tripping any signal checked here.</summary>
+/// ServiceRuntime seams. Known limitation: the guard sees static-state USE, not AppLog EMISSION — a class whose
+/// engine WRITES lines a parallel reader asserts on would pollute that reader's window without tripping any signal
+/// checked here. <see cref="LinkJournalEmitters"/> names the emitters of the control-link journal lines and rides
+/// them in <c>engine-shared</c> with the readers that order them, so the one known emission contamination (#639,
+/// ControlLinkLossOverlayTests' flaps vs ReconnectFailureJournalTests' first-match ordering) is serialized; a NEW
+/// emitter still needs naming here until emission becomes a detectable signal.</summary>
 public sealed class EngineSessionCollectionTests
 {
     private const string Shared = "engine-shared";
@@ -68,6 +71,18 @@ public sealed class EngineSessionCollectionTests
     private static readonly Regex RunsEngine = new(
         @"TestClientApp\.Create\(|\.Connect\(|\.StartAsync\(|RequestConnect|fx\.Node\(|MeshServerFixture\.Create", RegexOptions.CultureInvariant);
 
+    /// <summary>Classes that touch no process-wide static but whose ENGINE emits the control-link journal lines
+    /// ("control link lost (…) / control reconnect attempt #N failed — … / control link restored after …") into the
+    /// shared AppLog ring — the exact lines <c>ReconnectFailureJournalTests</c> (engine-shared) orders by first-match
+    /// over the ring. The static signals above see USE, not EMISSION; an emitter left in engine-session runs in
+    /// parallel with a reader and, under load, its lines land inside the reader's outage window and break the
+    /// ordering claim (#639). Each emitter therefore rides engine-shared — serialized with the readers — for the
+    /// emission it cannot avoid, not for a static it touches.</summary>
+    private static readonly string[] LinkJournalEmitters =
+    [
+        "ControlLinkLossOverlayTests", // drives a real Engine through server-killed flap cycles — the #639 contaminator
+    ];
+
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Every_Engine_Collection_Member_Shows_The_State_Its_Collection_Names()
     {
@@ -75,6 +90,7 @@ public sealed class EngineSessionCollectionTests
         foreach (var file in TestSourceScanner.EnumerateTestSources())
         {
             var name = TestSourceScanner.NameOf(file);
+            var className = Path.GetFileNameWithoutExtension(name); // LinkJournalEmitters names classes, as FormerMembers does
             var source = File.ReadAllText(file);
             var code = TestSourceScanner.StripComments(source);
             var memberships = MembershipsOf(source);
@@ -83,7 +99,7 @@ public sealed class EngineSessionCollectionTests
                 var touchesStatic = StaticSignals.Any(s => s.IsMatch(code));
                 if (collection == Shared)
                 {
-                    if (!touchesStatic)
+                    if (!touchesStatic && !LinkJournalEmitters.Contains(className))
                     {
                         violations.Add($"{name}: in {Shared} but touches no process-wide client static");
                     }
@@ -93,6 +109,10 @@ public sealed class EngineSessionCollectionTests
                     if (touchesStatic)
                     {
                         violations.Add($"{name}: in {Session} but touches a process-wide static — belongs in {Shared}");
+                    }
+                    if (LinkJournalEmitters.Contains(className))
+                    {
+                        violations.Add($"{name}: in {Session} but its engine emits the control-link journal lines a {Shared} reader orders — belongs in {Shared}");
                     }
                     if (!RunsEngine.IsMatch(code))
                     {
@@ -120,9 +140,10 @@ public sealed class EngineSessionCollectionTests
             var source = File.ReadAllText(file!);
             var code = TestSourceScanner.StripComments(source);
 
-            // The expected lane: engine-shared when the class touches ANY process-wide static; else the
-            // engine-only lane when it runs a session; else no collection at all.
-            var expected = StaticSignals.Any(s => s.IsMatch(code))
+            // The expected lane: engine-shared when the class touches ANY process-wide static OR its engine emits
+            // the control-link journal lines a shared reader orders; else the engine-only lane when it runs a
+            // session; else no collection at all.
+            var expected = StaticSignals.Any(s => s.IsMatch(code)) || LinkJournalEmitters.Contains(former)
                 ? Shared
                 : RunsEngine.IsMatch(code) ? Session
                 : null;

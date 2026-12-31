@@ -76,7 +76,7 @@ public static class AppHost
         // The dns-forwarding responder answers on the PLATFORM's fd but reads the ENGINE's live peer directory + own identity.
         platform.DeviceDirectoryFactory = () => new MeshDeviceDirectory(
             () => app.Engine.Peers,
-            () => string.IsNullOrEmpty(app.Engine.ProfileLabel) ? null : (app.Engine.ProfileLabel!, app.Engine.OverlayIp));
+            () => string.IsNullOrEmpty(app.Engine.ProfileLabel) ? null : (app.Engine.ProfileLabel!, app.Engine.OverlayIp, app.Engine.OverlayIpv6)); // spec #639: the self seam also carries the node's /128 overlay IPv6 (the AAAA half of its own name)
         // The tunnel membership baked into every Establish(): read FRESH from the shared routing.json app groups so a web-UI edit lands
         // on the next connect even across pure auto-reconnects (plan android-web-ui-parity task 09). Both null = unrestricted.
         // The provider feeds VpnService.Builder.AddAllowedApplication / AddDisallowedApplication, which take PACKAGES (the OS

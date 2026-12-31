@@ -3,12 +3,14 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using IdNet.Core;
+using IdNet.Core.Protocol;
 using IdNet.Client;
 using IdNet.Client.App;
 using IdNet.Client.Platform;
 using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
 using IdNet.Client.Web;
+using IdNet.Client.Web.Api;
 using IdNet.Core.Tun;
 using Xunit;
 
@@ -143,8 +145,27 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.False(root.TryGetProperty("meshOnly", out _)); // routing mode is gone — every connection is full tunnel, neither key ships
         Assert.False(root.TryGetProperty("routeMode", out _));
         Assert.False(root.TryGetProperty("overlayIp", out _)); // null properties are omitted
+        Assert.False(root.TryGetProperty("overlayIpv6", out _)); // spec #639: the session's /128 — null (omitted) while idle, exactly like overlayIp
+        Assert.False(root.TryGetProperty("subnetIpv6", out _)); // spec #639: the joined network's /48 — null (omitted) until a dual-stack server assigns one
         Assert.False(root.TryGetProperty("profile", out _));
         Assert.False(root.GetProperty("platform").TryGetProperty("appsReason", out _)); // no specific apps-unsupported reason on this host
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void State_Peers_Rows_Carry_The_OverlayIpv6_Beside_The_V4_One()
+    {
+        // spec #639: the peers[] row projection — /api/state's peers[] and /api/peers (DesktopApp.PeerView, internal
+        // for exactly this pin without a live session) — carries the member's /128 beside its v4 address: present
+        // when the directory entry has one, omitted when the member is v4-only — the same null-omission contract the
+        // idle state pins for overlayIp/subnetIpv6. The gateways[] twins (DesktopApp's projection and /api/gateways)
+        // read the same MeshPeer.OverlayIpv6 through the identical WhenWritingNull wire convention.
+        var dual = JsonSerializer.SerializeToElement((object)DesktopApp.PeerView(new MeshPeer("aa", "dual", "100.64.0.10", OverlayIpv6: "fd6a:f42c:9107::10")), ApiJson.Options);
+        Assert.Equal("100.64.0.10", dual.GetProperty("overlayIp").GetString());
+        Assert.Equal("fd6a:f42c:9107::10", dual.GetProperty("overlayIpv6").GetString());
+
+        var v4Only = JsonSerializer.SerializeToElement((object)DesktopApp.PeerView(new MeshPeer("bb", "v4-only", "100.64.0.11")), ApiJson.Options);
+        Assert.Equal("100.64.0.11", v4Only.GetProperty("overlayIp").GetString());
+        Assert.False(v4Only.TryGetProperty("overlayIpv6", out _)); // a v4-only member's row omits the key
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
@@ -906,7 +927,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         public string Name => "filter-blind";
         public string? FilterDomainsUnsupported => "the VPN profile resolves nothing observable";
         public ITun CreateTun() => throw new NotSupportedException();
-        public void ConfigureInterface(string iface, IPAddress ip, string subnet) => throw new NotSupportedException();
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null) => throw new NotSupportedException();
         public void SetupFullTunnel(TunnelRouting routing) => throw new NotSupportedException();
         public void TeardownFullTunnel(TunnelRouting routing) { }
         public string? ExitNodeUnsupported => "not needed in this test";
@@ -1195,7 +1216,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         public (string? Id, string? Error) NormalizeAppId(string id) => normalizeAppId?.Invoke(id) ?? (id, null);
         public IReadOnlyList<SystemDnsServer> DetectSystemDns() => systemDns ?? [];
         public ITun CreateTun() => throw new NotSupportedException();
-        public void ConfigureInterface(string iface, IPAddress ip, string subnet) => throw new NotSupportedException();
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null) => throw new NotSupportedException();
         public void SetupFullTunnel(TunnelRouting routing) => throw new NotSupportedException();
         public void TeardownFullTunnel(TunnelRouting routing) { }
         public string? ExitNodeUnsupported => "not needed in this test";

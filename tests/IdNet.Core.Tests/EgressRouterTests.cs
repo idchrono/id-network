@@ -34,6 +34,18 @@ public sealed class EgressRouterTests
 
     private static byte[] UdpHeader(ushort src, ushort dst) => [(byte)(src >> 8), (byte)src, (byte)(dst >> 8), (byte)dst, 0, 8, 0, 0];
 
+    /// <summary>A minimal IPv6 packet (spec #639): the fixed 40-byte header — version nibble 6, the protocol in the
+    /// fixed header's next-header slot, the destination at <c>IpV6.Destination</c>'s offset 24. The pick reads the
+    /// destination the caller already demuxed (MeshNode.OnTunPacketAsync), so the header carries nothing else.</summary>
+    private static byte[] Packet6(string dst)
+    {
+        var pkt = new byte[40];
+        pkt[0] = 0x60;                        // version 6
+        pkt[6] = 17;                         // next header: UDP
+        Array.Copy(IPAddress.Parse(dst).GetAddressBytes(), 0, pkt, 24, 16); // dst
+        return pkt;
+    }
+
     private static readonly byte[] WholeDatagram = Packet(1, moreFragments: false, 0, 17, "203.0.113.7", UdpHeader(41000, 443));
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
@@ -115,5 +127,79 @@ public sealed class EgressRouterTests
         Assert.False(reflect);
         Assert.False(refused); // silent drop — the block row cannot be re-consulted without the flow
         Assert.Equal(1, refusals); // and no RefuseFiltered call for it: the count stays at the first fragment's one refusal
+    }
+
+    // ---- spec #639: the family-aware IsOverlayDestination — the v6 cells mirroring the v4 pattern above ----------
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void Route_V6_Overlay_Destination_Is_Not_Refused_By_A_Block_Row()
+    {
+        var refusals = 0;
+        var router = MakeRouter(new MeshNode.Options(
+            new IPEndPoint(IPAddress.Loopback, 1), new IPEndPoint(IPAddress.Loopback, 2),
+            RouteFor: _ => [new RouteDecision(RouteActionKind.Block, null, 0)],
+            RouteRefuse: _ => refusals++));
+
+        // The mesh's v6 space (a member's /128 inside the network's /48, itself inside fc00::/7) keeps its no-peer
+        // mesh path against a block row — never a refusal (the v4 twin is Route_BlockRow_Refuses_…).
+        const string MeshV6 = "fd6a:f42c:9107::9";
+        var peer = router.Route(Packet6(MeshV6), IPAddress.Parse(MeshV6), dns: false, out var reflect, out var refused);
+        Assert.Null(peer);
+        Assert.False(reflect);
+        Assert.False(refused); // the block row may not apply to mesh v6 space
+        Assert.Equal(0, refusals);
+
+        // …while a v6 GLOBAL destination is ordinary internet traffic: the same row refuses it — the guard is
+        // family-aware, not "v6 is never refused".
+        const string GlobalV6 = "2001:db8::1";
+        peer = router.Route(Packet6(GlobalV6), IPAddress.Parse(GlobalV6), dns: false, out reflect, out refused);
+        Assert.Null(peer);
+        Assert.True(refused);
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void Route_V6_Overlay_Destination_Is_Not_Refused_By_A_Block_Default()
+    {
+        var router = MakeRouter(new MeshNode.Options(
+            new IPEndPoint(IPAddress.Loopback, 1), new IPEndPoint(IPAddress.Loopback, 2),
+            RouteDefault: () => new RouteDecision(RouteActionKind.Block, null, null)));
+
+        // The tail's block default (Default=block) carries the same family-aware guard: mesh v6 space keeps its
+        // excepted no-peer path, a v6 global destination is refused — the v4 default's e2e twin is
+        // InternetFilterPickTests.A_Block_Default_Refuses_At_The_Tail_….
+        const string MeshV6 = "fd6a:f42c:9107::9";
+        var peer = router.Route(Packet6(MeshV6), IPAddress.Parse(MeshV6), dns: false, out var reflect, out var refused);
+        Assert.Null(peer);
+        Assert.False(reflect);
+        Assert.False(refused); // the block default may not apply to mesh v6 space
+
+        const string GlobalV6 = "2001:db8::1";
+        peer = router.Route(Packet6(GlobalV6), IPAddress.Parse(GlobalV6), dns: false, out reflect, out refused);
+        Assert.Null(peer);
+        Assert.True(refused); // a v6 global destination is ordinary internet traffic — the default refuses it
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void Route_V6_Overlay_Destination_Is_Never_Reflected_Even_With_A_Sink_Wired()
+    {
+        var reflected = new List<byte[]>();
+        var refusals = 0;
+        var router = MakeRouter(new MeshNode.Options(
+            new IPEndPoint(IPAddress.Loopback, 1), new IPEndPoint(IPAddress.Loopback, 2),
+            RouteDefault: () => new RouteDecision(RouteActionKind.Local, null, null),
+            LocalEgress: pkt => reflected.Add(pkt.ToArray()),
+            RouteRefuse: _ => refusals++));
+
+        // The local-egress walk's overlay guard is family-aware: a mesh v6 destination takes the plain walk (exit
+        // selection — its dead-peer drop is the mesh path's own), never the "leave through this device" reflection
+        // the v4 internet destination takes (Route_DefaultLocal_With_A_Sink_… pins the v4 verdict).
+        const string MeshV6 = "fd6a:f42c:9107::9";
+        var pkt = Packet6(MeshV6);
+        var peer = router.Route(pkt, IPAddress.Parse(MeshV6), dns: false, out var reflect, out var refused);
+        Assert.Null(peer);
+        Assert.False(reflect); // mesh v6 space is never a reflection target
+        Assert.False(refused);
+        Assert.Equal(0, refusals);
+        Assert.Empty(reflected); // the pick handed nothing to the sink — the caller reflects only on a reflect verdict
     }
 }

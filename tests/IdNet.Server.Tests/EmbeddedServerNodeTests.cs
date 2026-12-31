@@ -149,7 +149,7 @@ public class EmbeddedServerNodeTests : IDisposable
         var teardowns = 0;
         await using var runner = EmbeddedServerNode.Launch(clients, _dataDir, ServerKey.Public, server.TcpPort, server.UdpPort,
             log: (_, m) => lines.Add(m), tunFactoryOverride: FakeTun,
-            natSetupOverride: () => setups++, natTeardownOverride: () => teardowns++,
+            natSetupOverride: () => { setups++; return (string?)null; }, natTeardownOverride: () => teardowns++,
             natProbeOverride: PassingNatProbe); // the outcome is the kernel read-back, not the absence of a throw (#334)
         await runner.Startup.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
 
@@ -182,7 +182,7 @@ public class EmbeddedServerNodeTests : IDisposable
         const string detail = "ip_forward=0; nat chain IDNET present; filter chain IDFWD present";
         await using var runner = EmbeddedServerNode.Launch(clients, _dataDir, ServerKey.Public, server.TcpPort, server.UdpPort,
             log: (l, m) => { lines.Add(m); leveled.Add((l, m)); }, tunFactoryOverride: FakeTun,
-            natSetupOverride: () => setups++,
+            natSetupOverride: () => { setups++; return (string?)null; },
             natTeardownOverride: () => teardowns++,
             natProbeOverride: () => new ExitNatEvidence(IpForwardOn: false, NatChainPresent: true, FilterChainPresent: true, detail));
         await runner.Startup.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
@@ -214,7 +214,7 @@ public class EmbeddedServerNodeTests : IDisposable
 
         var runner = EmbeddedServerNode.Launch(clients, _dataDir, ServerKey.Public, server.TcpPort, server.UdpPort,
             tunFactoryOverride: FakeTun,
-            natSetupOverride: () => { },
+            natSetupOverride: () => (string?)null,
             natTeardownOverride: () => throw new InvalidOperationException("iptables: permission denied"),
             natProbeOverride: PassingNatProbe);
         await runner.Startup.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
@@ -237,7 +237,7 @@ public class EmbeddedServerNodeTests : IDisposable
         // Disabled before the NAT step (the tun factory throws) — the seams exist, but nothing was ever attempted on the host.
         await using var runner = EmbeddedServerNode.Launch(clients, _dataDir, ServerKey.Public, server.TcpPort, server.UdpPort,
             tunFactoryOverride: () => throw new TunException(2, "open /dev/net/tun failed (need root/CAP_NET_ADMIN?)"),
-            natSetupOverride: () => setups++,
+            natSetupOverride: () => { setups++; return (string?)null; },
             natTeardownOverride: () => teardowns++,
             natProbeOverride: PassingNatProbe);
         await runner.Startup.WaitAsync(TimeSpan.FromSeconds(10), cts.Token);

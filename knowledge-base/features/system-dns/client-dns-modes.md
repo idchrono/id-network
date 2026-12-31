@@ -4,7 +4,7 @@ title: 'Client DNS egress (fixed: forwarding through this device''s resolver)'
 description: 'DNS egress is FIXED: every non-exit session runs `dns-forwarding` whose chain is the `system` alias alone — foreign names are forwarded through this machine''s own detected DNS servers, detected and configured at connect on the alias mechanism, and the platform''s system-DNS redirection is armed for the session. The user-facing mode choice, the DNS page and the routing.json `DnsMode`/`DnsProviders` keys are retired (stored values are ignored, the next save drops them); `system` survives only as an engine-internal state — the exit-node role''s force and the degrade target. The zone-only resolver is always up; DNS observation counts only a resolved name behind a PROVEN redirect. The resolver''s drain, the redirect bring-up and the forwarder''s walk are hardened against thread-pool starvation — a dedicated receive and DNS-gate thread, a total per-query deadline, proof hysteresis (a miss is not a verdict).'
 tags: [client, dns, doh, linux, macos, windows, android, openwrt]
 status: stable
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-28T03:05:00+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-31T06:10:24+05:00 }
 ---
 
 # Purpose
@@ -274,6 +274,13 @@ AnsweredBy, FromCache, Addresses, Error)`:
 - **The `.idnet` zone match is on a label boundary** (`DnsServer.IsInZone`, shared by both): the bare `idnet` apex or a
   name ending in `.idnet`, case-insensitive. `foo.rapidnet` and `corpidnet` are foreign names — forwarded, or REFUSED
   by a zone-only resolver — instead of getting a local NXDOMAIN.
+- **The zone answers A and AAAA** from the live directory's two halves (`IDeviceDirectory.TryResolve` / `TryResolveIpv6`,
+  served on both hosts by `MeshDeviceDirectory` — the desktop over the session's peer list, Android over the same): an A query gets the
+  member's overlay IPv4, an AAAA query its /128 overlay IPv6 — `DnsWire` renders and parses both, the answer record's type
+  following the query's. A name that resolves in one family but not the other answers **NODATA** for the missing one (never
+  NXDOMAIN for a name that does resolve), and NXDOMAIN only when neither family resolves; a v4-only member (an older
+  server's directory carries no v6 half) answers NODATA for its AAAA. The node's OWN name resolves too — the directory's
+  self seam carries its own overlay IPv6 beside its overlay IPv4 — since the peer list never contains self.
 - **The upstream response parser walks the whole message** (`TryParseResponse`): after the answers it skips the
   authority section (`nscount` — an SOA, NS records) and then the additional section (glue, EDNS OPT), and owner names
   in those records may be labels followed by a compression pointer, the root name or a pointer chain (followed under

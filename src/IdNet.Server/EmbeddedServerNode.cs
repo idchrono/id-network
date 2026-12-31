@@ -291,7 +291,7 @@ public sealed class EmbeddedServerNode : IAsyncDisposable
     private readonly Action<string>? _nodeDiag;     // MeshNode's own event diag (the caller routes it to the debug level, like every other diag sink)
     private readonly Func<ITun> _createTun;
     private readonly bool _applyHostShape;          // false when the tun factory was overridden (tests): host routing is never touched then
-    private readonly Action? _setupNat;             // exit-role forwarding + MASQUERADE; null = the step does not run (non-Linux, or a tun-override test)
+    private readonly Func<string?>? _setupNat;       // exit-role forwarding + MASQUERADE; null = the step does not run (non-Linux, or a tun-override test). Spec #639: it returns the NAMED v6 refusal when the host has no v6 uplink (the v4 NAT still stands) — null when the v6 half installed.
     private readonly Action? _teardownNat;          // best-effort counterpart, run once on dispose when the setup was attempted
     private readonly Func<ExitNatEvidence>? _probeNat; // kernel read-back AFTER the setup (#334); null = no way to verify (non-Linux host)
     private readonly TimeSpan _registrationTimeout;
@@ -307,7 +307,7 @@ public sealed class EmbeddedServerNode : IAsyncDisposable
     private bool _natAttempted;                     // set before the setup runs (success or throw): only then does dispose drain its chains
 
     private EmbeddedServerNode(Action<LogLevel, string>? log, Action<string>? nodeDiag, Func<ITun> createTun, bool applyHostShape,
-        Action? setupNat, Action? teardownNat, Func<ExitNatEvidence>? probeNat, TimeSpan registrationTimeout)
+        Func<string?>? setupNat, Action? teardownNat, Func<ExitNatEvidence>? probeNat, TimeSpan registrationTimeout)
     {
         _log = log; _nodeDiag = nodeDiag; _createTun = createTun; _applyHostShape = applyHostShape;
         _setupNat = setupNat; _teardownNat = teardownNat; _probeNat = probeNat;
@@ -341,12 +341,12 @@ public sealed class EmbeddedServerNode : IAsyncDisposable
     /// fast; null = the engine's budget.</param>
     public static EmbeddedServerNode Launch(ClientStore clients, string dataDir, byte[] serverPub, int serverTcpPort, int serverUdpPort,
         Action<LogLevel, string>? log = null, Action<string>? nodeDiag = null,
-        Func<ITun>? tunFactoryOverride = null, Action? natSetupOverride = null, Action? natTeardownOverride = null,
+        Func<ITun>? tunFactoryOverride = null, Func<string?>? natSetupOverride = null, Action? natTeardownOverride = null,
         Func<ExitNatEvidence>? natProbeOverride = null, TimeSpan? registrationTimeout = null)
     {
         var applyHostShape = tunFactoryOverride is null; // the tun override is also the "no host state" switch (tests): no net config, no NAT
         var hostNat = applyHostShape && OperatingSystem.IsLinux(); // production is Linux-only; elsewhere the node is a plain member
-        var setupNat = natSetupOverride ?? (hostNat ? () => ExitNode.SetupNat() : null);
+        var setupNat = natSetupOverride ?? (hostNat ? () => ExitNode.SetupNat() : null); // spec #639: the production setup returns the named v6 refusal when the host has no v6 uplink
         var teardownNat = natTeardownOverride ?? (hostNat ? () => ExitNode.TeardownNat() : null);
         var probeNat = natProbeOverride ?? (hostNat ? ProbeExitNat : null);
         if (setupNat is null && applyHostShape)
@@ -497,10 +497,11 @@ public sealed class EmbeddedServerNode : IAsyncDisposable
 
             // Host shape: address + aggregate overlay-subnet route ONLY (ServerNodeIface.Configure → NetConfig.ConfigureInterface):
             // no default route, no DNS. Skipped entirely when the tun factory was overridden so tests never touch host routing;
-            // production is Linux-only anyway.
+            // production is Linux-only anyway. Spec #639: the /128 overlay IPv6 + the network's /48 route ride the same
+            // shape — the node's directory entry carries the v6 half, so its TUN must hold it too.
             if (_applyHostShape && OperatingSystem.IsLinux())
             {
-                ServerNodeIface.Configure(tun.Name, ip, node.OverlaySubnet);
+                ServerNodeIface.Configure(tun.Name, ip, node.OverlaySubnet, node.OverlayIpv6, node.OverlaySubnetIpv6);
             }
 
             // Exit NAT: forwarding + MASQUERADE for the overlay space, the node's built-in-exit half. Process-scoped and never
@@ -513,7 +514,7 @@ public sealed class EmbeddedServerNode : IAsyncDisposable
                 _natAttempted = true; // dispose drains the chains from here on — a setup that throws may have installed some
                 try
                 {
-                    setupNat();
+                    var v6Refusal = setupNat(); // spec #639: the NAMED v6 refusal when the host has no v6 uplink — the v4 NAT below still stands, so it rides a Warn, not the outcome
                     var evidence = _probeNat?.Invoke(); // null only when there is no way to verify (non-Linux host — no setup either)
                     if (evidence is { Ok: false } failed)
                     {
@@ -524,6 +525,11 @@ public sealed class EmbeddedServerNode : IAsyncDisposable
                     {
                         State.SetExitNat(true, null);
                         _log?.Invoke(LogLevel.Info, $"[server-node] nat on: forwarding + MASQUERADE for {ExitNode.OverlaySpace} enabled");
+                    }
+
+                    if (v6Refusal is not null)
+                    {
+                        _log?.Invoke(LogLevel.Warn, $"[server-node] {v6Refusal}");
                     }
                 }
                 catch (Exception ex)
@@ -572,6 +578,7 @@ public sealed class EmbeddedServerNode : IAsyncDisposable
     private async Task WatchIpAsync(MeshNode node, ITun tun, IPAddress configuredIp)
     {
         var configured = configuredIp; // the discipline's baseline (Engine's s.ConfiguredIp): refreshed after every successful apply, so a settled address stops re-firing the branch
+        var configured6 = node.OverlayIpv6; // spec #639: the /128 overlay IPv6 baseline — watched beside the v4 one
         try
         {
             while (!_cts.IsCancellationRequested)
@@ -580,7 +587,8 @@ public sealed class EmbeddedServerNode : IAsyncDisposable
                 catch (OperationCanceledException) { return; }
 
                 var cur = node.OverlayIp;
-                if (cur is null || cur.Equals(configured))
+                var cur6 = node.OverlayIpv6; // spec #639: the /128 overlay IPv6 is watched beside it — a restart re-sequences both
+                if (cur is null || (cur.Equals(configured) && Equals(cur6, configured6)))
                 {
                     continue;
                 }
@@ -589,7 +597,7 @@ public sealed class EmbeddedServerNode : IAsyncDisposable
                 {
                     if (_applyHostShape && OperatingSystem.IsLinux())
                     {
-                        ServerNodeIface.Configure(tun.Name, cur, node.OverlaySubnet);
+                        ServerNodeIface.Configure(tun.Name, cur, node.OverlaySubnet, cur6, node.OverlaySubnetIpv6);
                     }
 
                     State.SetUp(cur);
@@ -597,6 +605,7 @@ public sealed class EmbeddedServerNode : IAsyncDisposable
 
                     RaiseOverlayIpChanged(cur); // the web mesh listener follows the reassignment (best-effort — see the event)
                     configured = cur; // baseline refresh, Engine.ConfiguredIp discipline — the next poll compares against the APPLIED address (a failed apply above skips this, so it retries)
+                    configured6 = cur6; // spec #639: the v6 baseline refreshes with it
                 }
                 catch (Exception e)
                 {

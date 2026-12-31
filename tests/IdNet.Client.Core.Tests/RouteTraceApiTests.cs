@@ -209,7 +209,7 @@ public sealed class RouteTraceApiTests : IDisposable
     {
         public string Name => "desktop-test";
         public ITun CreateTun() => LoopbackTun.CreatePair().A;
-        public void ConfigureInterface(string iface, IPAddress ip, string subnet) { }
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null) { }
         public void SetupFullTunnel(TunnelRouting r) { }
         public void TeardownFullTunnel(TunnelRouting r) { }
         public string? ExitNodeUnsupported => null;
