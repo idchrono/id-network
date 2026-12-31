@@ -4,12 +4,12 @@ title: Node agent (MeshNode)
 description: Core mesh engine (MeshNode) owning TUN, encrypted sessions, packet forwarding over the relay-first data plane (with the LAN-direct lane for same-subnet peers), control-heartbeat RTT and active exit-peer RTT probing.
 tags: [core, engine, mesh]
 status: stable
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-30T20:38:00+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T14:05:00+05:00 }
 ---
 
 # Node agent (`MeshNode`)
 
-Runs on every device in the mesh: owns the TUN interface, establishes encrypted sessions to peers, moves packets between the kernel stack and UDP, and sends every data-plane frame through the coordination server's relay — clients never talk to each other's addresses. Engine: `src/IdNet.Core/Mesh/MeshNode.cs` — a façade over single-responsibility collaborators (see [Structure](#structure)); on Linux and macOS driven by the shared client `Engine` (`src/IdNet.Client.Core/Tunnel/Engine.cs`, headless via `--config FILE`) inside **`idnet-client-linux`** / **`idnet-client-mac`**, and on Android by the `VpnService` (see [android-client.md](../clients/android-client.md)).
+Runs on every device in the mesh: owns the TUN interface, establishes encrypted sessions to peers, moves packets between the kernel stack and UDP, and sends every data-plane frame through the coordination server's relay — clients never talk to each other's addresses. Engine: `src/IdNet.Core/Mesh/MeshNode.cs` — a façade over single-responsibility collaborators (see [Structure](#structure)); on Linux and macOS driven by the shared client `Engine` (`src/IdNet.Client.Core/Tunnel/Engine.cs` — itself a façade over the collaborators `EngineContext` (the shared state) / `DnsGate` (the DNS plumbing) / `ConnectionSupervisor` (the auto-reconnect loop) / `TeardownCoordinator` (the teardown pair) / `SessionPump` (the post-install lifecycle) / `RouteTracePass` (the read-only projections); headless via `--config FILE`) inside **`idnet-client-linux`** / **`idnet-client-mac`**, and on Android by the `VpnService` (see [android-client.md](../clients/android-client.md)).
 
 ## Structure
 
@@ -199,7 +199,7 @@ sudo idnet-client-linux --config gw-eu.json --exit-node        # on VPS "gw-eu"
 `ExitNode.SetupNat()` once the overlay IP is up: idempotent `IDNET`/`IDFWD` iptables chains + `ip_forward`,
 MASQUERADE over `100.64.0.0/10` (the whole CGNAT range, so any future re-addressing is covered too). The teardown
 counterpart `ExitNode.TeardownNat()` deletes the two jump rules and flushes + deletes both chains — best effort and
-idempotent, run at every exit-role session's end (`Engine.TeardownAsync` → `platform.TeardownExitNodeNat`) and
+idempotent, run at every exit-role session's end (`TeardownCoordinator.TeardownAsync` → `platform.TeardownExitNodeNat`) and
 by the Linux uninstaller; it deliberately does not revert `ip_forward` (the runtime value has no owner — the sysctl
 drop-in and its uninstaller own persistence). The server's built-in exit is not a client session and has no
 `--exit-node` flag: `EmbeddedServerNode` runs the same `SetupNat`/`TeardownNat` pair around the node's lifetime, with

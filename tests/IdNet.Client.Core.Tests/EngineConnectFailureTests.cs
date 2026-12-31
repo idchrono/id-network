@@ -95,7 +95,7 @@ public sealed class EngineConnectFailureTests
         await using var fx = MeshServerFixture.Create(); // real CoordinationServer + client store, ephemeral ports
         var (cfg, _) = fx.Mint();                        // a REAL record exists — the identity below is deliberately NOT one of them
 
-        // A valid handshake with an unregistered keypair: the server's lookup misses and it closes without answering (CoordinationServer.OnRegister)
+        // A valid handshake with an unregistered keypair: the server's lookup misses and it closes without answering (ControlConnectionHandler.OnRegister)
         await AssertHandshakeRejectedAsync(fx, cfg, nodeKeyHex: new string('a', 64), serverPubHex: cfg.ServerPubHex);
     }
 

@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: ONE profile per device (import-only, a re-import replaces it), embedded React web UI, service mode, full-tunnel connections over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-28T17:32:00+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T14:05:00+05:00 }
 ---
 
 # Linux desktop client (`idnet-client-linux`) — architecture
@@ -42,7 +42,7 @@ yields (web UI + its banner — a token this run generated is never printed, see
 single-instance gate applied — the old bare-run "print Usage, exit 0" is gone;
 `Usage` prints only for `-h`/`--help`).
 
-No protocol code lives in this project; `Engine` is a state machine (`Idle → Connecting → Connected`) that runs
+No protocol code lives in this project; `Engine` is a state machine (`Idle → Connecting → Connected`) — a façade over single-responsibility collaborators (`EngineContext` the shared state behind its `Gate` lock, `DnsGate` the DNS plumbing, `ConnectionSupervisor` the auto-reconnect loop, `TeardownCoordinator` the teardown pair, `SessionPump` the post-install lifecycle, `RouteTracePass` the read-only projections) — that runs
 exactly the lifecycle the CLI's `up` runs: TUN create → register → wait for overlay IP (15 s deadline) →
 `ip addr/route` on the TUN → the policy routing of the session shape ([full tunnel](../features/exit-routing/full-tunnel.md)):
   - **Full tunnel** routes internet traffic in one fixed
@@ -957,13 +957,13 @@ Counted (`TrafficStats`, raised by `MeshNode`):
 
 ## In-session auto-reconnect
 
-A TUN device can die mid-session (fd read error, interface reset): the pump task exits and — before this was added — nobody observed it, so the engine kept reporting Connected over a dead tunnel. `Engine` now supervises every session:
+A TUN device can die mid-session (fd read error, interface reset): the pump task exits and — before this was added — nobody observed it, so the engine kept reporting Connected over a dead tunnel. `Engine`'s `ConnectionSupervisor` collaborator now supervises every session:
 
 - **Detection** — each session's TUN pump is exposed as `MeshNode.TunPump`;
   `WatchForTunnelDeath` arms on the task and fires when it exits without cancellation — but a session a stop
   orphaned never re-arms the loop: `ArmReconnect`'s arm-time install-epoch check refuses it, so nothing is
   armed after the stop (see "The swap honours every stop" below).
-- **Re-establishment** (`ReconnectAsync`) — captures the dying session's immutable params first, tears it down
+- **Re-establishment** (`ConnectionSupervisor.ReconnectAsync`) — captures the dying session's immutable params first, tears it down
   (stats record end reason "tunnel lost"), then reconnects with the same profile: status
   `reconnecting… (attempt N/10)`, up to `MeshNode.MaxReconnectAttempts` attempts at `MeshNode.ReconnectBackoff`
   backoff (1 s → 30 s capped, ≈3 minutes). Because `Connect()` returns before registration settles, each attempt is
@@ -981,17 +981,17 @@ A TUN device can die mid-session (fd read error, interface reset): the pump task
   built a brand-new session that reached Connected with nothing left to stop it — the debris class coming back
   (the full-tunnel default route and the DNS redirect re-installed after "Disconnect & restore internet", or the
   process exiting while they install). `Engine` now records every stop where the session swap can see it: a **stop
-  epoch** (`_stopEpoch`, under `_gate`) bumped by `DisconnectAsync` and `Shutdown()` before they read `_session`;
+  epoch** (`EngineContext.StopEpoch`, under the context's `Gate` lock — the former `_gate`) bumped by `DisconnectAsync` and `Shutdown()` before they read the context's session slot;
   every `ConnectCore` build carries the epoch its caller captured (`Connect` before its disarm, `ArmReconnect`
   together with the loop's `CancellationTokenSource`), and the swap refuses a stale epoch, a reconnect attempt whose
-  token is no longer `_reconCts`, or anything after `Shutdown()` — through the loser path that disposes everything the
+  token is no longer the context's `ReconCts`, or anything after `Shutdown()` — through the loser path that disposes everything the
   attempt built, error "connect superseded — a disconnect or shutdown came first". A user Connect parked in the
   platform's `CreateTun` when a Disconnect lands comes back superseded too; two quick Connect presses keep today's
   outcome (the first swap wins, the second gets "already connected or connecting") — only a Disconnect or Shutdown
-  bumps the epoch. The epoch guards the arm side too: the swap records the install epoch (`_sessionEpoch`, under
-  `_gate`) next to `_session`, and `ArmReconnect` refuses to arm when it no longer matches `_stopEpoch` — a
+  bumps the epoch. The epoch guards the arm side too: the swap records the install epoch (`EngineContext.SessionEpoch`,
+  under the same lock) next to the session slot, and `ArmReconnect` refuses to arm when it no longer matches `StopEpoch` — a
   session a stop orphaned (a pump death landing between `DisconnectAsync`'s disarm and its teardown clearing
-  `_session`) never re-arms the loop, since a loop armed there would carry the post-stop epoch, pass the swap and
+  the session slot) never re-arms the loop, since a loop armed there would carry the post-stop epoch, pass the swap and
   install a session after the stop. Every stop tears the session it orphans down, so the refusal never blocks a
   legitimate arm.
 - **A stopped engine settles Idle** — `ReconnectAsync` re-checks its token between the teardown and the connect
@@ -1003,7 +1003,7 @@ A TUN device can die mid-session (fd read error, interface reset): the pump task
   Idle the same way, still exactly one frame. Covered by `EngineReconnectCancellationTests`.
 
 Unchanged: control-link flaps still ride Core's supervisor (`LinkLost`/`LinkRestored` in stats), and overlay-IP
-reassignment (a server restart resets its allocator) still uses the interface-reconfigure path inside `PumpAsync`.
+reassignment (a server restart resets its allocator) still uses the interface-reconfigure path inside the session pump (`SessionPump.PumpAsync`).
 The engine's own bounded loop keeps `MeshNode.ReconnectBackoff` (1 s → **30 s** capped, 10 attempts); the
 two loops that run unbounded — the desired-state supervisor's curve and Core's control-link redial — run to 300 s.
 
@@ -1046,25 +1046,25 @@ rules, a surviving Windows block).
 - **Completion seam** — `Engine.Shutdown()` claims the shutdown once (a second call is a no-op) and captures its teardown as
   `ShutdownCompleted` / `WaitForShutdownCompletion(cap)`; a shutdown that finds neither a live session nor an in-flight teardown has the
   signal completed at once.
-- **Single-flight teardown** — the first `TeardownAsync` caller owns the kernel work and publishes `Session.TeardownCompleted`; later
+- **Single-flight teardown** — the first `TeardownCoordinator.TeardownAsync` caller owns the kernel work and publishes `Session.TeardownCompleted`; later
   callers *await the owner* instead of returning at once, so the shutdown signal never rides a race loser (the classic one:
   `Shutdown()`'s `Cts.Cancel()` wakes the pump's `finally`, which reaches `TornDown` first). The owner always completes its signal from
   a `finally` — nobody hangs on it. The flip itself happens under the session's install lock (next bullet).
 - **Setup and teardown share the session's install lock** — every pump setup step (the interface address, the
   exit-node NAT, the whole routing block, the overlay-IP reconfigure inside the reassignment watch) and
-  the **Connected publication itself** run under the per-session `Session.InstallLock` through `Engine.RunInstallStep`, and
+  the **Connected publication itself** run under the per-session `Session.InstallLock` through `SessionPump.RunInstallStep`, and
   `TeardownAsync`'s single-flight entry takes the same lock to flip `TornDown` — nothing else locks the session object. A
   stop landing mid-setup therefore waits for the step in progress instead of removing beside it, and every later step sees
   the flip (or the session's cancelled CTS) and is skipped: no route or NAT lands after the removals, and no `StateChanged`
-  frame observes Connected after the Idle one. The **DNS bring-up** is the exception: its blocking half (`EnsureLocalDns`
+  frame observes Connected after the Idle one. The **DNS bring-up** is the exception: its blocking half (`DnsGate.EnsureLocalDns`
   — install/proof/teardown, which can block for seconds: proof budgets, 2 s retry delays, a synchronous uci + dnsmasq
   restart) is enqueued to the engine's **dedicated DNS-gate thread** (`idnet-dns-gate`) and awaited by the pump OUTSIDE
   the install lock — the step under the lock only flips `DnsRoutingReady` — so a starved or slow platform command never
   occupies a pool thread nor the session's teardown lock; the gate thread takes `_dnsGate` itself and never takes
   `InstallLock`, so a pump awaiting a gate item cannot deadlock with teardown. Lock order
-  is `InstallLock` → `_dnsGate` → `_gate` (the frame a gate item fires runs
-  handlers that read `_gate`); `TeardownAsync` takes `InstallLock` while holding nothing else, no code takes `InstallLock`
-  while holding `_gate` or `_dnsGate`, and the Connected frame fires **after** the lock is released so its handlers never
+  is `InstallLock` → `_dnsGate` → the engine's gate lock (`EngineContext.Gate`, the former `_gate`; the frame a gate item
+  fires runs handlers that read it); `TeardownAsync` takes `InstallLock` while holding nothing else, no code takes
+  `InstallLock` while holding the gate lock or `_dnsGate`, and the Connected frame fires **after** the lock is released so its handlers never
   run under it. The trade-off: a wedged platform command inside a (non-DNS) step now holds that session's teardown until it returns —
   the bounded wait below still caps the stop, and each command keeps its own bounds; a wedged DNS-gate item holds the gate
   thread and every DNS-gate item queued behind it (teardown's removal is awaited through the queue), but never a pool
@@ -1077,11 +1077,11 @@ rules, a surviving Windows block).
   so every final teardown line reaches the log store. A teardown wedged past the grace is logged `Error` and the exit proceeds; never a
   hang (on the service paths `ExecStopPost` / the start drain retry what the wedge left behind — an interactive run needs
   `cleanup-routing`).
-- **Ride-over the in-flight teardown** — the teardown owner clears `_session` *before* the kernel removals, so a stop racing a
+- **Ride-over the in-flight teardown** — the teardown owner clears the session slot *before* the kernel removals, so a stop racing a
   `DisconnectAsync` can find the session gone while the route/DNS removal is mid-list; the engine tracks the owner's signal as
-  `_teardownInFlight` and a no-session `Shutdown()` rides it — the exit never walks out mid-teardown.
+  `EngineContext.TeardownInFlight` and a no-session `Shutdown()` rides it — the exit never walks out mid-teardown.
 - **Nothing installs after the stop** — `Shutdown()` bumps the stop epoch (see [In-session auto-reconnect](#in-session-auto-reconnect))
-  before it reads `_session`, so a connect build still resolving — or the armed loop's next attempt — is refused at the session swap
+  before it reads the context's session slot, so a connect build still resolving — or the armed loop's next attempt — is refused at the session swap
   ("connect superseded — a disconnect or shutdown came first") and the stopped loop settles the engine to Idle from its `finally`:
   nothing installs behind the process exit.
 - **The [hang watchdog](../features/observability/hang-watchdog.md) stands down for the teardown** — `ClientHost` runs the
@@ -1107,7 +1107,7 @@ coordination server — for networks where UDP is lossy, policed or blocked). Ei
 - **Connect.** `DesktopApp.RequestConnect` passes `TransportOverride ?? Routing.Transport` as `ConnectParams.Transport`
   → `MeshNode.Options.Transport`. The `connect:` log line appends `· tcp` when tcp was REQUESTED; the post-registration
   `mesh up:` line reports the EFFECTIVE one: `· tcp`, or `· tcp→udp (server lacks data-link)` when the server offered no
-  data-link (`Engine.TransportToken`). udp sessions add nothing to either line. Not part of `SessionInfo`/stats.
+  data-link (`SessionPump.TransportToken`). udp sessions add nothing to either line. Not part of `SessionInfo`/stats.
 - **Escape routes.** The data-link dials the same server address as the control channel, so Linux full tunnel marks it
   (`SO_MARK`) and the macOS (`route add -host <server>`) / Windows (`<server>/32`) escape host routes — destination-only,
   no protocol selector — cover it exactly like control TCP and UDP (real-host verification remains a deployment item).

@@ -8,7 +8,7 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>#247 (uninstall and exit-role changes must remove host state), the engine half: role-off = the exit-role session's end. Every session-end path funnels through
-/// <c>Engine.TeardownAsync</c>, so a disconnect of an exit-role session tears the NAT down exactly once, a reconnect
+/// <c>TeardownCoordinator.TeardownAsync</c>, so a disconnect of an exit-role session tears the NAT down exactly once, a reconnect
 /// re-runs the (idempotent) setup — "toggling off tears down, on re-converges" — and a full-tunnel session never
 /// touches the exit NAT. Real DesktopApp/Engine over the mesh fixture with a fake platform (the ExitRoleStateTests
 /// template).</summary>
