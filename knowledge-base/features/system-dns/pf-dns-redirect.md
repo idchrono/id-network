@@ -4,7 +4,7 @@ title: macOS network-service DNS override (system DNS redirection; the pf rdr is
 description: 'The macOS form of system-DNS redirection: the session resolver holds loopback :53 (127.0.0.1, else 127.0.0.2–127.0.0.9) and the ACTIVE network service''s DNS server list is pointed at it through networksetup for the session — snapshot first to dns-override.json, restored on teardown, on a failed install and by cleanup-routing — and the install is proven by fresh .idnet probe names resolved through the system resolver (re-issued within the 2 s budget). The pf rdr anchor that once did this is retired; only an older build''s leftover is flushed.'
 tags: [core, macos, dns, net]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-28T05:21:34+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T14:05:00+05:00 }
 ---
 
 # Purpose
@@ -86,9 +86,9 @@ log.
 # The system-path proof
 
 A stored DNS server list proves nothing by itself, so the install is proven through the path
-that matters — the OS's own resolver. `Engine.EnsureLocalDns` sees `IClientPlatform.DnsRedirectUsesSystemResolver`
+that matters — the OS's own resolver. `DnsGate.EnsureLocalDns` sees `IClientPlatform.DnsRedirectUsesSystemResolver`
 (macOS: `true`), binds the resolver on the ladder's pick at port 53, hands **that same address** to
-`SetupDnsRedirect(53, address)`, and then calls `Engine.ProveSystemDnsRedirect`:
+`SetupDnsRedirect(53, address)`, and then calls `DnsGate.ProveSystemDnsRedirect`:
 
 - resolve **fresh** `idnet-probe-<16 hex>.idnet` names through `System.Net.Dns.GetHostAddressesAsync` — mDNSResponder
   on macOS, dnsmasq on OpenWrt, never this process's socket — within a 2 s budget; a failing lookup is not a failure of
@@ -114,7 +114,7 @@ that matters — the OS's own resolver. `Engine.EnsureLocalDns` sees `IClientPla
   [hang watchdog](../observability/hang-watchdog.md), not a teardown. The degraded frame's reason then reads
   `the system DNS redirection is not proven: system DNS does not reach the session resolver (…)`.
 
-`Engine.ProveLoopbackRedirect` (the dial of the OS stub at `127.0.0.53:53`) stays in the tree behind its
+`DnsGate.ProveLoopbackRedirect` (the dial of the OS stub at `127.0.0.53:53`) stays in the tree behind its
 `LoopbackProbeSender` seam — no production adapter takes that path today (the seam drives it in tests, and a future macOS
 adapter that still translated in the kernel would); the real macOS adapter is decided by `DnsRedirectUsesSystemResolver`
 before it.
@@ -157,7 +157,7 @@ guard and exit-NAT roles.
 
 # Removal and pf debris
 
-- **Disconnect** (`Engine` teardown → `MacPlatform.TeardownDnsRedirect`): `MacDnsOverride.Remove(DnsOverrideStatePath)` —
+- **Disconnect** (the engine's teardown — `TeardownCoordinator.TeardownAsync` → the DNS gate's `RemoveSessionDns` → `MacPlatform.TeardownDnsRedirect`): `MacDnsOverride.Remove(DnsOverrideStatePath)` —
   every recorded service restored by name, cache flushed, `dns-override.json` deleted.
 - **`cleanup-routing`** (`MacPlatform.CleanupRouting`): the older host-state drain, then `PfDnsRedirect.Remove()` — which
   flushes `com.apple/000.idnet-dns` (`pfctl -a com.apple/000.idnet-dns -F all`) so an older build's anchor does not outlive
@@ -177,7 +177,7 @@ guard and exit-NAT roles.
 | `MacDnsOverride.ActiveService()`, `LoadState`, `SerializeState`, `IsOurMarker`, `TryParseDnsServers`, `ParseDefaultRouteInterface`, `ParseServiceOrder`, `SelectServiceForDevice`, `ExecOverride` | the live reads, the pinned state shape and the pure parsers; `ExecOverride` is the one side-effecting seam |
 | `MacResolverBind.Select(port)` / `Candidates` / `BindProbeOverride` | the loopback :53 ladder and its probe seam |
 | `IClientPlatform.DnsRedirectUsesSystemResolver` (DIM, macOS `true`) | selects port 53 + the macOS ladder + the system-path proof; default `false` keeps every other platform's proof |
-| `Engine.ProveSystemDnsRedirect(s, liveDns)` / `SystemDnsProbeSender` / `SystemDnsProbeAttemptWindow` | the proof above (fresh `.idnet` names, 250 ms attempt window, re-issued within the 2 s budget) and its scripted sender; sets `DnsRedirectProven`, throws the layer word on a miss |
+| `DnsGate.ProveSystemDnsRedirect(s, liveDns)` / `SystemDnsProbeSender` / `SystemDnsProbeAttemptWindow` | the proof above (fresh `.idnet` names, 250 ms attempt window, re-issued within the 2 s budget) and its scripted sender (the seam forwards through `Engine`); sets `DnsRedirectProven`, throws the layer word on a miss |
 | `MacPlatform.DnsRedirectUsesSystemResolver`, `DnsOverrideStatePath` (`dns-override.json`), `ReapplyDnsOverride`, `DetectSystemDns`, `RecordedPreviousDns`, `IsDnsOverrideMarker` | the platform glue: the state path every caller shares, the network-change re-apply, and the truthful `system`-alias answer |
 
 # Verification
