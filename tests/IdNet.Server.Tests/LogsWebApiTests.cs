@@ -150,22 +150,47 @@ public class LogsWebApiTests : IAsyncLifetime
         ServerLog.Initialize(_dataDir);
         var mark = Guid.NewGuid().ToString("N")[..8];
 
-        // A line only in the store (seeded before any live logging so nothing else touches today)...
-        WriteDayFile(DateTime.UtcNow.Date, Line(Ms(DateTime.UtcNow.AddSeconds(-30)), LogLevel.Info, $"fileonly-{mark}"));
-        // ... and one that lands in BOTH sources: the ring immediately, the store once the async writer flushes it.
-        ServerLog.Info($"dup-{mark}");
-        await WaitUntilAsync(() => ServerLog.Store!.Query(contains: $"dup-{mark}", maxEntries: 1).Count > 0); // poll through a fresh read until the async sink's insert is committed.
+        // #671: the file-only line is stamped inside the day the endpoint's default view windows from — its
+        // `DateTime.UtcNow.Date` read at request time — from that day's first second forward (the discipline
+        // Default_View_Serves_The_Newest_Window_And_Flags_Truncation already uses): a `now - 30 s` stamp fell on
+        // the previous UTC day for any run inside a day's first 30 s, and the view then legitimately excluded
+        // the row. A midnight straddle between seed and view moves that window the same way — so the sequence
+        // re-runs against the new day instead of asserting against a stale one. The dup line is logged exactly
+        // once: the ring keeps it across a retry, and the view's ring merge carries no window filter, so it
+        // still appears exactly once after the day moves.
+        bool dupCommitted = false;
+        while (true)
+        {
+            var today = DateTime.UtcNow.Date;
+            WriteDayFile(today, Line(Ms(today.AddSeconds(1)), LogLevel.Info, $"fileonly-{mark}")); // seeded before any live logging so nothing else touches today...
+            if (!dupCommitted)
+            {
+                ServerLog.Info($"dup-{mark}"); // ...and one that lands in BOTH sources: the ring immediately, the store once the async writer flushes it.
+                await WaitUntilAsync(() => ServerLog.Store!.Query(contains: $"dup-{mark}", maxEntries: 1).Count > 0); // poll through a fresh read until the async sink's insert is committed.
+                dupCommitted = true;
+            }
 
-        using var doc = await GetAsync("/api/logs");
-        Assert.False(doc.RootElement.GetProperty("truncated").GetBoolean()); // far below the newest-window cap.
-        var messages = Messages(doc);
-        Assert.Contains($"fileonly-{mark}", messages); // file source feeds the default view...
-        Assert.Equal(1, messages.Count(m => m == $"dup-{mark}")); // ...and ring+file copies of one line collapse to a single entry (exact ts+level+message key).
+            using var doc = await GetAsync("/api/logs");
+            var messages = Messages(doc);
+            if (!messages.Contains($"fileonly-{mark}"))
+            {
+                // The seeded day left the view's window: only a midnight straddle explains it — a missing row with
+                // the day still held would be a real regression, so fail there instead of spinning. Re-seed for the
+                // new day and re-query; the day moves at most once per pass and the test's timeout bounds any pass.
+                Assert.True(DateTime.UtcNow.Date > today, $"fileonly-{mark} missing from the default view without a midnight straddle since the {today:yyyy-MM-dd} seed");
+                continue;
+            }
 
-        // Wire shape pinned for tasks 06/07: canonical ms-UTC timestamp string + lowercase level token.
-        var dup = doc.RootElement.GetProperty("entries").EnumerateArray().Single(e => e.GetProperty("message").GetString() == $"dup-{mark}");
-        Assert.Matches(@"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$", dup.GetProperty("tsUtc").GetString());
-        Assert.Equal("info", dup.GetProperty("level").GetString());
+            Assert.False(doc.RootElement.GetProperty("truncated").GetBoolean()); // far below the newest-window cap.
+            Assert.Contains($"fileonly-{mark}", messages); // file source feeds the default view...
+            Assert.Equal(1, messages.Count(m => m == $"dup-{mark}")); // ...and ring+file copies of one line collapse to a single entry (exact ts+level+message key).
+
+            // Wire shape pinned for tasks 06/07: canonical ms-UTC timestamp string + lowercase level token.
+            var dup = doc.RootElement.GetProperty("entries").EnumerateArray().Single(e => e.GetProperty("message").GetString() == $"dup-{mark}");
+            Assert.Matches(@"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$", dup.GetProperty("tsUtc").GetString());
+            Assert.Equal("info", dup.GetProperty("level").GetString());
+            break;
+        }
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
