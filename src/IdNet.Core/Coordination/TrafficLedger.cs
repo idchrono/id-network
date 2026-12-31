@@ -5,9 +5,9 @@ namespace IdNet.Core.Coordination;
 
 /// <summary>Additive per-node byte ledger over EVERY frame the coordination server relays
 /// (plan sqlite-storage-and-server-dashboard task 07). Fed from both relay paths right next to the existing
-/// <c>AccountExitTraffic</c> call sites (<see cref="CoordinationServer"/> UDP loop + TCP data-link loop), so its exit
+/// <c>AccountExitTraffic</c> call sites (<see cref="UdpRelay"/> UDP loop + <see cref="DataLinkServer"/> data-link loop), so its exit
 /// subset reconciles with the Devices column while its totals additionally cover plain peer-to-peer relay. The
-/// existing <c>_exitTraffic</c> accounting stays untouched — this is a parallel tap, not a replacement.<para/>
+/// existing <c>ExitTraffic</c> accounting stays untouched — this is a parallel tap, not a replacement.<para/>
 /// Hot-path contract (<see cref="Tap"/>, runs once per successfully relayed frame): zero allocations and no locks —
 /// only Interlocked/volatile operations. To keep that promise it does NOT read the member table: membership and the
 /// gateway flag ride as volatile mirrors updated synchronously (under the very same gate that mutates the table) via
