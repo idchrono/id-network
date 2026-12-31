@@ -17,6 +17,9 @@
 //   IDNET_UI_DEMO_BACKUPS=none      no archive yet
 //   IDNET_UI_DEMO_BACKUPS=unavailable  the configured backup dir is gone (unmounted disk) — the Backups page shows
 //                                      the "backup directory unavailable" warn notice above its form (#412)
+//   IDNET_UI_DEMO_BACKUPS=encrypted  the opt-in passphrase encryption is on (spec #638) — the Backups card's
+//                                      encryption toggle renders seeded on with the create-only passphrase field,
+//                                      and the seeded archives carry the sealed .tar.gz.idnetenc shape
 // Spec #236 task 04 adds the settings-card states:
 //   IDNET_UI_DEMO_BIND=restart      a saved 0.0.0.0 under a loopback socket — the bind section shows the restart notice
 //   IDNET_UI_DEMO_BIND=failed       a saved 192.0.2.1 the host could not bind — loopback serving, the card shows the bind-failed notice (spec #409)
@@ -187,13 +190,22 @@ export function route(s: DemoState, method: string, url: URL, b: Body): Reply {
         case "GET backups":
             return [200, s.backups];
         case "POST backups": {
-            const backup = { fileName: `idnet-backup-${new Date().toISOString().replace(/[-:]/g, "").slice(0, 15)}.zip`, createdAtUtc: new Date().toISOString(), sizeBytes: 51_234, sha256: hex(32) };
+            // spec #638: the create request may carry the passphrase (the web UI's field) — the demo never
+            // validates, stores or echoes it; the archive name carries the format like the real server's.
+            const enc = s.backups.config.encryption?.enabled === true;
+            const backup = { fileName: `idnet-backup-${new Date().toISOString().replace(/[-:]/g, "").slice(0, 15)}${enc ? ".tar.gz.idnetenc" : ".zip"}`, createdAtUtc: new Date().toISOString(), sizeBytes: 51_234, sha256: hex(32), encrypted: enc };
             s.backups = { ...s.backups, backups: [backup, ...s.backups.backups] };
             return [201, { backup }];
         }
-        case "PATCH backups/config":
-            s.backups = { ...s.backups, config: { ...s.backups.config, ...(b as Partial<BackupConfig>) } };
+        case "PATCH backups/config": {
+            const patch = b as Partial<BackupConfig>;
+            const config: BackupConfig = { ...s.backups.config, ...patch };
+            // spec #638: the encryption block merges partials (the card diffs { enabled } / { iterations })
+            if (patch.encryption !== undefined)
+                config.encryption = { ...(s.backups.config.encryption ?? { enabled: false, iterations: 600000 }), ...patch.encryption };
+            s.backups = { ...s.backups, config };
             return [200, s.backups.config];
+        }
         case "GET backups/:id": // the archive link (?token=) — a stub body, not a real zip
             return [200, `demo backup archive ${a}\n`, "application/octet-stream"];
         case "DELETE backups/:id":
@@ -330,7 +342,7 @@ export default function demoPlugin(): Plugin {
         devices: envSwitch("IDNET_UI_DEMO_DEVICES", ["full", "none"] as const, "full"),
         security: envSwitch("IDNET_UI_DEMO_SECURITY", ["off", "pending", "on"] as const, "off"),
         logs: envSwitch("IDNET_UI_DEMO_LOGS", ["full", "none"] as const, "full"),
-        backups: envSwitch("IDNET_UI_DEMO_BACKUPS", ["full", "none", "unavailable"] as const, "full"),
+        backups: envSwitch("IDNET_UI_DEMO_BACKUPS", ["full", "none", "unavailable", "encrypted"] as const, "full"),
         bind: envSwitch("IDNET_UI_DEMO_BIND", ["clean", "restart", "failed"] as const, "clean"),
         trustProxy: envSwitch("IDNET_UI_DEMO_TRUST", ["settings", "env"] as const, "settings"),
         temp: envSwitch("IDNET_UI_DEMO_TEMP", ["full", "none"] as const, "full"),

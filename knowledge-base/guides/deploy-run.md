@@ -4,7 +4,7 @@ title: Deploy and run
 description: 'End-to-end deployment: server install (INSTALL.md one-liner or install-service by hand), the GitHub Actions release (the official update feed — the only update source; the one-time manifest-key and APK release keystore mint), VPS hardening, client join, verification, revocation, transport and log-level choice, backups, update/rollback (the server updates itself from the web UI), and the one-time move to GitHub-only updates.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-30T18:25:30+04:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-31T06:37:46+05:00 }
 ---
 
 # Deploy and run
@@ -379,17 +379,33 @@ supported alternative or addition
   removal note covers the upgrade). Trusted proxies are set per deploy with repeatable
   `idnet-server install-service --trust-proxy <IP|CIDR>` — on a `--force` unit rewrite they land in one
   `Environment=IDNET_WEB_TRUST_PROXY=…` line (the runtime list is edited live on the Web UI `server access` card).
-- **Backups** are a server feature in the web UI (schedule/retention, Create now, Download) — the archive is a
-  full credential dump of `/var/lib/idnet` (0600, sha-256 in the listing) except deliberate exclusions: the backup
-  directory itself, root-level `security.json` (the TOTP secret; restoring brings the web admin up with 2FA OFF —
-  re-enroll via the Security tab or `--web-totp-reset`), the root-level `tls/` directory (leftover keys from the
-  removed built-in TLS feature), the root-level `bundle-extract/` directory (a regenerable single-file payload extract
-  cache, never a credential), any stray `*.tmp` file at
+- **Backups** are a server feature in the web UI (schedule/retention, **opt-in passphrase encryption**, Create now,
+  Download) — the archive is a full credential dump of `/var/lib/idnet` (0600, sha-256 in the listing) except
+  deliberate exclusions: the backup directory itself, root-level `security.json` (the TOTP secret; restoring brings
+  the web admin up with 2FA OFF — re-enroll via the Security tab or `--web-totp-reset`), the root-level `tls/`
+  directory (leftover keys from the removed built-in TLS feature), the root-level `bundle-extract/` directory (a
+  regenerable single-file payload extract cache, never a credential), any stray `*.tmp` file at
   any depth (the stores write atomically via tmp+rename, so a leftover is never the live copy), and the live SQLite
   store `idnet.db*` (logs + traffic/host metrics; a hot WAL database cannot be archived consistently), so a restored
-  node comes up with **empty logs and empty dashboard history**. Restore it with
-  `sudo idnet-server restore idnet-backup-….tar.gz` on the host (stop → safety-copy the data dir to
-  `/var/lib/idnet.pre-restore-<stamp>` → extract → fix ownership → start).
+  node comes up with **empty logs and empty dashboard history**.
+  **Opt-in passphrase encryption:** the Backups card's "encrypt new archives with a passphrase" toggle seals every new
+  archive as `idnet-backup-….tar.gz.idnetenc` — a 57-byte header (magic `IDNETENC`, format version, KDF iterations,
+  32-byte salt, 12-byte nonce) over 64 KiB ChaCha20-Poly1305 chunks (AAD = chunk index, authenticated end marker;
+  truncation or reordering fails authentication), keyed by PBKDF2-HMAC-SHA256 (floor 600 000 iterations — the OWASP
+  2023 baseline; the config refuses less) over the passphrase + the archive's salt. The passphrase rides the create
+  request's field or the `IDNET_BACKUP_PASSPHRASE` env var (the request's field wins when both are supplied; env is
+  read per run) — never argv, never logged, never persisted (the setting carries only `encryption.enabled` +
+  `encryption.iterations`); with encryption on and no passphrase supplied the run refuses **before any write**
+  (`POST /api/backups` → 400), and scheduled runs live on the env var. Plaintext archives stay valid byte-for-byte
+  as before.
+  **Restore** — manual, as always. A plaintext archive: `sudo idnet-server restore idnet-backup-….tar.gz` on the host
+  (stop → safety-copy the data dir to `/var/lib/idnet.pre-restore-<stamp>` → extract → fix ownership → start). A
+  sealed archive must be **decrypted with the passphrase first** — `idnet-server restore` consumes a plaintext
+  `.tar.gz` (a sealed file fails its read-only `tar -tzf` probe) — via the server's own reader
+  (`EncryptedBackupArchive.CreateReader`, `src/IdNet.Server/Backup/EncryptedBackupArchive.cs`; the format is
+  versioned and pinned by the round-trip test), then restore the decrypted tar.gz as above. **An encrypted archive is
+  only as recoverable as its passphrase**: a lost passphrase makes the archive unrecoverable — there is no recovery
+  path, by design.
 - **Update** = the Maintenance page's **Server updates** card: the server checks the official feed at
   start and every ~6 h (or on **check now**), and **Update** downloads the release, verifies it against the
   release-key-signed manifest, replaces the binary and exits in order — systemd's `Restart=always` starts the new
@@ -527,8 +543,9 @@ IK session ([PROTOCOL.md](../core/PROTOCOL.md#session-layer-client--server)); th
   so restoring a backup keeps every config working.
 - **Losing the key** (data dir lost without a backup) = every device needs a new config. **A stolen key** lets the
   thief pose as the server to clients: restore from a trusted state or delete the file (a new key is minted), then
-  reissue every config. Treat backups as secret — they contain this key
-  ([residual risks](../core/security-and-limitations.md#residual-risks-of-the-session-layer)).
+  reissue every config. Treat backups as secret — they contain this key (or seal them with the opt-in passphrase
+  encryption, above: a sealed archive stays unreadable without the passphrase, and a lost passphrase makes it
+  unrecoverable) ([residual risks](../core/security-and-limitations.md#residual-risks-of-the-session-layer)).
 - **No key flags.** `--psk-file` / `--psk-hex` and the old network-secret file are removed: as the first argument
   the server rejects them as unknown options (exit 2); later on a command line the server does not validate flags, so
   an old unit line would start and ignore them — re-run `idnet-server install-service` to rewrite the unit. The
@@ -569,7 +586,9 @@ client would never find a new build. The move is therefore **one ordered, one-ti
    The rewritten unit runs as **root** with `ReadWritePaths=` for the binary's directory, and `--force` re-owns the
    data dir (`chown -R root:root`) before writing it, so a host that ran as `idnet` keeps reading its 0600 state; a
    backup dir configured outside the data dir (the `directory` in `<data>/backups.json`) is re-owned too, but never
-   recursively — only the dir itself and the `idnet-backup-*.tar.gz` archives directly in it — so backups keep writing;
+   recursively — only the dir itself and the `idnet-backup-*.tar.gz` archives directly in it (the glob is the
+   plaintext shape — sealed `….tar.gz.idnetenc` archives in an external dir are not re-owned; a known follow-up gap)
+   — so backups keep writing;
    a backup dir that contains the data dir (or a filesystem root) is skipped with a note ([install and update](../features/client-updates/install-service.md#server-install--update)). From then on the
    **Server updates** card installs new releases. An old deploy command's `--dl` / `--no-dl` / `--dl-dir` are
    accepted with a warning.

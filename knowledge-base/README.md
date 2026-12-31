@@ -51,7 +51,7 @@ src/IdNet.Core/                  # shared library: protocol, crypto, mesh engine
 src/IdNet.Server/                # -> idnet-server: coordination + relay + embedded web UI + embedded mesh node (the built-in internet exit; effective once approved in Devices) (Linux, loopback-by-default web)
   Program.cs ServerCli.cs EmbeddedServerNode.cs SecurityService.cs Net/ServerNodeIface.cs Net/PublicAddress.cs # SecurityService: web-admin TOTP lifecycle, session store, login lockout; ServerCli: pure `--web-port` parser (default 8787) extracted from Program.cs
  Logging/       ServerLog.cs       # server log facade: live ring + SqliteLogStore
-  Backup/        BackupService.cs TarGz.cs
+  Backup/        BackupService.cs TarGz.cs EncryptedBackupArchive.cs # the opt-in passphrase encryption: the sealed .tar.gz.idnetenc format — header (magic IDNETENC/version/iterations/salt/nonce) + 64 KiB ChaCha20-Poly1305 chunks (AAD = chunk index) + authenticated end marker, PBKDF2-HMAC-SHA256 key (floor 600 000)
   Maintenance/ TempFilesService.cs # the server's declared debris classes (backup .part, data-dir *.tmp) behind GET /api/temp + POST /api/temp/clean; DirectoryOverlap.cs — the rule between the data and backup dirs
   Updates/ ServerUpdateService.cs # the server's own self-update: check of the official feed for server-linux-*, verified download, SelfReplace, ordered shutdown into systemd's restart
   Metrics/       TrafficPersister.cs HostMetrics.cs HostMetricsReporter.cs   # 60 s ledger→traffic_monthly flushes + whole-host /proc sampling

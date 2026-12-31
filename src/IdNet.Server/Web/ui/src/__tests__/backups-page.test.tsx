@@ -50,21 +50,24 @@ const errorLine = (): string => backupsCard().querySelector(".btns .error")?.tex
  *  every other route to fakeServer's fetch. Each GET answers a fresh JSON round-trip — like fetch()+JSON.parse, a new
  *  object per response, so the page sees refreshes exactly as it does against the real server. createConflict makes
  *  POST answer the endpoint's 409 {error:"a backup is already running"} — the single-flight gate an operator hits by
- *  clicking while a backup runs. */
-function armBackups(fetchMock: ReturnType<typeof vi.fn>, opts: { createConflict?: boolean } = {}): { set(payload: BackupsResponse): void } {
+ *  clicking while a backup runs. `creates` records every POST /api/backups body (spec #638: the passphrase rides it). */
+function armBackups(fetchMock: ReturnType<typeof vi.fn>, opts: { createConflict?: boolean } = {}): { set(payload: BackupsResponse): void; creates: (string | undefined)[] } {
     let payload = PAYLOAD_1;
+    const creates: (string | undefined)[] = [];
     const ok = (obj: unknown) => ({ status: 200, ok: true, statusText: "OK", json: async () => obj });
     const wrapper = vi.fn(async (path: string | URL, init?: RequestInit): Promise<unknown> => {
         const p = String(path);
-        if (p === "/api/backups" && init?.method === "POST")
+        if (p === "/api/backups" && init?.method === "POST") {
+            creates.push(init.body === undefined ? undefined : String(init.body));
             return opts.createConflict
                 ? { status: 409, ok: false, statusText: "Conflict", json: async () => ({ error: "a backup is already running" }) }
                 : ok({ backup: SECOND }); // CreateBackupResult — what POST /api/backups answers
+        }
         if (p === "/api/backups" && !init?.method) return ok(JSON.parse(JSON.stringify(payload)));
         return fetchMock(path, init);
     });
     vi.stubGlobal("fetch", wrapper);
-    return { set: (p) => { payload = p; } };
+    return { set: (p) => { payload = p; }, creates };
 }
 
 describe("backups page form", () => {
@@ -286,5 +289,88 @@ describe("the credential-dump warning is said once (plan #103)", () => {
         const body = document.body.textContent!;
         expect(body.match(/credential dump/g)!.length).toBe(1); // the intro's sentence — the tooltips no longer echo it
         expect(body.match(/as a secret/g)!.length).toBe(1);
+    });
+});
+
+// Spec #638 — the opt-in passphrase encryption on the Backups card: the settings form's toggle (saved via the
+// PATCH diff) + the create-only passphrase field (rides the POST body, never saved, never seeded, cleared on use).
+describe("backups encryption (spec #638)", () => {
+    const ENCRYPTED_PAYLOAD = (enabled: boolean): BackupsResponse => ({
+        config: { enabled: false, intervalHours: 24, keep: 7, directory: "", encryption: { enabled, iterations: 600000 } },
+        running: false,
+        backups: [FIRST],
+    });
+
+    it("the encryption toggle is a ui/Switch and flipping it puts encryption.enabled into the PATCH", async () => {
+        const { fetchMock } = await renderAuthed();
+        const srv = armBackups(fetchMock);
+        await openTab("Maintenance");
+        await waitFor(() => expect(fieldInput("interval (hours)").value).toBe("24")); // the mount GET landed
+
+        const sw = document.querySelector<HTMLElement>("#backups-encryption")!;
+        expect(sw.tagName).toBe("BUTTON");
+        expect(sw.getAttribute("role")).toBe("switch");
+        expect(sw.getAttribute("aria-checked")).toBe("false"); // PAYLOAD_1.config carries no encryption block — reads off
+        fireEvent.click(sw);
+        expect(sw.getAttribute("aria-checked")).toBe("true");
+
+        srv.set(ENCRYPTED_PAYLOAD(true)); // a real server stores the PATCH
+        fireEvent.click(pageButton("save settings")!);
+        await settle();
+
+        const patch = fetchMock.mock.calls.find(([p, init]) => String(p) === "/api/backups/config" && (init as RequestInit | undefined)?.method === "PATCH");
+        expect(JSON.parse(String((patch![1] as RequestInit).body))).toEqual({ encryption: { enabled: true } }); // only the flipped field rides
+    });
+
+    it("the passphrase field shows while encryption is on, rides the create request only and is never saved", async () => {
+        const { fetchMock } = await renderAuthed();
+        const srv = armBackups(fetchMock);
+        await openTab("Maintenance");
+        await waitFor(() => expect(fieldInput("interval (hours)").value).toBe("24"));
+
+        expect(document.querySelector("#backups-passphrase")).toBeNull(); // encryption off (the default payload) — no field
+        fireEvent.click(document.querySelector("#backups-encryption")!); // the toggle on → the field appears
+        const field = document.querySelector<HTMLInputElement>("#backups-passphrase");
+        if (!field) throw new Error("the passphrase field did not appear with the toggle");
+        expect(field.type).toBe("password");
+        fireEvent.change(field, { target: { value: "s3cret-passphrase" } });
+
+        // "save settings" never carries the passphrase — the settings PATCH has no such field at all
+        srv.set(ENCRYPTED_PAYLOAD(true));
+        fireEvent.click(pageButton("save settings")!);
+        await settle();
+        const patch = fetchMock.mock.calls.find(([p, init]) => String(p) === "/api/backups/config" && (init as RequestInit | undefined)?.method === "PATCH");
+        expect(String((patch![1] as RequestInit).body)).not.toContain("s3cret-passphrase");
+        expect(JSON.parse(String((patch![1] as RequestInit).body))).toEqual({ encryption: { enabled: true } });
+
+        // "create now" rides it in the POST body — and the field is single use: cleared once the archive lands
+        fireEvent.click(createBtn());
+        await settle();
+        expect(srv.creates).toHaveLength(1);
+        expect(JSON.parse(String(srv.creates[0]))).toEqual({ passphrase: "s3cret-passphrase" });
+        expect(field.value).toBe("");
+    });
+
+    it("create now with the toggle on but an empty passphrase sends no body — the server's env seam or its 400 decides", async () => {
+        const { fetchMock } = await renderAuthed();
+        const srv = armBackups(fetchMock);
+        await openTab("Maintenance");
+        await waitFor(() => expect(fieldInput("interval (hours)").value).toBe("24"));
+
+        fireEvent.click(document.querySelector("#backups-encryption")!);
+        fireEvent.click(createBtn());
+        await settle();
+
+        expect(srv.creates).toHaveLength(1);
+        expect(srv.creates[0]).toBeUndefined(); // no body — the IDNET_BACKUP_PASSPHRASE seam (or the 400) answers server-side
+    });
+
+    it("a payload with the encryption block on seeds the toggle on and the field visible", async () => {
+        await renderAuthed({ "/api/backups": ENCRYPTED_PAYLOAD(true) });
+        await openTab("Maintenance");
+        await waitFor(() => expect(fieldInput("interval (hours)").value).toBe("24"));
+
+        expect(document.querySelector("#backups-encryption")!.getAttribute("aria-checked")).toBe("true");
+        expect(document.querySelector<HTMLInputElement>("#backups-passphrase")).not.toBeNull();
     });
 });

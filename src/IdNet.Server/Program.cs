@@ -39,6 +39,8 @@ const string Usage = """
 
         Service installs and manual runs are env-driven too: IDNET_TCP_PORT, IDNET_UDP_PORT (7443), IDNET_DATA_DIR,
         IDNET_WEB (0/1), IDNET_WEB_PORT (8787), IDNET_WEB_TOKEN (the admin code override — env only, argv never),
+        IDNET_BACKUP_PASSPHRASE (the opt-in backup-encryption passphrase — env only, argv never, never logged; the
+        web ui's Backups-card create field is the other channel, and a request's field wins when both are supplied),
         IDNET_WEB_TRUST_PROXY (comma-separated IP/CIDR list: run behind a reverse proxy (e.g. Nginx Proxy Manager)? Its
         X-Forwarded-For / X-Forwarded-Proto headers are trusted ONLY when the request's TCP peer matches this list —
         login lockout and join-link URLs then key on the REAL client address; headers from peers outside the list are
