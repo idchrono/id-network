@@ -262,7 +262,7 @@ public sealed class ServiceStartRoutingDrainTests : IDisposable
         public void CleanupRouting() => Record("cleanup-routing");
         public ITun CreateTun() { Record("create-tun"); throw new PlatformNotSupportedException("a service-start drain test never opens a TUN"); }
 
-        public void ConfigureInterface(string iface, IPAddress ip, string subnet) => throw new PlatformNotSupportedException();
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null) => throw new PlatformNotSupportedException();
         public void SetupFullTunnel(TunnelRouting routing) => throw new PlatformNotSupportedException();
         public void TeardownFullTunnel(TunnelRouting routing) { }
         public string? ExitNodeUnsupported => "test platform";
@@ -300,7 +300,7 @@ public sealed class ServiceStartRoutingDrainTests : IDisposable
         public bool Remove() { Record("guard-remove"); return true; }
         public bool GuardInstalled { get; private set; }
 
-        public void ConfigureInterface(string iface, IPAddress ip, string subnet) => throw new PlatformNotSupportedException();
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null) => throw new PlatformNotSupportedException();
         public void SetupFullTunnel(TunnelRouting routing) => throw new PlatformNotSupportedException();
         public void TeardownFullTunnel(TunnelRouting routing) { }
         public string? ExitNodeUnsupported => "test platform";

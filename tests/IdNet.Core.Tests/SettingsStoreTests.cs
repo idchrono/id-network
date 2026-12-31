@@ -262,6 +262,39 @@ public class SettingsStoreTests
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void Built_In_Tls_Keys_Round_Trip_As_A_Boolean_And_Two_Path_Strings()
+    {
+        // Spec #640: the built-in admin TLS settings — `tls.enabled` (a JSON boolean, restart-applied like webHost)
+        // and the two PEM path keys. The exact names + JSON types are the contract between "saved" and "effective
+        // after restart", pinned here like the #236 keys above.
+        Assert.Equal("tls.enabled", SettingsStore.TlsEnabledKey);
+        Assert.Equal("tls.certPath", SettingsStore.TlsCertPathKey);
+        Assert.Equal("tls.keyPath", SettingsStore.TlsKeyPathKey);
+
+        var path = TempPath();
+        var first = SettingsStore.Open(path);
+        first.Set(SettingsStore.TlsEnabledKey, true);
+        first.Set(SettingsStore.TlsCertPathKey, "/etc/idnet/admin.crt");
+        first.Set(SettingsStore.TlsKeyPathKey, "/etc/idnet/admin.key");
+
+        using (var doc = JsonDocument.Parse(File.ReadAllText(path)))
+        {
+            var s = doc.RootElement.GetProperty("settings");
+            Assert.Equal(JsonValueKind.True, s.GetProperty("tls.enabled").ValueKind); // a boolean, not a string token
+            Assert.Equal("/etc/idnet/admin.crt", s.GetProperty("tls.certPath").GetString());
+            Assert.Equal("/etc/idnet/admin.key", s.GetProperty("tls.keyPath").GetString());
+        }
+
+        var second = SettingsStore.Open(path);
+        Assert.True(second.Get(SettingsStore.TlsEnabledKey, false));
+        Assert.Equal("/etc/idnet/admin.crt", second.Get<string?>(SettingsStore.TlsCertPathKey, null));
+        Assert.Equal("/etc/idnet/admin.key", second.Get<string?>(SettingsStore.TlsKeyPathKey, null));
+
+        // Absent reads as off — the default the fail-closed startup validation hangs off (today's plain-http behavior).
+        Assert.False(SettingsStore.Open(TempPath()).Get(SettingsStore.TlsEnabledKey, false));
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Retired_Downloads_Keys_Are_Forgotten_And_Dropped_On_The_Next_Save()
     {
         // Spec #461: the server no longer hosts client downloads — a settings.json written before keeps downloadsEnabled /

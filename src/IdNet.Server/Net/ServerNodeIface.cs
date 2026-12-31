@@ -14,7 +14,8 @@ public static class ServerNodeIface
     /// the server's Registered reply (today always the default network's 100.64.0.0/16). TUN is layer-3, so one route
     /// for the whole subnet — no ARP. Delegates to <see cref="NetConfig.ConfigureInterface"/> — the exact contract
     /// (addr add / link set up mtu / route replace) — so the client and the server node apply host shape through
-    /// one code path.</summary>
-    public static void Configure(string iface, IPAddress ip, string subnet = "100.64.0.0/16") =>
-        NetConfig.ConfigureInterface(iface, ip, subnet);
+    /// one code path. <paramref name="ipv6"/> / <paramref name="subnetIpv6"/> (spec #639) carry the node's /128
+    /// overlay IPv6 and the network's UULA /48 — null against an old server: the v4 shape stands, byte-identical.</summary>
+    public static void Configure(string iface, IPAddress ip, string subnet = "100.64.0.0/16", IPAddress? ipv6 = null, string? subnetIpv6 = null) =>
+        NetConfig.ConfigureInterface(iface, ip, subnet, ipv6: ipv6, subnetIpv6: subnetIpv6);
 }

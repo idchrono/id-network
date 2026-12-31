@@ -295,7 +295,7 @@ public sealed class FullTunnelEngineTests
         public TunnelState? EstablishedWhile { get; set; }
         private int _fired;
 
-        public override void ConfigureInterface(string iface, IPAddress ip, string subnet)
+        public override void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null)
         {
             base.ConfigureInterface(iface, ip, subnet);
             if (Interlocked.Exchange(ref _fired, 1) == 0)
@@ -828,7 +828,7 @@ public sealed class FullTunnelEngineTests
         engine.LocalExitStatePath = localExitState; // never the real client state dir
         engine.SocketMarkEscapes = true;            // no DoH provider host routes: every add-direct/add-tunnel below is the router's
         engine.ProviderHostResolver = _ => [IPAddress.Parse("203.0.113.53")];
-        engine.DohClientFactory = (url, pins, diag) => new DohClient(url, TimeSpan.FromSeconds(2), 0, false, diag, new FakeProvider(), pinnedAddresses: pins);
+        engine.DohClientFactory = (url, pins, diag) => DohTestSupport.CreateWithHandler(url, TimeSpan.FromSeconds(2), 0, false, diag, new FakeProvider(), pinnedAddresses: pins);
         return engine;
     }
 
@@ -978,7 +978,7 @@ public sealed class FullTunnelEngineTests
 
         public string Name => "recording";
         public ITun CreateTun() { Log("create-tun"); return LoopbackTun.CreatePair().A; }
-        public virtual void ConfigureInterface(string iface, IPAddress ip, string subnet) => Log($"configure-interface {ip}");
+        public virtual void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null) => Log($"configure-interface {ip}");
         public void SetupFullTunnel(TunnelRouting r)
         {
             LastRouting = r;

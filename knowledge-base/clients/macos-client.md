@@ -38,8 +38,8 @@ shared host.
 | member | macOS |
 |---|---|
 | `CreateTun()` | `MacTun` — a `utun` unit on the built-in kernel control socket (see below) |
-| `ConfigureInterface` | `ifconfig utunN inet <ip> <netmask>`, `mtu 1400`, `up` (the connected subnet route falls out of the address) |
-| `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape route (see below) — runs on every full-tunnel connect (every consumer session is one) |
+| `ConfigureInterface` | `ifconfig utunN inet <ip> <netmask>`, `mtu 1400`, `up` (the connected subnet route falls out of the address); a dual-stack session adds `inet6 <v6> prefixlen 128` + the network's /48 mesh route through the utun's own v6 address (see [Routing](#routing-macnetconfig)) |
+| `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape route (see below), plus the `::/1` + `8000::/1` v6 twin on a dual-stack session — runs on every full-tunnel connect (every consumer session is one) |
 | `RefreshControlEscape` / `WatchNetworkChanges` | the healing pair: re-carve the escape route off the CURRENT physical gateway before every control re-dial (reads `route -n get default` — never the /1-poisoned server lookup; no-op unless a full-tunnel escape stands); `SCNetworkReachability` watch on a background run-loop → raw events, the HOST debounces + force-reconnects (see [full tunnel](../features/exit-routing/full-tunnel.md)). Each event first calls `ReapplyDnsOverride()` — the DNS override moves to the service that now carries the default route, and the old one gets its servers back — before the host reacts. The watch **names its own state in the log**: Info `network watch: SCNetworkReachability scheduled on 0.0.0.0 — a network change re-dials the control link` once the reachability is scheduled, and a Warn carrying the dead-link tail on every path that leaves it without a callback — the `TryStart` catch and the run-loop catch name the exception (`network watch: could not start (<exception type>: <message>) — network changes are noticed only by the dead-link deadline` and `network watch: run loop failed (<exception type>: <message>) — …`), the two scheduling refusals name the refused call (`network watch: SCNetworkReachabilitySetCallback refused — …` and `network watch: SCNetworkReachabilityScheduleWithRunLoop refused — …`) — so the fallback to the 60 s dead-link deadline is visible in `/var/log/idnet-client-mac.err.log` and the web UI's Logs page instead of silent; both frameworks load by their absolute `/System/Library/Frameworks/…` path ([Known pitfalls](#known-pitfalls)) |
 | `SetupDnsRedirect` / `TeardownDnsRedirect` / `DnsRedirectUsesSystemResolver` | the **active network service's DNS override** (`MacDnsOverride`, `true` for `DnsRedirectUsesSystemResolver`): while a forwarding session runs (DNS egress is fixed, so every non-exit session is one), the resolver holds loopback `:53` (`MacResolverBind`) and the service's server list points at it, snapshotted to `dns-override.json` and restored on teardown; no `/etc/pf.conf` write, no pf rule (see below). `SetupDnsRedirectWithPlainEscape` is the same install — the plain-escape pf pair is retired with the `rdr` |
 | `ExitNodeUnsupported` | **null — supported**: `SetupExitNodeNat` loads the `PfNat` rules into `com.apple/000.idnet-nat` (overlay space NATed out the WAN + ip forwarding on) — see [macOS exit-node NAT](../features/exit-routing/pf-nat.md) |
@@ -102,13 +102,22 @@ command lists exposed as pure builders so they are asserted off-macOS in `MacNet
 
 - **Split (default):** `ifconfig utunN inet <ip> <netmask>`, `ifconfig utunN mtu 1400`, `ifconfig utunN up`. The
   connected subnet route is created by `ifconfig` itself — macOS 26's rewritten `route(8)` no longer resolves
-  interface names as gateways, so no explicit `route add` is issued.
+  interface names as gateways, so no explicit `route add` is issued. The session is **dual-stack**: utun carries both
+  families, so the node's /128 overlay IPv6 rides the same `ifconfig` family (`ifconfig utunN inet6 <v6> prefixlen
+  128`) and — a /128 creating no connected route of its own — the network's UULA /48 gets an explicit mesh route
+  through the utun's own v6 address (`route -inet6 add -net <subnet-v6> <v6>`, the macOS 26 gateway rule), preceded by
+  a quiet `route -inet6 delete` that converges over a previous session's row. Against an older (v4-only) server both
+  steps are skipped and the v4 shape is byte-identical ([overlay addressing](../core/architecture.md#overlay-addressing)).
 - **Full tunnel:** macOS has no `fwmark`/`SO_MARK` (Linux's loop-avoidance), so full tunnel is the classic
   **/1 default split** — `route add -net 0.0.0.0/1 <overlayIp>` + `route add -net 128.0.0.0/1 <overlayIp>` (all of
   IPv4, without touching the real default route) — plus a per-server escape route `route add -host <server_ip>
   <physical-gateway>` (resolved first via `route -n get -inet <server_ip>`; its output is indented —
   `    gateway: …` — so lines are trimmed before matching), so idnet's own control/data traffic escapes instead of
-  looping back into the tunnel. The routing table's local rows (the leading `local` run in `routing.json`)
+  looping back into the tunnel. The dual-stack session grows the split's **v6 twin** — `route -inet6 add -net ::/1
+  <overlayIpv6>` + `route -inet6 add -net 8000::/1 <overlayIpv6>` through the utun's own v6 address (the same macOS 26
+  gateway rule) — with **no v6 LAN bypass and no v6 escape**: advertised LAN subnets stay v4 and the server is dialled
+  over v4, so there is nothing to carve back out. Teardown removes the two v6 halves beside their v4 twins (absent
+  reads as success — a v4-only session never installed them). The routing table's local rows (the leading `local` run in `routing.json`)
   become LAN bypass routes out the physical gateway,
   **except** CIDRs already covered by a directly-connected physical subnet: their connected route already beats the
   `/1` split by prefix length, and adding a gateway route for it on macOS 27 replaced the connected route with a

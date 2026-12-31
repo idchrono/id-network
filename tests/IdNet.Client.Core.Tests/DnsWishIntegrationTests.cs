@@ -34,7 +34,7 @@ public sealed class DnsWishIntegrationTests : IAsyncDisposable
 
         public string Name => "recording";
         public ITun CreateTun() { Log("create-tun"); return LoopbackTun.CreatePair().A; } // the engine owns (and disposes) its end
-        public void ConfigureInterface(string iface, IPAddress ip, string subnet) => Log($"configure-interface {ip}");
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null) => Log($"configure-interface {ip}");
         public void SetupFullTunnel(TunnelRouting r) => Log("setup-full-tunnel");
         public void TeardownFullTunnel(TunnelRouting r) => Log("teardown-full-tunnel");
         public string? ExitNodeUnsupported => "not needed in this test"; // never an exit node here — the NAT path stays off-limits

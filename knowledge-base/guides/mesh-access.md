@@ -4,7 +4,7 @@ title: Accessing mesh peers (SSH/RDP)
 description: 'How members reach each other directly — DNS names, overlay IPs (incl. the server''s own admin UI on its overlay IP), split vs full-tunnel behavior. Every port to every peer is open: the sender-side allow/block rule layer and the port-forward relay are gone.'
 tags: [usage, ssh, dns]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T07:06:29+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T06:41:11+05:00 }
 ---
 
 # Accessing mesh peers
@@ -33,7 +33,8 @@ flag to disable it; it is the server's ONE mesh member — renamed from `exit-no
 that same identity — it always advertises the gateway claim and is the mesh's **built-in internet exit** once
 approved in Devices). It holds an overlay IP and
 serves the **full admin UI there**: any connected member can open `http://<server-ip>:8787` (the same web port as on
-loopback). The token gate is identical to loopback: being inside the network buys reachability,
+loopback; the mesh listener stays plain HTTP even when the server's built-in TLS is enabled — its traffic rides the
+mesh's end-to-end encrypted sessions). The token gate is identical to loopback: being inside the network buys reachability,
 not authorization; every request still needs the admin code ([server.md](../server/server.md)). Revoking that device
 in the UI removes this access path while the server's own loopback UI keeps
 working either way.

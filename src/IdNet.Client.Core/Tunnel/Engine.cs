@@ -87,6 +87,7 @@ public sealed class Engine
         public Action<UpdateAnnouncement?>? UpdateHandler; // plan client-auto-update: the exact UpdateChanged delegate — unsubscribed on teardown
         public required DateTime StartedUtc;
         public IPAddress? ConfiguredIp;
+        public IPAddress? ConfiguredIpv6; // spec #639: the /128 overlay IPv6 the interface currently holds — the reassignment watch reconfigures when the server hands a new one
         public bool TornDown; // TeardownAsync can be reached twice (error path + finally); only the first counts — later callers wait on TeardownCompleted (issue #241)
         public Task? TeardownCompleted; // set together with TornDown under InstallLock: the owner's completion signal, awaited by every later caller
 
@@ -165,7 +166,7 @@ public sealed class Engine
         public LocalExitRouter? LocalExit;
 
         /// <summary>What the platform needs to install or remove this session's routing.</summary>
-        public TunnelRouting Routing => new(Tun.Name, ServerIp, ConfiguredIp, Params.LocalSubnets);
+        public TunnelRouting Routing => new(Tun.Name, ServerIp, ConfiguredIp, Params.LocalSubnets, Node.OverlayIpv6, Node.OverlaySubnetIpv6); // spec #639: the v6 halves ride the same record — null against an old server
     }
 
     /// <summary>What the session's loopback resolver is built as: zone-only (foreign names REFUSED) or DoH
@@ -482,6 +483,10 @@ public sealed class Engine
     public string? RequestedTransport => _ctx.Session is not null ? (_ctx.Session.Params.Transport == DataTransport.Tcp ? "tcp" : "udp") : null;
     public IPAddress? OverlayIp => _ctx.Session?.Node.OverlayIp;
     public string Subnet => _ctx.Session?.Node.OverlaySubnet ?? "100.64.0.0/16";
+    /// <summary>Spec #639: the live session's /128 overlay IPv6 (null while idle or against an old v4-only server)
+    /// and the joined network's UULA /48 CIDR — the dual-stack halves the web state and the Android responder read.</summary>
+    public IPAddress? OverlayIpv6 => _ctx.Session?.Node.OverlayIpv6;
+    public string? SubnetIpv6 => _ctx.Session?.Node.OverlaySubnetIpv6;
     /// <summary>The live session's TUN interface name — the leak guard's interface exemption is only known once a session
     /// exists, which is why the guard arms before the dial without it and refreshes at Connected (plan leak-guard-desktop).
     /// Null while idle.</summary>

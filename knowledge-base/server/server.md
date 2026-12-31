@@ -11,7 +11,7 @@ generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T14:05:00+05:00 }
 
 Runs on the VPS. Its jobs: keep the member directory, hand out overlay IPs, learn each node's public UDP endpoint, relay encrypted data-plane frames between members (the data plane is relay-first — the only bypass is the [LAN-direct lane](../core/PROTOCOL.md#lan-direct-data-plane): same-subnet members exchanging bare frames on their shared LAN, which this server never sees), and (via the host) run the web admin UI. It also runs ONE **embedded mesh node** (device `server`) — the admin UI's overlay host and the mesh's **built-in internet exit**: it advertises the gateway claim on every registration and forwards + MASQUERADEs full-tunnel members' traffic out this host, while the effective role stays `claim && approval` — the operator approves the `server` device record in Devices, and until then the node is a plain member. External `idnet-client-linux --exit-node` hosts remain supported exits alongside it. DNS is none of the server's business — each client resolves the `idnet.` zone itself ([client DNS modes](../features/system-dns/client-dns-modes.md)). Source: `src/IdNet.Core/Coordination/CoordinationServer.cs` — a façade over the collaborators `ServerContext` / `RegistryGate` / `UdpRelay` / `DataLinkServer` / `ControlConnectionHandler` (see [Structure](#structure)) — driven by the **`idnet-server`** binary (`src/IdNet.Server/Program.cs`).
 
-> **Single network (current):** the server hosts **exactly one** network — the implicit `default` (`100.64.0.0/16`; `<data>/networks.json` holds its id / name / subnet only). Network create/rename/delete are gone (`INetworkAdmin` deleted; `/api/networks*` answer 404/405), client routes are flat (`/api/clients`, [web-api-contract.md](web-api-contract.md)), and a `Register` naming anything but `default` is refused silently (log: `single-network server — network '…' is not hosted`). A `networks.json` in any other shape — e.g. one from before per-client keys that still carries the removed network-secret field, or extra created rows — loads and is **rewritten at boot** to the current single row, so no old secret stays on disk; a corrupt file is a startup error and is never overwritten. Everything below describes this one network's shape.
+> **Single network (current):** the server hosts **exactly one** network — the implicit `default` (`100.64.0.0/16` over IPv4 plus a random UULA /48 over IPv6; `<data>/networks.json` holds its id / name / subnet / ipv6Subnet). Network create/rename/delete are gone (`INetworkAdmin` deleted; `/api/networks*` answer 404/405), client routes are flat (`/api/clients`, [web-api-contract.md](web-api-contract.md)), and a `Register` naming anything but `default` is refused silently (log: `single-network server — network '…' is not hosted`). A `networks.json` in any other shape — e.g. one from before per-client keys that still carries the removed network-secret field, or extra created rows — loads and is **rewritten at boot** to the current single row, so no old secret stays on disk; a corrupt file is a startup error and is never overwritten. The /48 is the ONE field read back rather than rewritten: a persisted value wins forever (re-minting would move every device's v6 address across a restart), a file without it gets a fresh random one minted at boot, and a bad entry fails fast at startup like the v4 CIDR's. Everything below describes this one network's shape.
 
 > **Clients** are managed through the web UI (`--web-port`) and stored in `<data>/clients.json` (`ClientStore`, `Registry.cs` `IClientAdmin`): each record is a server-minted node key (fingerprint `nodeIdHex` + `pubKeyHex`, no secrets in the file). Every connection starts with a **Noise IK handshake** that proves the client's node key to the **server static key** (`<data>/server-key.json`, `ServerKeyStore`: minted on first boot with mode 0600, loaded on later boots, a corrupt file is a startup error — never silently re-minted, which would invalidate every config; its public half is logged at startup as `server key : <hex>` and stamped into every minted config as `serverPubHex`). Registration admits a recorded node only if the record exists, is not revoked, its pubkey is the proven key, and the handshake's timestamp is newer than the last accepted one or an unseen stamp inside its 5-minute past window (an already-accepted stamp is a replay); anything else closes the connection silently. There is no shared secret — each client's control, UDP and data-link traffic is sealed under its own session keys ([PROTOCOL.md](../core/PROTOCOL.md#session-layer-client--server)). **Every** join requires a record: an unrecorded keypair is refused. See [wire-protocol.md](../core/wire-protocol.md) and [web-api-contract.md](web-api-contract.md).
 
@@ -71,12 +71,12 @@ Everything else moved into Web UI settings persisted in `<data>/settings.json` �
 - **UDP** (data/relay + whoami): one `UdpRelay.UdpLoopAsync`.
 Both default to port `7443` in `idnet-server`; open both protocols in the firewall.
 - **Loop resilience**: the three fire-and-forget loops — the TCP `AcceptLoopAsync`, the UDP `UdpLoopAsync` and the presence reaper `PresenceReaperAsync` — end only on cancel/dispose (the `MeshNode.UdpReceiveLoopAsync` pattern). A transient fault (a socket error, a throwing host callback, a throwing event subscriber on one member's eviction) earns ONE throttled always-on Warn keyed `loop|accept` / `loop|udp-receive` / `loop|udp-body[|<node-id-8>]` / `loop|reaper[|<node-id-8>]` (the per-key throttle with the suppressed-count fold-in); the accept and UDP-receive loops then back off 100 ms and go on, and the reaper guards each member's eviction individually, so one fault skips that member and the sweep continues. A process-global **`task:`** channel exists: `UnobservedTaskLogging` (`src/IdNet.Core/Logging/UnobservedTaskLogging.cs`) subscribes ONCE at startup — server `Program.cs` (→ `ServerLog`) and client `ClientHost.RunAsync` (→ `AppLog`) — turning every faulted fire-and-forget task into exactly one `task: unobserved task fault — <type>: <message>` Warn before `SetObserved()`, instead of letting it vanish on the finalizer thread.
-- **Web admin** (optional, `--web-port [PORT]`, env `IDNET_WEB=1` + `IDNET_WEB_PORT`): Kestrel serving the SPA, REST + SSE and the token/2FA gate. The **bind address is a Web UI setting**: the primary listener binds `127.0.0.1` unless the `webHost` key in `<data>/settings.json` (written by the bind section of the overview **server access** panel, `GET/PUT /api/settings/bind`) names another IP literal; a Kestrel listener cannot rebind, so a saved value applies at the **next start** and the card reports `restartRequired`; a garbage value reads as unset (one Warn, loopback stands). `PUT` validates the address on save: beyond any loopback address and `0.0.0.0` it accepts `::` only where IPv6 is available, and any other address only when an interface of this host carries it and it is not the node's own overlay IP (the mesh listener serves that one) — anything else is a `400` leaving the store untouched. A saved non-loopback address the host can no longer bind at boot does not exit the process: one Error line `web bind: cannot listen on <ip>:<port> (<reason>) — serving the admin ui on 127.0.0.1; fix or clear the bind address on the server access card, then restart`, the primary listener falls back to `127.0.0.1` (banner, `ssh -L` hint and beyond-loopback Warn follow the effective host) and `GET /api/settings/bind` reports `bindError` while the saved value is still that failed address; only a failure of the loopback fallback itself (the port is taken) stays fatal (exit 1). Leaving loopback logs one startup Warn: the UI is plain HTTP, so put TLS in front (trust-proxy setting below). The server node's overlay IP is the second listener, and a wildcard primary bind covers it (no second socket — `WebServer.MainCovers`).
+- **Web admin** (optional, `--web-port [PORT]`, env `IDNET_WEB=1` + `IDNET_WEB_PORT`): Kestrel serving the SPA, REST + SSE and the token/2FA gate. The **bind address is a Web UI setting**: the primary listener binds `127.0.0.1` unless the `webHost` key in `<data>/settings.json` (written by the bind section of the overview **server access** panel, `GET/PUT /api/settings/bind`) names another IP literal; a Kestrel listener cannot rebind, so a saved value applies at the **next start** and the card reports `restartRequired`; a garbage value reads as unset (one Warn, loopback stands). `PUT` validates the address on save: beyond any loopback address and `0.0.0.0` it accepts `::` only where IPv6 is available, and any other address only when an interface of this host carries it and it is not the node's own overlay IP (the mesh listener serves that one) — anything else is a `400` leaving the store untouched. A saved non-loopback address the host can no longer bind at boot does not exit the process: one Error line `web bind: cannot listen on <ip>:<port> (<reason>) — serving the admin ui on 127.0.0.1; fix or clear the bind address on the server access card, then restart`, the primary listener falls back to `127.0.0.1` (banner, `ssh -L` hint and beyond-loopback Warn follow the effective host) and `GET /api/settings/bind` reports `bindError` while the saved value is still that failed address; only a failure of the loopback fallback itself (the port is taken) stays fatal (exit 1). Leaving loopback logs one startup Warn while the UI speaks plain HTTP — put TLS in front (the built-in TLS or a reverse proxy; trust-proxy setting below) — and an Info instead when the built-in TLS serves https. The **built-in TLS** (`tls.enabled` + `tls.certPath`/`tls.keyPath`, restart-applied like `webHost`, the Access page's transport security card, `GET/PUT /api/settings/tls`) makes the primary listener serve https on the same bind and port with the operator's own PEM pair — validated fail-closed at startup (missing/unparseable/expired → one Error naming the class, exit 1, never a plain-http fallback), a daily recheck Warns inside the 14-day expiry window, and the join link/admin origin follow the scheme natively; the mesh listener never takes it (it stays http — its traffic rides the mesh's end-to-end encrypted sessions). The server node's overlay IP is the second listener, and a wildcard primary bind covers it (no second socket — `WebServer.MainCovers`).
 - **No public downloads.** The server hosted client artifacts at `/downloads/*` on the web host (an index, `manifest.json`, `/{version}/{file}`) with an admin publish/rollback surface and announced that root to clients as their update source; all of it was removed — the routes, the catalog, `publish-release`, the public update source, the `Registered.Update` announcement and the per-deployment update-signing key. Clients update from the [official update feed](../features/client-updates/official-update-feed.md) (GitHub Releases) only. Every `/downloads/*` path now falls through to the static catch-all and answers `404`, and `/api/downloads/{**rest}` answers `404 "not found"` through an explicit map. The server updates **itself** from the same feed: the Maintenance page's **Server updates** card ([server self-update](../features/server-web-ui/server-self-update.md)).
 
 ### Settings persisted by the Web UI (`settings.json`)
 
-`<data>/settings.json` (`SettingsStore`, shared with the desktop clients — one versioned JSON doc, atomic 0600 saves, a corrupt file moved aside to `settings.json.corrupt` rather than bricking boot) carries the settings the Web UI edits; the server's other state keeps its own files (`clients.json`, `security.json`, `backups.json`, `replay-floor.json`, `web-token`). Keys: `logLevel`, plus the additions `webHost` (bind, **restart-applied** — validated on save against this host's addresses and the IPv6 availability, and a boot that cannot bind it falls back to loopback with a `bindError`), `publicIpPin`, `trustProxy[]` (all **live**). The retired downloads keys `downloadsEnabled`, `downloadsDir` and `publicDownloadsUrl` (`SettingsStore.RetiredServerKeys`) are `Forget()`-ed at boot, so the next save drops them from the file. Precedence is uniform: **env hard-override > settings > default** — an `IDNET_*` env var set at boot freezes its setting for the process (PUT may still persist; the card names the env source), while a UI write takes effect immediately where the mechanism allows and survives restarts where it doesn't. API: [web-api-contract](web-api-contract.md#get--put-apisettingsbind--admin-bind-address).
+`<data>/settings.json` (`SettingsStore`, shared with the desktop clients — one versioned JSON doc, atomic 0600 saves, a corrupt file moved aside to `settings.json.corrupt` rather than bricking boot) carries the settings the Web UI edits; the server's other state keeps its own files (`clients.json`, `security.json`, `backups.json`, `replay-floor.json`, `web-token`). Keys: `logLevel`, plus the additions `webHost` (bind, **restart-applied** — validated on save against this host's addresses and the IPv6 availability, and a boot that cannot bind it falls back to loopback with a `bindError`), `tls.enabled` / `tls.certPath` / `tls.keyPath` (the built-in TLS, **restart-applied** — validated fail-closed at the next start), `publicIpPin`, `trustProxy[]` (all **live**). The retired downloads keys `downloadsEnabled`, `downloadsDir` and `publicDownloadsUrl` (`SettingsStore.RetiredServerKeys`) are `Forget()`-ed at boot, so the next save drops them from the file. Precedence is uniform: **env hard-override > settings > default** — an `IDNET_*` env var set at boot freezes its setting for the process (PUT may still persist; the card names the env source), while a UI write takes effect immediately where the mechanism allows and survives restarts where it doesn't. API: [web-api-contract](web-api-contract.md#get--put-apisettingsbind--admin-bind-address).
 
 **Public address (`publicIpPin`).** `PublicAddress` (`src/IdNet.Server/Net/PublicAddress.cs`) holds the WAN address
 stamped into new client configs. It has two sources: the pin (env `IDNET_PUBLIC_IP` > `publicIpPin`), then an IP-echo
@@ -465,17 +465,20 @@ hosts remain supported exits alongside the built-in one.
   reconnect ([live flip](web-api-contract.md#patch-apiclientsclientid--rename--gateway-approval-iclientadminrenameclient--setapprovedgateway)).
   A freshly installed or upgraded server logs the "gateway claim without approval" Warn at registration and
   waits for that approval — the role is never auto-approved, so the next start cannot undo an operator's revoke.
-- **Exit NAT (`IDNET`/`IDFWD`).** After the overlay IP is up, the node runs
+- **Exit NAT (`IDNET`/`IDFWD`, v6 twins `IDNET6`/`IDFWD6`).** After the overlay IP is up, the node runs
   [`ExitNode.SetupNat`](../core/node-agent.md#exit-node--full-tunnel): `ip_forward=1` at runtime and idempotent
   `IDNET` (MASQUERADE for `100.64.0.0/10`) / `IDFWD` (FORWARD accept + conntrack return) chains, re-converging on
-  every start. Success logs one Info line `[server-node] nat on: forwarding + MASQUERADE for 100.64.0.0/10 enabled`.
+  every start, plus their ip6tables twins for the UULA `fc00::/7` — but **only on a host with a v6 uplink** (the
+  `ip -6 route show default` probe). Success logs one Info line `[server-node] nat on: forwarding + MASQUERADE for 100.64.0.0/10 enabled`.
   The setup is **process-scoped and never gated on approval** — approval gates discovery/routing, not host plumbing
   — and its failure is **non-fatal**: an Error (`[server-node] nat off: <reason> — egress is broken, the node stays
   up`) is recorded as `ServerNodeState.ExitNat`, the node still registers and turns Up, and `exitNat` on
   [`GET /api/server/mesh`](web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-and-exit-admin) surfaces the
-  degradation. On a non-Linux host (the server is Linux-only; the branch exists for tests) the node logs a Warn and
-  runs as a plain member with no NAT. Shutdown runs `ExitNode.TeardownNat` once, best-effort and never throwing;
-  a crash that leaves the chains re-converges on the next start, and the uninstaller drains them.
+  degradation. A host with **no v6 uplink** refuses the v6 half cleanly: the node's NAT seam returns the named reason
+  (`ExitNode.V6RefusedReason`), logged as one Warn (`[server-node] <reason>`) while the v4 NAT stands and the node
+  stays Up — mesh v6 egress drops, never half-works. On a non-Linux host (the server is Linux-only; the branch exists for tests) the node logs a Warn and
+  runs as a plain member with no NAT. Shutdown runs `ExitNode.TeardownNat` once, best-effort and never throwing
+  (both families' chains); a crash that leaves the chains re-converges on the next start, and the uninstaller drains them.
 - **Forwarding persistence (installer).** `idnet-server install-service` writes its OWN
   `/etc/sysctl.d/90-idnet-server.conf` (`net.ipv4.ip_forward=1`, 0644, idempotent) and applies the runtime value
   best-effort, so forwarding survives a reboot and a service restart. The file is deliberately not the client's
@@ -503,12 +506,16 @@ hosts remain supported exits alongside the built-in one.
 - **Mesh listener.** Once registered, a second Kestrel host binds the SAME admin surface to the node's overlay
   IP (`WebServer.StartMeshListener`; the primary host keeps its own bind, and a wildcard primary bind covers this
   endpoint instead of opening a second socket) — any peer can open the admin UI at
-  **`http://<server-ip>:8787`** ([mesh-access](../guides/mesh-access.md)); every bind / rebind / stop raises
+  **`http://<server-ip>:8787`** ([mesh-access](../guides/mesh-access.md)); the mesh listener stays plain HTTP even
+  when the built-in TLS is enabled (its traffic rides the mesh's end-to-end encrypted sessions — the one exception: a
+  wildcard primary bind + TLS lets the primary cover this endpoint with https, `WebServer.MainCovers`); every bind / rebind / stop raises
   `WebServer.MeshListenerChanged` (the mesh downloads-root re-announcement is [retired](#public-update-source-retired)).
   An overlay-IP reassignment rebinds it (see
   IP reassignment below); status via [`GET /api/server/mesh`](web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-and-exit-admin).
 - **Host shape + exit NAT.** `ServerNodeIface` (`src/IdNet.Server/Net/ServerNodeIface.cs`) applies the address +
-  overlay-subnet route only — never a default route or DNS (`FullTunnel: false`). The forwarding half lives one step
+  overlay-subnet route only — never a default route or DNS (`FullTunnel: false`); a dual-stack session carries the
+  /128 overlay IPv6 + the network's /48 route through the same call (`NetConfig.ConfigureInterface`'s v6 half, best
+  effort). The forwarding half lives one step
   later: the exit NAT above installs `IDNET`/`IDFWD` and the runtime `ip_forward` value; nothing here writes
   persistence (the installer's drop-in does). Both are skipped entirely under a TUN override, so tests never touch
   host routing or iptables.
@@ -520,11 +527,12 @@ hosts remain supported exits alongside the built-in one.
   record, the server public key); there is no plain mode. Its frames ride its own session's link keys, so the relay
   opens a member's frame with the member's session and re-seals it for the node's (pinned by a test: a UDP client
   reaches the embedded node on its data-link through the session relay).
-- **IP reassignment.** The node watches `MeshNode.OverlayIp` (the client Engine's discipline): a (re)registration
-  that assigns a new address re-applies the host shape and re-registers, so the directory stays truthful, and
-  raises `OverlayIpChanged` so the web mesh listener rebinds to the new address too
+- **IP reassignment.** The node watches `MeshNode.OverlayIp` **and** `MeshNode.OverlayIpv6` (the client Engine's
+  discipline): a (re)registration that assigns a new address re-applies the host shape and re-registers, so the
+  directory stays truthful, and raises `OverlayIpChanged` so the web mesh listener rebinds to the new address too
   (best-effort — a failed rebind logs and the primary admin UI is unaffected). Restart re-registration gets the previous
-  overlay IP back (lease persistence seeds the allocator).
+  overlay IP back (lease persistence seeds the allocator); the /128 is re-sequenced by the restarted allocator, so the
+  watch compares both families and re-applies when either moves.
 - **Status.** Read-only via [`GET /api/server/mesh`](web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-and-exit-admin)
   — the merged single-node view (`state`: up/starting/disabled, `overlayIp` while up, `port` while the mesh listener
   is bound, `reason` when disabled, `gateway` = up AND the record approved, `exitNat: {ok, reason?}` once the NAT step
@@ -578,6 +586,15 @@ return $"100.64.{(n >> 8) & 0xFF}.{n & 0xFF}";
 ```
 A re-registering member (same `nodeIdHex`) keeps its previously assigned IP (`RegistryGate.AddMemberLocked` only runs for new ids). Freed IPs are **not** recycled in this MVP — the counter is monotonic.
 
+**The v6 half is allocated beside it** (`AllocateV6`, the twin of `AllocateIp`): a /128 from the network's random UULA
+/48, sequential in the subnet's low-order 32 bits (the first joiner gets base+1, exhaustion throws), on its own counter
+`NextV6Host`. Every member gets one — a reused or persisted v4 assignment carries no v6 half yet, so the /128 is
+allocated (or lease-reused) at that registration. The short lease that survives a quick reconnect carries **both**
+halves (`(Ip, IpV6, Ts)`), and the /48 itself is minted once and persisted in `networks.json` (`ipv6Subnet` — the one
+read-back field, the `server-key.json` pattern; a pre-dual-stack file gets a fresh random /48 written at boot), so it
+never moves across a restart. Addresses are therefore **not portable across servers** — the same as v4 today
+([overlay addressing](../core/architecture.md#overlay-addressing)).
+
 ### Static IP lease persistence
 
 The assigned IP is written back through `ServerContext.PersistAssignedIp` (wired to `ClientStore.SetAssignedIp`) so the assignment survives restarts and long disconnections — but only when it actually **changed**, after the member is bound, and **outside the registry lock**. `RegistryGate.AddMemberLocked` reports through its `out bool persist` whether the new member's address differs from the record's persisted one; `ControlConnectionHandler.OnRegister` carries that out of the `Gate` bind hold and invokes the write once the hold is released — synchronously for this registration, so a stalled disk delays only this join's m2, never the relay or any other join (every relayed frame, device-list read and registration takes the registry gate). A reconnect reusing its address writes nothing, and `SetAssignedIp` is itself a no-op when the stored address already equals `ip`, so the whole `clients.json` is never rewritten for a join that changed nothing. A failed write is caught and logged as ONE throttled Warn — key `persist|assigned-ip`, `registration: node=<id8> overlay IP <ip> not persisted (<exception>: <message>) — kept in memory, retried at the next join` — while the registration proceeds: the address stays leased in memory, the member keeps its bound connection, and the next join retries the write. `ClientStore.PersistCount` (internal test seam) counts completed `clients.json` writes and proves the no-op. At startup, `assignedIps` (wired to `ClientStore.GetAssignedIps`) seeds the allocator past existing leases. The persistence lives in `<data>/clients.json` alongside the client records.
@@ -617,8 +634,8 @@ restoring it keeps every issued config working), `networks.json`, `clients.json`
 manifest — **minus the backup directory itself** (so a snapshot never nests its predecessors), **minus the
 root-level `security.json`**: the base32 TOTP secret must not ride in downloadable archives, so restoring any archive brings the web admin up with **2FA OFF** —
 re-enroll via the Access page (2FA) or clear state with `--web-totp-reset` — **minus the root-level `tls/` directory**
-(leftover keys from the removed built-in TLS feature — the ACME account key and issued certificate never ride a
-downloadable archive, so a restored archive never re-imports stale private keys) — **minus the root-level
+(the built-in TLS's certificate/key pair — the private key never rides a
+downloadable archive, so a restored archive never re-imports a stale private key; the operator places the pair on the host) — **minus the root-level
 `bundle-extract/` directory** (the single-file host's payload extract cache under `DOTNET_BUNDLE_EXTRACT_BASE_DIR` —
 regenerable, never a credential) — and **minus the live SQLite store
 `idnet.db`, `idnet.db-wal`, `idnet.db-shm`**: a hot WAL database cannot be
@@ -628,8 +645,22 @@ dump**: restoring it is restoring the entire server's identity, so the download 
 `no-store`. The tar is written by the dependency-free **`TarGz`** writer (`src/IdNet.Server/Backup/TarGz.cs`, ustar
 records, deterministic member order, no external `tar` binary).
 
+With the opt-in **passphrase encryption** on (the config's `encryption` block — off by default), new archives are
+**sealed**: `idnet-backup-<stamp>.tar.gz.idnetenc`, written by **`EncryptedBackupArchive`**
+(`src/IdNet.Server/Backup/EncryptedBackupArchive.cs` — no new dependency, both primitives ship with .NET): a
+57-byte header (magic `IDNETENC`, format version, KDF iterations, 32-byte salt, 12-byte nonce) followed by 64 KiB
+ChaCha20-Poly1305 chunks (AAD = chunk index, the chunk nonce the archive nonce with the index XORed into its last 8
+bytes) and an authenticated empty end marker — so truncation or reordering fails authentication — keyed by
+PBKDF2-HMAC-SHA256 (floor 600 000 iterations, the OWASP 2023 baseline) over the passphrase + the archive's salt.
+The manifest's sha-256 is over the archive bytes as written — the **ciphertext** bytes when sealed (the sealed writer
+sits between the gzip stream and the hash tee). Plaintext archives stay valid byte-for-byte as before; the name's
+suffix and the manifest's `encrypted` bit record the format per archive.
+
 The **web UI is the only control surface** (there is no CLI backup command): configure (enabled / interval in
-hours 1–8760 / retention 1–100 / optional target dir — the target dir must follow the [directory rules](#directory-rules)), **Create now**, and download/delete archives. The form
+hours 1–8760 / retention 1–100 / optional target dir — the target dir must follow the [directory rules](#directory-rules)
+/ the opt-in **encryption toggle** — "encrypt new archives with a passphrase"), **Create now** (the card's
+create-only **passphrase** field rides the request when encryption is on — never part of the saved form, cleared
+once the archive lands), and download/delete archives. The form
 validates those bounds **inline before the PATCH** (whole numbers in range, directory empty or absolute — the number
 inputs' min/max don't fire outside a `<form>`, so out-of-range values used to reach the service and come back as its
 developer-toned 400. The
@@ -641,15 +672,30 @@ unchanged form toasts **nothing to save** without a round trip. Endpoints
 
 - Settings persist to `<data>/backups.json` before the response; a scheduler loop creates a snapshot every
   `IntervalHours` while enabled (re-reading the config every 60 s while disabled) and prunes to the newest `Keep`.
-- The **manifest** (`backups.json`) rows carry `fileName` / `createdAtUtc` / `sizeBytes` / `sha256` and are
+- The **manifest** (`backups.json`) rows carry `fileName` / `createdAtUtc` / `sizeBytes` / `sha256` / **`encrypted`**
+  (the archive's format — a manifest predating the setting reads false) and are
   **reconciled against the directory on load** — an archive deleted out-of-band drops out of the list, and an
   archive that exists but is not indexed (a restore of an older manifest) is **adopted** with its real size and a
-  streamed SHA-256, the UTC stamp read from its name, and counted by retention. A manifest that cannot be
+  streamed SHA-256, the UTC stamp read from its name (the name's suffix records the format: `….tar.gz` plaintext,
+  `….tar.gz.idnetenc` sealed), and counted by retention — sealed archives count like plaintext ones. A manifest that cannot be
   read is **quarantined** to `backups.json.corrupt` (the `SettingsStore` pattern — best effort, overwriting a stale
   `.corrupt`), the service runs on **defaults** with the archives re-indexed and one Warn naming the quarantine —
   it never takes the server down — and an out-of-range `intervalHours`/`keep` resets to its default with one Warn
   each instead of the old load-time `InvalidDataException`; the load-time rewrite is best effort too.
   Archives are newest-first in the listing.
+- **Opt-in passphrase encryption.** The `encryption` block of `backups.json` (`enabled` — off by default — and
+  `iterations`, the PBKDF2-HMAC-SHA256 count floored at 600 000, the OWASP 2023 baseline): a missing/null block
+  reads the default row (off at the floor), and a persisted count below the floor resets to the floor with one Warn
+  at load (the #412 normalize pattern — never a startup failure); the config route refuses a below-floor count with a
+  400 before anything is applied. When enabled, every new run seals (the format above) under a passphrase that rides
+  **only** the create request's `passphrase` field or the **`IDNET_BACKUP_PASSPHRASE`** env seam (`BackupService`
+  reads it per run, so a restarted unit picks up a rotated value; the request's field wins when both are supplied) —
+  never persisted (the setting carries only enabled + iterations), never logged, never argv. With neither supplied
+  the run refuses **before any archive or `.part` is written** (`BackupPassphraseRequiredException` → `400` on
+  create; a scheduled run logs it like any other failed run, with the #278 backoff) — an archive is never silently
+  written unencrypted while the operator opted in. The download serves the sealed bytes (`application/octet-stream`
+  by extension). **An encrypted archive is only as recoverable as its passphrase** — a lost passphrase makes it
+  unrecoverable; there is no recovery path, by design.
 - **Directory availability.** The default `<data>/backups` is always available and still created on demand;
   a **configured** directory is available only when it exists AND carries the `.idnet-backup-dir` marker — written
   when the directory is saved, and at load (upgrade rule) for a pre-marker directory that already holds an indexed
@@ -680,7 +726,13 @@ unchanged form toasts **nothing to save** without a round trip. Endpoints
 unit), start. The start is verified, not best effort: the unit goes through the installer's shared health
 check (`ServiceHealth` — active, then still `active/running` with the same `MainPID`/`NRestarts` across a 5 s settle
 window), and a unit that does not stay running fails the restore with exit 1 and stderr naming the safety copy and a
-`journalctl -u <unit>` hint, instead of reporting success over a down service. Restoring an *older*
+`journalctl -u <unit>` hint, instead of reporting success over a down service. A **sealed** archive
+(`….tar.gz.idnetenc`) must be **decrypted with the passphrase first** — `idnet-server restore` consumes a plaintext
+`.tar.gz` (its read-only `tar -tzf` probe fails on a sealed file) — via the server's own reader
+(`EncryptedBackupArchive.CreateReader`), then restore the decrypted tar.gz as above; the manifest's `encrypted` bit
+and the name's suffix tell the formats apart so restore tooling can too. **An encrypted archive is only as
+recoverable as its passphrase** — a lost passphrase makes it unrecoverable; there is no recovery path, by design.
+Restoring an *older*
 backup is supported (it is just a newer copy of an older state). The Backups page intro names the
 command (`sudo idnet-server restore <archive>.tar.gz` with the effect spelled out) — the UI still
 does not restore, it just stops leaving the operator guessing where restoring happens. See

@@ -306,6 +306,31 @@ public class OpenWrtPlatformTests : IDisposable
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void The_V6_Overlay_Route_Rides_The_Reused_NetConfig_Base_Both_Ways() // spec #639 AC 6
+    {
+        // OpenWrt reuses the Linux policy-routing base verbatim: SetupFullTunnel forwards the session's /48 to
+        // NetConfig.SetupFullTunnel, whose v6 half is FullTunnelV6Commands — the overlay /48 and the default into
+        // table 200, then the marked-socket escape and the catch-all rule. Teardown removes both rows.
+        const string v48 = "fd6a:f42c:9107::/48";
+        const string overlayV6 = "fd6a:f42c:9107::7";
+        Assert.Equal(
+        [
+            $"ip -6 route replace {v48} dev idnet0 table 200",
+            "ip -6 route replace default dev idnet0 table 200",
+            "ip -6 rule add fwmark 18756/0xffffffff priority 99 lookup main", // 0x4944 — the v4 marked-socket escape's twin
+            "ip -6 rule add priority 100 lookup 200",
+        ], IdNet.Core.Net.NetConfig.FullTunnelV6Commands("idnet0", v48).Select(c => c.ToString()));
+        Assert.Equal(3, IdNet.Core.Net.NetConfig.TeardownFullTunnelV6Commands().Count); // disconnect removes the v6 rows with the v4 ones
+
+        // The interface half (ConfigureInterface → NetConfig.ConfigureInterface): the /128 address + the /48 mesh route.
+        Assert.Equal(
+        [
+            $"ip -6 addr add {overlayV6}/128 dev idnet0",
+            $"ip -6 route replace {v48} dev idnet0",
+        ], IdNet.Core.Net.NetConfig.OverlayV6Commands("idnet0", IPAddress.Parse(overlayV6), v48).Select(c => c.ToString()));
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Routing_Leftovers_Count_The_Offload_Snapshot_But_Not_On_A_Keep_Guard_Run()
     {
         var previous = ConfigPaths.OverrideDirectory;

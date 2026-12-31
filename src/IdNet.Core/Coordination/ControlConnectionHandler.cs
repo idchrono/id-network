@@ -366,7 +366,7 @@ internal sealed class ControlConnectionHandler
 
         var net = _ctx.Net;
         List<PeerEntry> snapshot;
-        string assignedIp, displayName, dataToken; bool isNewMember, wasGateway, gated, persist; Member member; TcpClient? replaced;
+        string assignedIp, displayName, dataToken; string? assignedIpv6; bool isNewMember, wasGateway, gated, persist; Member member; TcpClient? replaced;
         persist = false; // a reused member keeps its address — only a fresh AddMemberLocked can ask for a write-back (#432)
         lock (_ctx.Gate)
         {
@@ -399,6 +399,7 @@ internal sealed class ControlConnectionHandler
             _registry.CloseUdpSessionLocked(member); // the superseded session's datagram keys stop opening anything right now
             gated = member.SendGate.Wait(0); // take the gate from INSIDE the lock: a broadcast issued after this point queues behind m2 and then rides the new session (a fresh member's gate is always free)
             assignedIp = member.OverlayIp;
+            assignedIpv6 = member.OverlayIpv6; // spec #639: the /128 allocated (or lease-reused) alongside the v4 address
             displayName = member.Hostname;
             dataToken = Convert.ToHexString(member.DataToken).ToLowerInvariant();
 
@@ -431,7 +432,7 @@ internal sealed class ControlConnectionHandler
                 gated = true;
             }
 
-            var registered = new Registered { AssignedIp = assignedIp, Peers = snapshot, ServerVersion = AppVersion.Current, Subnet = net.Subnet.Cidr, DataToken = dataToken, GatewayApproved = reg.Gateway ? member.IsGateway : null }; // plan #213: echo the claim -> effective-role verdict exactly when the client claimed the gateway (null omits the field); spec #461: Update / UpdateSignPublicHex are receive-only — this server never stamps them
+            var registered = new Registered { AssignedIp = assignedIp, AssignedIpv6 = assignedIpv6, Peers = snapshot, ServerVersion = AppVersion.Current, Subnet = net.Subnet.Cidr, SubnetIpv6 = net.V6.Cidr, DataToken = dataToken, GatewayApproved = reg.Gateway ? member.IsGateway : null }; // plan #213: echo the claim -> effective-role verdict exactly when the client claimed the gateway (null omits the field); spec #461: Update / UpdateSignPublicHex are receive-only — this server never stamps them; spec #639: AssignedIpv6 / SubnetIpv6 ride beside their v4 fields (additive — an old client ignores them)
             session = await incoming.CompleteAsync(ControlFraming.Serialize(registered), established: s =>
             {
                 lock (_ctx.Gate)

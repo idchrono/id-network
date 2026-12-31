@@ -133,8 +133,9 @@ internal sealed class SessionPump
             // skips: nothing installs after the removals, and Connected is published as one of the steps.
             if (!RunInstallStep(s, () =>
             {
-                _platform.ConfigureInterface(s.Tun.Name, ip, s.Node.OverlaySubnet);
+                _platform.ConfigureInterface(s.Tun.Name, ip, s.Node.OverlaySubnet, s.Node.OverlayIpv6, s.Node.OverlaySubnetIpv6); // spec #639: the v6 address + /48 route ride the same step (null against an old server)
                 s.ConfiguredIp = ip;
+                s.ConfiguredIpv6 = s.Node.OverlayIpv6;
             }))
             {
                 return;
@@ -306,12 +307,14 @@ internal sealed class SessionPump
             _fireStateChanged();
 
             // A server restart resets its IP allocation counter: on (re)register the node may get a NEW overlay IP
-            // while the kernel interface still holds the old one. Watch for reassignment and reconfigure.
+            // while the kernel interface still holds the old one. Watch for reassignment and reconfigure. Spec #639:
+            // the /128 overlay IPv6 is watched beside it — a restart re-sequences both, and the interface must follow.
             while (!ct.IsCancellationRequested)
             {
                 try { await Task.Delay(TimeSpan.FromSeconds(5), ct); } catch (OperationCanceledException) { break; }
                 var cur = s.Node.OverlayIp;
-                if (cur is null || cur.Equals(s.ConfiguredIp))
+                var cur6 = s.Node.OverlayIpv6;
+                if (cur is null || (cur.Equals(s.ConfiguredIp) && Equals(cur6, s.ConfiguredIpv6)))
                 {
                     continue;
                 }
@@ -323,8 +326,9 @@ internal sealed class SessionPump
                     // rides the owner's teardown).
                     if (!RunInstallStep(s, () =>
                     {
-                        _platform.ConfigureInterface(s.Tun.Name, cur, s.Node.OverlaySubnet);
+                        _platform.ConfigureInterface(s.Tun.Name, cur, s.Node.OverlaySubnet, cur6, s.Node.OverlaySubnetIpv6);
                         s.ConfiguredIp = cur;
+                        s.ConfiguredIpv6 = cur6;
                         if (s.AppDirectInstalled && _platform is IAppLocalEgress ale)
                         {
                             try { ale.InstallAppDirect(s.Routing); } // plan macos-app-groups: the reflection block matches the overlay source — follow the new one

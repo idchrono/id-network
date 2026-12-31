@@ -191,6 +191,8 @@ public class OpenWrtGatewayTests
         {
             "ip6tables -N IDNETFWD6",
             "ip6tables -F IDNETFWD6",
+            "ip6tables -A IDNETFWD6 -o idnet0 -j ACCEPT",                                          // spec #639: the mesh is dual-stack — forwarded v6 INTO the tunnel is the intended path
+            "ip6tables -A IDNETFWD6 -i idnet0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT", // …and the replies back from it ride the created states
             "ip6tables -A IDNETFWD6 -d fe80::/10 -j ACCEPT",
             "ip6tables -A IDNETFWD6 -d ff00::/8 -j ACCEPT",
             "ip6tables -A IDNETFWD6 -d fd00:1::/64 -j ACCEPT",
@@ -200,7 +202,7 @@ public class OpenWrtGatewayTests
             "ip6tables -I FORWARD -j IDNETFWD6",
         }, Render(cmds));
 
-        // The mesh is IPv4-only: no TUN ACCEPT in the v6 chain; the v4 LAN cidr never leaks into it.
+        // The tunnel pair is the mesh's v6 path now; the v4 LAN cidr still never leaks into the v6 chain.
         Assert.DoesNotContain(Render(cmds), c => c.Contains("192.168.1.0", StringComparison.Ordinal));
         Assert.Equal("-C FORWARD -j IDNETFWD6", cmds[^1].Check);
     }
@@ -214,6 +216,8 @@ public class OpenWrtGatewayTests
         {
             "ip6tables -N IDNETFWD62",
             "ip6tables -F IDNETFWD62",
+            "ip6tables -A IDNETFWD62 -o idnet0 -j ACCEPT",
+            "ip6tables -A IDNETFWD62 -i idnet0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
             "ip6tables -A IDNETFWD62 -d fe80::/10 -j ACCEPT",
             "ip6tables -A IDNETFWD62 -d ff00::/8 -j ACCEPT",
             "ip6tables -A IDNETFWD62 -d fd00:1::/64 -j ACCEPT",

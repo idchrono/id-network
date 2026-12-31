@@ -47,6 +47,16 @@ export const AccessSecurityPending: Story = {
     name: "Access · two-factor setup pending",
     render: () => <AdminSurface demo={{ security: "pending" }}><AccessPage /></AdminSurface>,
 };
+// Spec #640 — the Access tab's built-in TLS card, each from the same fixtures `dev:demo` uses (DemoApiOptions.demo ==
+// the IDNET_UI_DEMO_TLS matrix), so the review sees the serving and expired-certificate states without a server.
+export const AccessTlsOn: Story = {
+    name: "Access · built-in TLS serving (https)",
+    render: () => <AdminSurface demo={{ tls: "on" }}><AccessPage /></AdminSurface>,
+};
+export const AccessTlsExpired: Story = {
+    name: "Access · built-in TLS certificate expired",
+    render: () => <AdminSurface demo={{ tls: "expired" }}><AccessPage /></AdminSurface>,
+};
 export const Maintenance: Story = { render: () => <AdminSurface><MaintenancePage /></AdminSurface> };
 
 // Spec #236 task 04 — the server-access card's special states, each from
@@ -94,6 +104,13 @@ export const MaintenanceTempNone: Story = {
 export const MaintenanceBackupsUnavailable: Story = {
     name: "Maintenance · backup directory unavailable",
     render: () => <AdminSurface demo={{ backups: "unavailable" }}><MaintenancePage /></AdminSurface>,
+};
+// Spec #638 — the opt-in passphrase encryption state: the config's encryption block is on, so the Backups card's
+// toggle renders seeded on with the create-only passphrase field below it (the field rides the create request —
+// never saved), and the seeded archives carry the sealed .tar.gz.idnetenc shape.
+export const MaintenanceBackupsEncrypted: Story = {
+    name: "Maintenance · backups encrypted",
+    render: () => <AdminSurface demo={{ backups: "encrypted" }}><MaintenancePage /></AdminSurface>,
 };
 // Spec #334 — the built-in exit role on the dashboard's Mesh access card. The default story is the approved, NAT-installed
 // "on" state; these two are the fresh install (claim advertised, `server` record unapproved) and the approved-but-broken

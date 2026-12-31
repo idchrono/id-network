@@ -1,7 +1,7 @@
 ---
 type: Reference
 title: Web management API contract
-description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, the server''s own self-update (/api/server/update*, the server-update SSE record — no release downloads, no public update source, no public /downloads/* routes), log queries, the dashboard feed, embedded server-node status (incl. the built-in exit''s gateway/exitNat), and auth/TOTP sessions.'
+description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, the server''s own self-update (/api/server/update*, the server-update SSE record — no release downloads, no public update source, no public /downloads/* routes), log queries, the dashboard feed, embedded server-node status (incl. the built-in exit''s gateway/exitNat), the settings cards (bind · trust-proxy · public-ip · the built-in TLS) and auth/TOTP sessions.'
 tags: [api, web-ui, rest, sse]
 status: stable
 
@@ -27,12 +27,13 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
   trio in each server's outermost middleware; deliberately **no CSP** — both SPAs ship as single-file bundles with inline
   scripts (an honest policy would need `unsafe-inline`), so further hardening stays the reverse proxy's job.
 
-- Plain HTTP (no TLS), bound to **127.0.0.1** by default — the bind address is a **Web UI setting** (the
+- Plain HTTP by default — the **built-in TLS** (`tls.enabled`, [GET/PUT /api/settings/tls](#get--put-apisettingstls--the-admins-https-built-in-tls)) serves https on the same bind and port with the operator's own PEM pair (restart-applied, validated fail-closed at startup) — bound to **127.0.0.1** by default — the bind address is a **Web UI setting** (the
    `webHost` key in
   `<data>/settings.json`, edited via [GET/PUT /api/settings/bind](#get--put-apisettingsbind--admin-bind-address)):
   it moves the primary bind to an explicit IP **this host carries** or `0.0.0.0` (the card refuses any other value
   when it is saved), is read at **startup only** (a Kestrel listener cannot
-  rebind — the card answers `restartRequired`), and costs one startup Warn since the traffic stays plain HTTP; a saved
+  rebind — the card answers `restartRequired`), and a bind beyond loopback costs one startup Warn while the traffic
+  stays plain HTTP (serving https via the built-in TLS turns that line into an Info); a saved
   non-loopback address that no longer binds at boot (a moved DHCP lease, a removed interface) falls back to loopback with one
   Error line and `bindError` on the card instead of exiting — and, once the embedded server node is registered, also
   binds the **node's overlay IP** (reachable by mesh members over the overlay; a wildcard primary bind covers that
@@ -427,6 +428,7 @@ listed (audit) with `revoked: true` and no live fields.
     "name": "office-phone",
     "online": true,
     "overlayIp": "100.64.0.9",
+    "overlayIpv6": "fd6a:f42c:9107::9",
     "lastSeenUtc": "2026-09-16T04:40:00Z",
     "createdAtUtc": "2026-09-15T18:02:11Z",
     "revoked": false,
@@ -440,10 +442,12 @@ listed (audit) with `revoked: true` and no live fields.
 } ] }
 ```
 
-`online`/`overlayIp`/`lastSeenUtc`/`clientVersion`/`gateway`/`transport` come from the live session (false/""/omitted while
+`online`/`overlayIp`/`overlayIpv6`/`lastSeenUtc`/`clientVersion`/`gateway`/`transport` come from the live session (false/""/omitted while
 
 offline); `createdAtUtc`/`revoked`/`nodeIdHex`/`everConnected` come from the stored record (`nodeIdHex`, the node key
-fingerprint, is always present). `everConnected` is the durable joined proof: a registration persisted the
+fingerprint, is always present). `overlayIpv6` is the live session's /128 overlay IPv6 beside `overlayIp` — inside the
+network's random UULA /48 ([overlay addressing](../core/architecture.md#overlay-addressing)) — and is **null-omitted**,
+so an offline row or a v4-only network carries no key at all. `everConnected` is the durable joined proof: a registration persisted the
 record's overlay IP, so the identity has been used at least once — true even while the device is offline (which is
 exactly what a join-link replacement leaves behind). The SPA keys the waiting badge and the destructive replacement
 gate on it; a server too old to send it falls back to presence. `gateway: true` marks an effective exit node — any
@@ -601,32 +605,40 @@ like the networks area; the `Dns` capability bit and every DNS field/push left t
 ### Backups — the in-server backup service
 
 The server snapshots its own data directory (a `tar.gz` of the whole dir: the server static key `server-key.json`,
-`networks.json` (id / name / subnet), `clients.json`, the embedded server node's key file (`server-node-key.json`, the name; on a deployment upgraded from the older build a stale `exit-node-key.json`, or from the retired self-node build a stale `server-node.json`, is swept in as an inert leftover), `backups.json` — minus the backup
+`networks.json` (id / name / subnet / ipv6Subnet), `clients.json`, the embedded server node's key file (`server-node-key.json`, the name; on a deployment upgraded from the older build a stale `exit-node-key.json`, or from the retired self-node build a stale `server-node.json`, is swept in as an inert leftover), `backups.json` — minus the backup
 directory itself, stray `*.tmp`, the root-level `tls/` directory (leftover keys from the removed built-in TLS
 feature — the ACME account key and certificate never ride an archive, so a restore never re-imports stale private
 keys), the root-level `bundle-extract/` directory (the single-file host's payload cache under
 `DOTNET_BUNDLE_EXTRACT_BASE_DIR` — regenerable and never a credential, and ~100-150 MB per kept archive is a disk
 self-DoS on small hosts) and the root-level `security.json`: the TOTP secret never rides a downloadable
 archive, so **restoring one brings the admin up with 2FA off** — re-enroll via the Security tab or `--web-totp-reset`) on a schedule. These endpoints are the whole management surface; a backup is a
-**full credential dump**, so the download is Bearer-gated + `no-store`. All five answer `503` "backups are not
+**full credential dump**, so the download is Bearer-gated + `no-store`. With the opt-in **passphrase encryption** on (the config's `encryption` block — off by default), new archives are
+**sealed**: `idnet-backup-….tar.gz.idnetenc`, PBKDF2-HMAC-SHA256 + chunked ChaCha20-Poly1305 under a passphrase that rides the create request or the `IDNET_BACKUP_PASSPHRASE` env seam —
+never persisted, never logged ([server.md](server.md#backups-data-dir-snapshot-web-ui-managed)). All five answer `503` "backups are not
 wired on this server" when the service is not constructed (test-only — the shipped server always wires it).
 
 ### GET /api/backups — config + archive list
 
 ```json
 {
-  "config":  { "enabled": true, "intervalHours": 24, "keep": 14, "directory": "" },
+  "config":  { "enabled": true, "intervalHours": 24, "keep": 14, "directory": "", "encryption": { "enabled": false, "iterations": 600000 } },
   "running": false,
   "backups": [ {
     "fileName": "idnet-backup-2026.09.23-120000.tar.gz",
     "createdAtUtc": "2026-09-23T12:00:00Z",
     "sizeBytes": 48213,
-    "sha256": "…"
+    "sha256": "…",
+    "encrypted": false
   } ]
 }
 ```
 
-`directory` empty = the default `<data>/backups`. `running` is true while a snapshot is in flight (the UI keeps
+`directory` empty = the default `<data>/backups`. `encryption` is the opt-in passphrase encryption setting —
+`enabled` off by default, `iterations` the PBKDF2-HMAC-SHA256 count (floor 600 000, the OWASP 2023 baseline); the
+server always sends the block, and a manifest predating it reads off at the floor. The **passphrase never rides the
+config** — it comes with the create request only (below). `encrypted` records the archive's format: `true` on a
+sealed `….tar.gz.idnetenc` archive, `false` on a plaintext one — the manifest carries it per archive so restore
+tooling can tell the formats apart, and the download's content type follows it (below). `running` is true while a snapshot is in flight (the UI keeps
 its "create now" button disabled on it — and also after a `409` from Create now, which says a backup
 *is* running: only a `running:false` payload re-enables the button there; any other failure does). `backups` is newest first and joined with the directory — a file deleted
 out from under the manifest drops out of the list.
@@ -643,10 +655,18 @@ it is set, `backups` is empty — the kept index is not offered, because its dow
 
 ### PATCH /api/backups/config — save the settings
 
-Partial body (nulls/omitted keep the current values): `{ "enabled"?, "intervalHours"?, "keep"?, "directory"? }`.
+Partial body (nulls/omitted keep the current values): `{ "enabled"?, "intervalHours"?, "keep"?, "directory"?, "encryption"?: { "enabled"?, "iterations"? } }`.
 Out of range → `400` (`intervalHours` 1..8760, `keep` 1..100, `directory` must be absolute when non-empty) with the
 reason as `error`; a missing/malformed body (absent Content-Type included) → `400 "a JSON body with the backup
 settings is required"` instead of a raw 500.
+
+The `encryption` block is the opt-in passphrase encryption setting (nulls keep the current values). The
+**passphrase never rides it** — it comes with the create request only (below). `encryption.iterations` below
+**600 000** (the OWASP 2023 PBKDF2-HMAC-SHA256 floor — `EncryptedBackupArchive.MinIterations`) → `400`
+(`encryption.iterations must be >= 600000 (the OWASP 2023 PBKDF2-HMAC-SHA256 floor), got <n>`), the store untouched like every other check. A **persisted** count
+below the floor (a hand-edited manifest) resets to the floor at load with one Warn — the #412 normalize pattern,
+never a startup failure. The Backups card's settings form carries only the toggle (`encryption: { enabled }` in
+its diff) — the iterations live server-side.
 
 The `directory` also has to follow the directory rules
 (`DirectoryOverlap.CheckBackupDir`). The resulting backup
@@ -677,6 +697,15 @@ Runs a snapshot synchronously (single-flight): `201 { "backup": { …the list ro
 "a backup is already running" while one is in flight (scheduled or manual). A large data dir can take a while —
 the request stays open until the archive is written and recorded.
 
+Optional body `{ "passphrase": "…" }` — the web UI's Backups-card field, the opt-in encryption's passphrase. It
+rides this JSON body only (never a query parameter, never logged, never argv); a bodyless or malformed request reads
+as "no passphrase". When `encryption` is enabled and no passphrase was supplied — the request's field first, then
+the `IDNET_BACKUP_PASSPHRASE` env seam (read per run; the field wins when both are supplied) — the run refuses
+**before any archive or `.part` is written** with `400` (`BackupPassphraseRequiredException`: "backup encryption is
+enabled but no passphrase was supplied — …"): an archive is never silently written unencrypted while the operator
+opted in. A scheduled run passes no request passphrase and lives on the env seam (a refusal there is logged like
+any other failed run, with the #278 backoff).
+
 A backup dir that breaks the directory rules (see
 `PATCH /api/backups/config` above) can still be in `backups.json`: it was saved before the API checked it. The run then fails before any archive or `.part` file is written, and the
 route answers `409` with the reason: `backup dir rejected: <reason>` (the same reason texts as the PATCH `400`). The
@@ -689,7 +718,9 @@ run fails the same way and also logs `[backup] scheduled run failed: …` at War
 
 ### GET /api/backups/{fileName} — download the archive
 
-Streams the archive: `Content-Type: application/gzip`, `Content-Disposition: attachment; filename="…"`,
+Streams the archive: `Content-Type: application/gzip` for a plaintext `….tar.gz`,
+`application/octet-stream` for a sealed `….tar.gz.idnetenc` (the extension carries the format — a sealed archive is
+not gzip to the wire), `Content-Disposition: attachment; filename="…"`,
 `Cache-Control: no-store`. `fileName` must be an exact manifest entry (no path separators — a traversal-shaped
 name is `404`), and the file must still exist on disk. Unknown or deleted → `404`. The credential may also be
 sent as a query param for plain `<a href>` downloads: `?token=<admin-token>` with 2FA off (the fallback the SSE
@@ -790,6 +821,36 @@ admin ui on 127.0.0.1; fix or clear the bind address on the server access card, 
 listener on `127.0.0.1` instead (the banner, the `ssh -L` hint and the beyond-loopback Warn follow the effective
 host), and records the failure as `WebBindFailure` on `WebOptions.BindFailure`; the mesh listener wires to that
 fallback instance as before. A failure of the loopback fallback itself (the port is taken) stays fatal (exit 1).
+
+### GET / PUT /api/settings/tls — the admin's https (built-in TLS)
+
+The built-in TLS (settings keys `tls.enabled` / `tls.certPath` / `tls.keyPath`, all **restart-applied** like `webHost` —
+a running Kestrel cannot swap its scheme live). `GET` →
+
+```json
+{ "enabled": true, "serving": false, "certPath": "/var/lib/idnet/tls/cert.pem", "keyPath": "/var/lib/idnet/tls/key.pem",
+  "subject": "CN=admin.example.com", "notAfterUtc": "2027-06-01T00:00:00+00:00", "restartRequired": true }
+```
+
+`enabled` is the saved `tls.enabled` (what the NEXT start serves), `serving` whether THIS process serves https now,
+`restartRequired` true while the two disagree — the same saved-vs-running shape the bind card uses. `certPath` /
+`keyPath` are the **resolved** paths (the saved settings, else the `<data>/tls/cert.pem` + `<data>/tls/key.pem`
+convention) and ride even while the setting is off (the card reports them); `subject` + `notAfterUtc` ride only while
+a certificate is loaded; all four are null-omitted while the host is unwired (a bare test host). The pair is validated
+fail-closed at the NEXT start, never here — `missing` /
+`unparseable` / `expired` each answer one Error naming the class and exit 1, the admin never falling back to plain
+http (the `security.json` pattern).
+
+`PUT { "enabled": bool, "certPath"?: string|null, "keyPath"?: string|null }` persists any subset and answers `204` —
+there is nothing live to echo, so the card re-GETs to show `restartRequired` until the next start. The WHOLE body
+validates before a byte moves (the trust-proxy posture): `400` with the established `bad '<field>' — …` wording and the
+store untouched otherwise (`bad 'enabled' — expected true, false or null`, `bad 'certPath'/'keyPath' — expected a file
+path or null`, or `a JSON body with 'enabled', 'certPath' and/or 'keyPath' is required` for an empty/non-object body).
+`null`/blank on a path clears it back to the `<data>/tls/` convention; `null` on `enabled` clears the switch (plain http
+at the next start). Without a wired `SettingsStore` (bare test hosts) `PUT` answers `503`. The join link and the admin
+origin follow `Request.Scheme` natively — https with the built-in TLS, no forwarded headers needed; the **mesh listener
+never takes it** (it rides the E2E-encrypted mesh and stays http). Setup guide:
+[web-admin-public-exposure](../guides/web-admin-public-exposure.md#built-in-tls-the-operatings-own-certificate).
 
 ### GET / PUT /api/settings/trust-proxy — forwarded-headers trust list
 
@@ -953,7 +1014,8 @@ data: {"state":"update-available"}
 
 The `address` event carries the detector's new value (see `GET /api/server/address`) and only fires while the
 detector is wired (the shipped server always is). The `backup` event fires after every run (scheduled or manual)
-with `status` `completed` | `failed` (`fileName` on success) and only fires while the backup service is wired. The
+with `status` `completed` | `failed` (`fileName` on success — the name carries the format, a sealed run's
+`….tar.gz.idnetenc` included) and only fires while the backup service is wired. The
 `server-update` event fires on every `ServerUpdateService.Changed` (a check landing or clearing an offer, a run
 starting, failing or settling) with the current `state`, and only fires while the service is wired (the web host
 runs). The `downloads` event is gone with the downloads feature.
@@ -997,10 +1059,11 @@ renders `stale — <reason>` (`#dash-stale` / `#mesh-stale`).
 | GET /api/server/address | `PublicAddress` (the server's WAN-address detector: pin — env `IDNET_PUBLIC_IP` / `PUT /api/settings/public-ip` — → http echo → `none`; client traffic is never a source; `SetPin` raises `Changed` → SSE `address`; `StartRefreshLoop(ct, warn)` logs the one startup Warn when the first pass finds nothing) |
 | GET /api/server/mesh | `ServerNodeState.Current` (`state`/`overlayIp`/`reason`/`exitNat`) + the mesh host's bound port (`WebServer.MeshPortSnapshot`) + `WebOptions.ServerNodeGatewayApproved` (up && approved → `gateway`) — one merged single-node view; the view carries `gateway` + `exitNat` |
 | GET/PUT /api/dns | REMOVED (404/405) — the server serves no DNS at all; DNS is per-client ([client DNS modes](../features/system-dns/client-dns-modes.md)) |
-| GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots); the directory rule via `DirectoryOverlap.CheckBackupDir(dataDir, backupDir)` (the `DownloadsDirectory` hook is gone) and the availability gate (`DirectoryProblemLocked` — a configured dir that is missing or carries no `.idnet-backup-dir` marker; GET carries `directoryProblem`, omitted while the dir is fine) — `UpdateConfig` throws `ArgumentException` (→ 400; saving a non-empty dir creates it and writes the marker), a run throws `BackupDirectoryRejectedException` from `ValidateDirectoryLocked` or `ValidateAvailableLocked` (→ 409 on create; any other run failure, an archive write included, stays a 500 — the old `InvalidDataException` from a corrupt persisted interval/keep is gone: it resets to its default at load with one Warn) |
+| GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots); the directory rule via `DirectoryOverlap.CheckBackupDir(dataDir, backupDir)` (the `DownloadsDirectory` hook is gone) and the availability gate (`DirectoryProblemLocked` — a configured dir that is missing or carries no `.idnet-backup-dir` marker; GET carries `directoryProblem`, omitted while the dir is fine) — `UpdateConfig` throws `ArgumentException` (→ 400; saving a non-empty dir creates it and writes the marker; the `encryption` patch's iteration floor 600 000 refuses below it the same way), a run throws `BackupDirectoryRejectedException` from `ValidateDirectoryLocked` or `ValidateAvailableLocked` (→ 409 on create) or `BackupPassphraseRequiredException` when encryption is on and no passphrase was supplied — the create request's `passphrase` field or the `IDNET_BACKUP_PASSPHRASE` env seam (→ 400, nothing written; any other run failure, an archive write included, stays a 500 — the old `InvalidDataException` from a corrupt persisted interval/keep is gone: it resets to its default at load with one Warn) |
 | GET /api/server/update, POST /api/server/update/check, POST /api/server/update/run | `ServerUpdateService` (`WebOptions.ServerUpdate`): `Snapshot()` / `CheckAsync` (single-flight) / `ApplyAsync` (apply gate → `UpdateHttp.DownloadVerifiedAsync` → `SelfReplace.ReplaceExecutable` → `RequestShutdown`) → `ServerUpdateApplyResult(Status, Snapshot, Error?)` |
 | /api/downloads/{**rest} (any method) | REMOVED — an explicit `404 "not found"` map in `WebServer.MapRoutes`; `/downloads/*` falls through to the static catch-all (`404`) |
 | GET/PUT /api/settings/bind · trust-proxy · public-ip | `SettingsStore` (`<data>/settings.json`, keys `webHost` / `trustProxy` / `publicIpPin`) + `ProxyTrustState.SetEffective` (live swap) + `PublicAddress.SetPin` (live pin); bind read once at boot by `Program.cs` (`IPAddress.TryParse`, default loopback), validated on save (`NetworkInterface.GetAllNetworkInterfaces()` unicast addresses, `Socket.OSSupportsIPv6`, the node's `OverlayIp` — 400 otherwise) and, when the saved non-loopback address cannot be bound, answered on a `127.0.0.1` fallback with `WebOptions.BindFailure` → `bindError`; env `IDNET_WEB_TRUST_PROXY` / `IDNET_PUBLIC_IP` stay boot hard-overrides |
+| GET/PUT /api/settings/tls | `SettingsStore` (keys `tls.enabled` / `tls.certPath` / `tls.keyPath`, restart-applied like `webHost`) + `TlsSettings` (`src/IdNet.Server/Web/TlsSettings.cs`: `ResolvePaths` over the `<data>/tls/cert.pem`+`key.pem` convention, `Load` the fail-closed startup validation — `missing`/`unparseable`/`expired`, one Error naming the class + exit 1 — and `RunExpiryRecheck` the daily 14-day expiry Warn) + `WebOptions.Tls` (the loaded certificate; the primary listener serves https on the same bind+port via `ConfigureHttpsDefaults`/`UseHttps`, the mesh listener never takes it); PUT persists only — the pair is validated at the NEXT start |
 | GET /api/logs | `ServerLog.Recent()` (live ring) + `<data>/idnet.db` stored rows via `ILogStore.Query` / paged `QueryBackward` (`sort=newest` + cursor); merged, deduped, capped by `limit` with the `truncated` flag |
 | GET /api/logs/download | same sources via lazy `ILogStore.Enumerate`, streamed text/plain attachment (~64 MiB cap), no interface behind it |
 | GET/PUT /api/logs/level | `ServerLog.MinimumLevel` (`LoggingLevelSwitch`) + `ServerLog.LevelSource`; PUT persists through `SettingsStore` (`<data>/settings.json`, key `logLevel`) |
@@ -1020,8 +1083,8 @@ on the desktop, in-tunnel responder on Android), with the same name semantics th
 - Case-insensitive on both the device name and the network label; the device-name part may be dotted
   (`alice.pc.work.idnet` finds the registered `alice-pc`) — both sides match through the same normalization
   (`DnsServer.NormalizeName`: lowercase, non-alphanumerics → `-`, ≤ 63 chars).
-- A/AAAA in zone: A → the member's overlay IP (TTL 5 s); AAAA and other types → NOERROR with no answer (IPv4-only
-  overlay). Unknown name or network → NXDOMAIN.
+- A/AAAA in zone: A → the member's overlay IP, AAAA → its /128 overlay IPv6 (both TTL 5 s); a query for a family the
+  member carries no record of — or any other type — → NOERROR with no answer (NODATA). Unknown name or network → NXDOMAIN.
 - **Collisions**: the server suffixes the later joiner's directory name with a short node id at registration
   (`dual`, `dual-a1b2c3`) — both stay resolvable, and the web UI shows the resolvable label.
 - **Offline = NXDOMAIN** (the lease may already be reused).

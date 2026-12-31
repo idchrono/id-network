@@ -56,7 +56,7 @@ public sealed class CleanupRoutingCommandTests
         public bool RoutingLeftoversPresent(bool includeLeakGuard = true) => !GuardRemoved && includeLeakGuard; // guard chains only: clean once lifted, or when the run kept them on purpose
 
         public ITun CreateTun() => throw new PlatformNotSupportedException("a one-shot cleanup test must not open a TUN");
-        public void ConfigureInterface(string iface, System.Net.IPAddress ip, string subnet) => throw new PlatformNotSupportedException();
+        public void ConfigureInterface(string iface, System.Net.IPAddress ip, string subnet, System.Net.IPAddress? ipv6 = null, string? subnetIpv6 = null) => throw new PlatformNotSupportedException();
         public void SetupFullTunnel(TunnelRouting routing) => throw new PlatformNotSupportedException();
         public void TeardownFullTunnel(TunnelRouting routing) { }
         public string? ExitNodeUnsupported => "test platform";
@@ -176,7 +176,7 @@ public sealed class CleanupRoutingCommandTests
         public bool RoutingLeftoversPresent(bool includeLeakGuard = true) => includeLeakGuard; // the guard chains stand
 
         public ITun CreateTun() => throw new PlatformNotSupportedException("a one-shot cleanup test must not open a TUN");
-        public void ConfigureInterface(string iface, System.Net.IPAddress ip, string subnet) => throw new PlatformNotSupportedException();
+        public void ConfigureInterface(string iface, System.Net.IPAddress ip, string subnet, System.Net.IPAddress? ipv6 = null, string? subnetIpv6 = null) => throw new PlatformNotSupportedException();
         public void SetupFullTunnel(TunnelRouting routing) => throw new PlatformNotSupportedException();
         public void TeardownFullTunnel(TunnelRouting routing) { }
         public string? ExitNodeUnsupported => "test platform";

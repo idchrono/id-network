@@ -50,6 +50,7 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
     private IPAddress? _physicalGw;  // resolved BEFORE any /1 split exists — afterwards every lookup answers with the utun itself
     private IPAddress? _serverIp;    // whose escape route goes with the global tunnel default (live mode switches)
     private IPAddress? _overlayIp;   // the gateway for into-tunnel host routes in local-default mode
+    private IPAddress? _overlayIpv6; // spec #639: the utun's own /128 overlay IPv6 — the v6 /1 split's gateway on a live mode switch
     private IReadOnlyList<string>? _localSubnets; // LAN bypass CIDRs — a live switch to full tunnel must install them with the /1s
     private volatile bool _escapeInstalled; // #177: is a /1 split with the server escape route LIVE right now (both full-tunnel forms)? RefreshControlEscape repairs exactly that line — and only that line
     private MacNetworkMonitor? _networkMonitor; // #177: one OS network-change watch per process
@@ -79,7 +80,7 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
         catch (Exception ex) { throw new Exception($"{ex.Message} (run as root — creating a utun needs it)", ex); }
     }
 
-    public void ConfigureInterface(string iface, IPAddress ip, string subnet) => NetConfig.ConfigureInterface(iface, ip, subnet);
+    public void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null) => NetConfig.ConfigureInterface(iface, ip, subnet, ipv6: ipv6, subnetIpv6: subnetIpv6); // spec #639: the /128 address + /48 route ride the same step (null against an old server)
 
     public void SetupFullTunnel(TunnelRouting r)
     {
@@ -95,14 +96,14 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
             throw new Exception("full tunnel on macOS needs the overlay IP (macOS 26 route(8) no longer accepts interface names as gateways)");
         }
 
-        _serverIp = r.ServerIp; _overlayIp = r.OverlayIp; _localSubnets = r.LocalSubnets;
+        _serverIp = r.ServerIp; _overlayIp = r.OverlayIp; _overlayIpv6 = r.OverlayIpv6; _localSubnets = r.LocalSubnets; // spec #639: the v6 gateway rides the session context like the v4 one
         _physicalGw = MacNetConfig.ResolveGateway(r.ServerIp); // captured for per-destination direct routes — BEFORE the /1s exist (SetupFullTunnel re-resolves internally afterwards, which is still pre-/1 thanks to its teardown-first)
         if (_physicalGw is null)
         {
             throw new Exception($"could not resolve the physical gateway for {r.ServerIp}"); // fail early with a clear message; SetupFullTunnel would refuse anyway
         }
 
-        MacNetConfig.SetupFullTunnel(r.Interface, r.ServerIp, r.OverlayIp, r.LocalSubnets);
+        MacNetConfig.SetupFullTunnel(r.Interface, r.ServerIp, r.OverlayIp, r.LocalSubnets, r.OverlayIpv6);
         _escapeInstalled = true; // from here the escape route is the control link's lifeline — every re-dial may need it re-carved (#177)
     }
 
@@ -142,7 +143,15 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
     public string? ExitNodeUnsupported => null;
 
     /// <summary>The pf form of the exit-node role (see <see cref="PfNat"/>): NATs the overlay space out the WAN interface, passes its flows and turns ip forwarding on. Throws with the failing command's stderr — the engine logs it and keeps the session up.</summary>
-    public void SetupExitNodeNat() => PfNat.Install();
+    public void SetupExitNodeNat()
+    {
+        // Spec #639: the exit role's v6 half refuses cleanly when the WAN has no v6 address — the named reason is
+        // the operator-visible fact (mesh v6 egress drops; the mesh and v4 egress stay up), so it rides a Warn line.
+        if (PfNat.Install() is { } reason)
+        {
+            AppLog.Warn($"exit-node: {reason}");
+        }
+    }
 
     /// <summary>Undo <see cref="SetupExitNodeNat"/> (#247): the anchor flush + this client's marker-block strip — <see cref="PfNat.Remove"/> never throws (best effort by the interface contract; a crashed session's leftover is drained again by <see cref="CleanupRouting"/>).</summary>
     public void TeardownExitNodeNat() => PfNat.Remove();
@@ -313,10 +322,10 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
     /// <summary>Per-destination local-exit routing (plan local-exit-node): host routes, the same shape as the server escape route.</summary>
     public string? LocalExitUnsupported => null;
 
-    /// <summary>The macOS local-default base needs no kernel work — without the /1 split everything already exits directly. It only remembers what a later live switch to full tunnel will need.</summary>
+    /// <summary>The macOS local-default base needs no kernel work — without the /1 split everything already exits directly (the mesh's /48 route from ConfigureInterface carries v6 too, spec #639). It only remembers what a later live switch to full tunnel will need.</summary>
     public void SetupLocalExitBase(TunnelRouting r)
     {
-        _serverIp = r.ServerIp; _overlayIp = r.OverlayIp; _localSubnets = r.LocalSubnets;
+        _serverIp = r.ServerIp; _overlayIp = r.OverlayIp; _overlayIpv6 = r.OverlayIpv6; _localSubnets = r.LocalSubnets; // spec #639: the v6 gateway rides the session context like the v4 one
         // Best-effort capture of the physical gateway for a LATER live switch to full tunnel (direct routes need it). Pure-local operation never uses it, so — unlike SetupFullTunnel, whose absence would black-hole the control link — this must not throw.
         if (r.ServerIp is { } server)
         {
@@ -331,7 +340,7 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowIden
             throw new Exception("installing the global tunnel default needs an active session first (the server and overlay IPs are captured at setup)"); // live switch only — see IClientPlatform docs
         }
 
-        MacNetConfig.InstallGlobalTunnelDefault(_serverIp, _overlayIp, _localSubnets); // resolves the physical gateway itself — BEFORE its own /1 install; LAN bypass routes come with it (see method docs)
+        MacNetConfig.InstallGlobalTunnelDefault(_serverIp, _overlayIp, _localSubnets, _overlayIpv6); // resolves the physical gateway itself — BEFORE its own /1 install; LAN bypass routes come with it (see method docs); spec #639: the v6 /1 split flips with the v4 one
         _escapeInstalled = true; // the /1 pair + escape are live in this mode too — same re-carving need on a handover (#177)
     }
 

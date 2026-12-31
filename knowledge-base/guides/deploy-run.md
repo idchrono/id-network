@@ -4,7 +4,7 @@ title: Deploy and run
 description: 'End-to-end deployment: server install (INSTALL.md one-liner or install-service by hand), the GitHub Actions release (the official update feed — the only update source; the one-time manifest-key and APK release keystore mint), VPS hardening, client join, verification, revocation, transport and log-level choice, backups, update/rollback (the server updates itself from the web UI), and the one-time move to GitHub-only updates.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-30T18:25:30+04:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T06:41:11+05:00 }
 ---
 
 # Deploy and run
@@ -72,7 +72,8 @@ Droid sources instead), so it runs without the workload), `web-ui-tests`
 it lived outside CI),
 `release-build` (the android workload + the verification build),
 `script-tests` (`scripts/tests/run-all.sh` — every hermetic `scripts/tests/*.test.sh` harness: the `build.sh
---release` layout, the GitHub Release install bootstraps, `open-firewall.sh`, the `.githooks/pre-commit` hook;
+--release` layout, the GitHub Release install bootstraps, `open-firewall.sh`, the pinned gh CLI install
+(`scripts/ensure-gh.sh`), the `.githooks/pre-commit` hook;
 the job
 runs on Node 24 via `setup-node`, when `ui-compare.test.sh` — the hermetic harness of the visual-check
 `--compare` machinery — made the harness set node-dependent; the runner's job PATH carries no node otherwise — plus
@@ -92,10 +93,13 @@ other was retired on 2026-12-24, when its registration was deleted). `script-tes
 checkout and none of the host's caches; `jq` ships with the host) runs on `idnet` too since it only starts after
 every gate finished. `release.yml` also runs on the `idnet` fleet (`runs-on: [self-hosted, linux, x64, idnet]`): it
 only triggers on a tag push, never on an untrusted fork PR, and uses the runner host's persistent caches.
-**The fleet image does not guarantee CLI tools on PATH** — `gh` was absent (the `2026.12.25.2110` release run built
-every artifact and signed the manifest, then died at `gh release create` with `gh: command not found`) — so a
-workflow that needs a tool installs its own pinned copy instead of assuming the host provides it: the pattern
-`release.yml` establishes (a sha256-checked gh tarball installed only when PATH lacks `gh`). Since
+**The fleet image does not guarantee CLI tools on PATH** — verified 2026-12-31 on all four hosts
+(`github-runner-1..4`): `gh` is absent from PATH for both the root and the runner user, and no cached gh artifact
+exists anywhere under the runners' `_work` directories — and the `2026.12.25.2110` release run proved the
+consequence (it built every artifact and signed the manifest, then died at `gh release create` with `gh: command not
+found`). So a workflow that needs a tool installs its own pinned copy instead of assuming the host provides it:
+`release.yml`'s `scripts/ensure-gh.sh` (a sha256-checked gh 2.108.0 tarball installed only when PATH lacks `gh`, the
+verified tarball cached in the host-persistent `$RUNNER_WORKSPACE/.cache/gh`, so a warm host fetches nothing). Since
 the repository is public, the fork-PR approval policy is `all_external_contributors`: a workflow from a fork PR runs
 only after the maintainer approves it, never automatically on the host. **Caches live on each runner host's own
 persistent directories, not the GitHub Actions cache**, so a run on a warm host costs almost no dependency traffic:
@@ -107,7 +111,15 @@ and does **not** use `setup-node`'s `cache: npm`: the
 GitHub cache would fetch (and re-upload on a miss) a ~50 MB archive per run, while the local cache dir — populated by
 the job's first `npm ci`, never the developer's multi-gigabyte `~/.npm` — already holds every package, and
 `npm ci --prefer-offline --no-audit --no-fund` installs from it without registry or audit round-trips (a package
-missing from the cache is still fetched). Both android-workload steps run `dotnet workload list` first and
+missing from the cache is still fetched). The two remaining per-run downloads get the same treatment — pinned to
+runner-owned dirs under `$RUNNER_WORKSPACE/.cache/` via `GITHUB_ENV` (job-level env can't reference the runner
+context): `IDNET_WINTUN_CACHE_DIR=$RUNNER_WORKSPACE/.cache/wintun`, pinned in `ci.yml`'s `release-build` and in
+`release.yml` — `build.sh`'s `fetch_wintun` verifies the cached DLL against `WINTUN_DLL_SHA256` before using it (a
+mismatch is deleted and re-fetched, never reused) and seeds the dir after every verified download, so the cache
+outlives the checkout the runner wipes between jobs; and `GH_CACHE_DIR=$RUNNER_WORKSPACE/.cache/gh` for
+`scripts/ensure-gh.sh`'s gh tarball (verified before use, seeded after a verified download). A warm host fetches
+neither wintun.dll nor the gh CLI; a host's first run pays both downloads once — the caches seed on first use.
+Both android-workload steps run `dotnet workload list` first and
 call `dotnet workload install android` only when the workload is missing: the persistent SDK in `~/.dotnet` already
 carries it, and a bare install queries the workload feed for updates on every run. No workflow uses the GitHub Actions
 cache any more — `release.yml` runs on the same fleet and pins the same `$RUNNER_WORKSPACE/.npm-cache` per host; the
@@ -125,7 +137,9 @@ with more gates queued than idle runners, the surplus waits for a runner to free
 `--connect-timeout 30 --max-time 120` and the `wget` fallback with `--connect-timeout=30 --read-timeout=30 --tries=2`
 (the unbounded fallback held the 2026-12-25 `release-build`
 to its full 30-minute job timeout on a stalled `wintun.net` response), so a stalled `wintun.net` response fails the
-gate instead of holding its runner (and the gates queued behind it when no idle runner is left).
+gate instead of holding its runner (and the gates queued behind it when no idle runner is left). On a warm host the
+fetch never happens at all: the job pins `IDNET_WINTUN_CACHE_DIR` to the host's persistent `.cache/wintun` dir, and
+the cached DLL is verified against `WINTUN_DLL_SHA256` before use.
 The workflow does not deploy to the VPS: a running server finds the release itself (its ~6 h check, or **check now**
 on the Maintenance page's **Server updates** card) and installs it on the admin's press
 ([server self-update](../features/server-web-ui/server-self-update.md)); a host that cannot self-update is updated
@@ -184,14 +198,18 @@ fire. The run goes red with `release tag 'v…' must match YYYY.MM.DD.HHMM with 
 delete the tag (`git push --delete origin <tag>`) and push the bare one.
 
 `.github/workflows/release.yml` then runs on the tag on the `idnet` runner fleet (`[self-hosted, linux, x64, idnet]` — every platform cross-compiles from Linux via
-`scripts/build.sh`): tag-shape guard (`^\d{4}\.\d{2}\.\d{2}\.\d{4}$`) → **channel guard** (`git rev-list
+`scripts/build.sh`): the runner-env pins via `GITHUB_ENV` (`TMPDIR`, `NPM_CONFIG_CACHE`,
+`IDNET_WINTUN_CACHE_DIR` and `GH_CACHE_DIR` — runner-owned dirs on the host) → `actions/checkout` (full history —
+the channel guard needs `origin/master`) → the pinned gh CLI step (`bash scripts/ensure-gh.sh` — a sha256-checked
+tarball of gh 2.108.0 installed into a runner-owned dir via `GITHUB_PATH` only when `PATH` lacks `gh`, the verified
+tarball cached under `$RUNNER_WORKSPACE/.cache/gh`; it runs after checkout because the script lives in the repo, and
+a bad install still fails the run before any build and long before `gh release create`, so a red run publishes
+nothing) → tag-shape guard (`^\d{4}\.\d{2}\.\d{2}\.\d{4}$`) → **channel guard** (`git rev-list
 --first-parent origin/master`: the tagged commit must lie on `origin/master`'s first-parent chain — releases are cut
 only from master; a tag on `develop`'s chain, or anywhere else, stops the run without publishing; first-parent, not
 ancestry, because the `develop` → `master` release PR makes every `develop` commit an ancestor of `master` — and the
 sync PR the reverse — so a plain-ancestry check would publish a `develop` tag, or a re-run of one, as stable) →
-the pinned gh CLI step (a sha256-checked tarball of gh 2.108.0 installed into a runner-owned dir via `GITHUB_PATH`
-only when `PATH` lacks `gh` — the fleet does not guarantee it; it runs before the guards, so a bad install fails the
-run before the build starts) → `dotnet test IdNet.slnx -c Release` (the ten per-product test projects under `tests/`)
+`dotnet test IdNet.slnx -c Release` (the ten per-product test projects under `tests/`)
 + the two vitest suites +
 `scripts/tests/run-all.sh` (the release gate — the SDK from `global.json`, Node 24; `TMPDIR` is pinned to the
 runner-owned temp dir as a belt-and-braces — every
@@ -358,7 +376,9 @@ supported alternative or addition
   it logs one Error `web bind: cannot listen on <ip>:<port> (<reason>) — serving the admin ui on 127.0.0.1; …`, serves on
   loopback instead and the card shows the `bind failed` notice with the reason until a new address is saved and the
   server restarted —
-  plain HTTP, so front it with TLS and keep 2FA on, and remember a
+  the UI speaks plain HTTP unless the built-in TLS is enabled (`tls.enabled` — the Access page's transport security
+  card serves the operator's own PEM pair as https on the same port), so front it with TLS (the built-in TLS or a
+  reverse proxy) and keep 2FA on, and remember a
   default-deny `scripts/open-firewall.sh` still keeps the port closed unless you allow it.
    The startup banner itself spells the recipe under the
   `web ui` line: `(remote access: ssh -L <port>:127.0.0.1:<port> <host>  then open http://127.0.0.1:<port>)`, with
@@ -374,22 +394,41 @@ supported alternative or addition
   in every log line (`admin code: S3cr…` — first 4 chars + …) and persists it 0600 to **`<data>/web-token`** (one
   startup `Warn` names the path; the file is re-minted on every unpinned start): still pin your own to keep one code across restarts. An operator-supplied code under 16 chars warns once at startup (≥32 random recommended).
   Exposing the UI publicly over HTTPS is documented in
-  [web-admin-public-exposure](web-admin-public-exposure.md) — **Nginx Proxy Manager** in front of the loopback port
-  (the built-in TLS path was removed; the guide's
-  removal note covers the upgrade). Trusted proxies are set per deploy with repeatable
+  [web-admin-public-exposure](web-admin-public-exposure.md) in two supported shapes — the **built-in TLS** (the admin
+  serves https itself on the same web port with the operator's own PEM pair, `tls.enabled`, restart-applied and
+  fail-closed; no ACME, no public :443/:80) and **Nginx Proxy Manager** in front of the loopback port. The old
+  built-in Let's Encrypt subsystem was removed; the guide's
+  [upgrade note](web-admin-public-exposure.md#upgrading-from-the-removed-lets-encrypt-path) covers it. Trusted proxies are set per deploy with repeatable
   `idnet-server install-service --trust-proxy <IP|CIDR>` — on a `--force` unit rewrite they land in one
   `Environment=IDNET_WEB_TRUST_PROXY=…` line (the runtime list is edited live on the Web UI `server access` card).
-- **Backups** are a server feature in the web UI (schedule/retention, Create now, Download) — the archive is a
-  full credential dump of `/var/lib/idnet` (0600, sha-256 in the listing) except deliberate exclusions: the backup
-  directory itself, root-level `security.json` (the TOTP secret; restoring brings the web admin up with 2FA OFF —
-  re-enroll via the Security tab or `--web-totp-reset`), the root-level `tls/` directory (leftover keys from the
-  removed built-in TLS feature), the root-level `bundle-extract/` directory (a regenerable single-file payload extract
-  cache, never a credential), any stray `*.tmp` file at
+- **Backups** are a server feature in the web UI (schedule/retention, **opt-in passphrase encryption**, Create now,
+  Download) — the archive is a full credential dump of `/var/lib/idnet` (0600, sha-256 in the listing) except
+  deliberate exclusions: the backup directory itself, root-level `security.json` (the TOTP secret; restoring brings
+  the web admin up with 2FA OFF — re-enroll via the Security tab or `--web-totp-reset`), the root-level `tls/`
+  directory (the built-in TLS's certificate/key pair — the private key never rides a downloadable archive), the
+  root-level `bundle-extract/` directory (a regenerable single-file payload extract cache, never a credential), any
+  stray `*.tmp` file at
   any depth (the stores write atomically via tmp+rename, so a leftover is never the live copy), and the live SQLite
   store `idnet.db*` (logs + traffic/host metrics; a hot WAL database cannot be archived consistently), so a restored
-  node comes up with **empty logs and empty dashboard history**. Restore it with
-  `sudo idnet-server restore idnet-backup-….tar.gz` on the host (stop → safety-copy the data dir to
-  `/var/lib/idnet.pre-restore-<stamp>` → extract → fix ownership → start).
+  node comes up with **empty logs and empty dashboard history**.
+  **Opt-in passphrase encryption:** the Backups card's "encrypt new archives with a passphrase" toggle seals every new
+  archive as `idnet-backup-….tar.gz.idnetenc` — a 57-byte header (magic `IDNETENC`, format version, KDF iterations,
+  32-byte salt, 12-byte nonce) over 64 KiB ChaCha20-Poly1305 chunks (AAD = chunk index, authenticated end marker;
+  truncation or reordering fails authentication), keyed by PBKDF2-HMAC-SHA256 (floor 600 000 iterations — the OWASP
+  2023 baseline; the config refuses less) over the passphrase + the archive's salt. The passphrase rides the create
+  request's field or the `IDNET_BACKUP_PASSPHRASE` env var (the request's field wins when both are supplied; env is
+  read per run) — never argv, never logged, never persisted (the setting carries only `encryption.enabled` +
+  `encryption.iterations`); with encryption on and no passphrase supplied the run refuses **before any write**
+  (`POST /api/backups` → 400), and scheduled runs live on the env var. Plaintext archives stay valid byte-for-byte
+  as before.
+  **Restore** — manual, as always. A plaintext archive: `sudo idnet-server restore idnet-backup-….tar.gz` on the host
+  (stop → safety-copy the data dir to `/var/lib/idnet.pre-restore-<stamp>` → extract → fix ownership → start). A
+  sealed archive must be **decrypted with the passphrase first** — `idnet-server restore` consumes a plaintext
+  `.tar.gz` (a sealed file fails its read-only `tar -tzf` probe) — via the server's own reader
+  (`EncryptedBackupArchive.CreateReader`, `src/IdNet.Server/Backup/EncryptedBackupArchive.cs`; the format is
+  versioned and pinned by the round-trip test), then restore the decrypted tar.gz as above. **An encrypted archive is
+  only as recoverable as its passphrase**: a lost passphrase makes the archive unrecoverable — there is no recovery
+  path, by design.
 - **Update** = the Maintenance page's **Server updates** card: the server checks the official feed at
   start and every ~6 h (or on **check now**), and **Update** downloads the release, verifies it against the
   release-key-signed manifest, replaces the binary and exits in order — systemd's `Restart=always` starts the new
@@ -405,8 +444,9 @@ supported alternative or addition
   **Breaking:** the built-in TLS flags
   (`--tls-domain` / `--tls-email` / `--tls-ca-staging`) are gone — a unit still passing them exits 2 the same way;
   re-run `install-service --force` and follow the guide's
-  [removal note](web-admin-public-exposure.md#removing-the-built-in-tls) (the stored update source and the
-  leftover `<data>/tls/`).
+  [upgrade note](web-admin-public-exposure.md#upgrading-from-the-removed-lets-encrypt-path) (the stored update source;
+  `<data>/tls/` is now the built-in TLS's default certificate directory — see the guide's
+  [built-in TLS section](web-admin-public-exposure.md#built-in-tls-the-operatings-own-certificate)).
   Publishing a release is the GitHub Actions release (push a version tag; see
   [Release via GitHub Actions](#release-via-github-actions-the-official-client-update-feed)) — the only
   publishing path. The version stamp lives inside the binary
@@ -426,7 +466,8 @@ supported alternative or addition
 In the browser: **Add device** → enter a name → the server mints the
 device's X25519 node key, stores the record, and shows a **one-time join link**
 (`{scheme}://{host}/join/<token>` — the origin you opened the admin UI on: `http://127.0.0.1:8787/…` through the
-`ssh -L` tunnel, `https://<domain>/…` behind the [reverse proxy](web-admin-public-exposure.md)) with a **QR code** and a live expiry countdown. The link is the credential
+`ssh -L` tunnel, `https://<domain>/…` behind the [reverse proxy](web-admin-public-exposure.md), `https://<host>:8787/…`
+with the built-in TLS enabled) with a **QR code** and a live expiry countdown. The link is the credential
 (it hands over the device's private key): 128-bit random token, **single-use** (the first import burns it), **valid
 10 minutes**, never persisted or logged. The admin UI no longer shows the key itself — only the link.
 
@@ -489,9 +530,10 @@ checked when the link is redeemed); the record stays for the audit trail (and it
 
 ### The single `default` network
 
-The server hosts exactly ONE network — the implicit **`default`** (`100.64.0.0/16`); there is no network management
+The server hosts exactly ONE network — the implicit **`default`** (`100.64.0.0/16` over IPv4 plus a random UULA /48
+over IPv6); there is no network management
 (create/rename/delete are gone from the API and the web UI) and no per-network anything. Every client joins
-`default`; `<data>/networks.json` holds only its id / name / subnet:
+`default`; `<data>/networks.json` holds only its id / name / subnet / ipv6Subnet:
 
 - Client configs carry `network: "default"` (the wire field stays); a `Register` naming another network is refused
   silently.
@@ -527,8 +569,9 @@ IK session ([PROTOCOL.md](../core/PROTOCOL.md#session-layer-client--server)); th
   so restoring a backup keeps every config working.
 - **Losing the key** (data dir lost without a backup) = every device needs a new config. **A stolen key** lets the
   thief pose as the server to clients: restore from a trusted state or delete the file (a new key is minted), then
-  reissue every config. Treat backups as secret — they contain this key
-  ([residual risks](../core/security-and-limitations.md#residual-risks-of-the-session-layer)).
+  reissue every config. Treat backups as secret — they contain this key (or seal them with the opt-in passphrase
+  encryption, above: a sealed archive stays unreadable without the passphrase, and a lost passphrase makes it
+  unrecoverable) ([residual risks](../core/security-and-limitations.md#residual-risks-of-the-session-layer)).
 - **No key flags.** `--psk-file` / `--psk-hex` and the old network-secret file are removed: as the first argument
   the server rejects them as unknown options (exit 2); later on a command line the server does not validate flags, so
   an old unit line would start and ignore them — re-run `idnet-server install-service` to rewrite the unit. The
@@ -542,7 +585,9 @@ IK session ([PROTOCOL.md](../core/PROTOCOL.md#session-layer-client--server)); th
   whenever the server key changes.
 - **Serve the join link over TLS.** A join link delivers the device's private key and the server public key; over plain
   HTTP an on-path attacker can read it or swap `serverPubHex` for its own key. Hand links out through the `ssh -L`
-  tunnel or publish the web UI behind a TLS reverse proxy ([web-admin-public-exposure](web-admin-public-exposure.md)).
+  tunnel, publish the web UI behind a TLS reverse proxy, or enable the
+  [built-in TLS](web-admin-public-exposure.md#built-in-tls-the-operatings-own-certificate)
+  ([web-admin-public-exposure](web-admin-public-exposure.md)).
 
 ## Moving to GitHub-only updates
 
@@ -569,7 +614,9 @@ client would never find a new build. The move is therefore **one ordered, one-ti
    The rewritten unit runs as **root** with `ReadWritePaths=` for the binary's directory, and `--force` re-owns the
    data dir (`chown -R root:root`) before writing it, so a host that ran as `idnet` keeps reading its 0600 state; a
    backup dir configured outside the data dir (the `directory` in `<data>/backups.json`) is re-owned too, but never
-   recursively — only the dir itself and the `idnet-backup-*.tar.gz` archives directly in it — so backups keep writing;
+   recursively — only the dir itself and the `idnet-backup-*.tar.gz` archives directly in it (the glob is the
+   plaintext shape — sealed `….tar.gz.idnetenc` archives in an external dir are not re-owned; a known follow-up gap)
+   — so backups keep writing;
    a backup dir that contains the data dir (or a filesystem root) is skipped with a note ([install and update](../features/client-updates/install-service.md#server-install--update)). From then on the
    **Server updates** card installs new releases. An old deploy command's `--dl` / `--no-dl` / `--dl-dir` are
    accepted with a warning.

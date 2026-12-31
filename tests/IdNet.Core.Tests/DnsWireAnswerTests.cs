@@ -155,4 +155,41 @@ public class DnsWireAnswerTests
         // a cut inside the fixed RR header (but past the pointer) must answer the same way
         Assert.False(DnsWire.TryParseResponse(full[..(answerAt + 8)], out _, out _, out _, out _));
     }
+
+    // ---- spec #639: the AAAA record — built, parsed and re-rendered like its A twin ---------------------------------
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void BuildResponse_renders_an_AAAA_record_for_an_AAAA_query()
+    {
+        var v6 = IPAddress.Parse("fd6a:f42c:9107::30");
+        var pkt = DnsWire.BuildResponse(0xBEEF, "dual.work.idnet", DnsWire.TypeAAAA, DnsWire.RcodeNoError, true, 5, v6);
+        Assert.True(DnsWire.TryParseResponse(pkt, out var id, out var rcode, out var question, out var answers));
+        Assert.Equal(0xBEEF, id);
+        Assert.Equal(DnsWire.RcodeNoError, rcode);
+        Assert.Equal("dual.work.idnet", question);
+        var answer = Assert.Single(answers);
+        Assert.Equal(DnsWire.TypeAAAA, answer.Type);
+        Assert.Equal(v6, answer.A); // the AAAA record carries the 16-byte address, surfaced by the parser
+        Assert.Equal(5, answer.Ttl);
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void BuildAnswerResponse_round_trips_an_AAAA_answer()
+    {
+        // The forwarder's cache re-renders through this builder — a forwarded AAAA answer must survive the trip
+        // (parse → re-render → parse) exactly like an A answer does.
+        var v6 = IPAddress.Parse("2001:db8::1");
+        var query = DnsWire.BuildQuery(0x1234, "v6.test", DnsWire.TypeAAAA);
+        var answers = new (ushort Type, int Ttl, IPAddress? A, string? CnameTarget)[]
+        {
+            (DnsWire.TypeAAAA, 61, v6, null),
+            (DnsWire.TypeAAAA, 7, IPAddress.Parse("2001:db8::2"), null),
+        };
+        var rendered = DnsWire.BuildAnswerResponse(query, DnsWire.RcodeNoError, answers);
+        Assert.True(DnsWire.TryParseResponse(rendered, out var id, out var rcode, out var question, out var parsed));
+        Assert.Equal(0x1234, id);
+        Assert.Equal(DnsWire.RcodeNoError, rcode);
+        Assert.Equal("v6.test", question);
+        Assert.Equal(answers, parsed); // same tuples — types, per-record TTLs, IPs, in order
+    }
 }

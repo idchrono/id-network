@@ -41,7 +41,7 @@ public static class TunIp
 
         if ((ipPacket[0] >> 4) != 4)
         {
-            return false; // IPv4 only — the overlay is IPv4, so is our answer
+            return false; // IPv4 only — the on-fd resolver path is v4 (the phone's resolver points at a v4 address); the zone's AAAA records (spec #639) ride inside these v4 answers
         }
 
         var ihl = (ipPacket[0] & 0x0F) * 4;
@@ -271,8 +271,9 @@ public sealed class TunDnsResponder : IDisposable
 
     /// <summary>The <c>&lt;device&gt;.&lt;network&gt;.idnet</c> zone, answered from the live directory (the same
     /// rules as <see cref="DnsServer"/>: the last label before the zone is the network id, everything before it is
-    /// the device name — matched normalized, network-agnostic): NXDOMAIN for unknown devices, NODATA for non-A types
-    /// (the overlay is IPv4), a short TTL for hits (overlay IPs are leases).</summary>
+    /// the device name — matched normalized, network-agnostic): NXDOMAIN for unknown devices, the A or AAAA record
+    /// (spec #639) for the query's family when the member carries one, NODATA when it does not, a short TTL for hits
+    /// (overlay IPs are leases).</summary>
     private byte[] ZoneResponse(ushort id, string name, ushort qtype, bool rd)
     {
         var rest = name[..^DnsServer.Zone.Length].TrimEnd('.').ToLowerInvariant();
@@ -281,6 +282,7 @@ public sealed class TunDnsResponder : IDisposable
         var norm = DnsServer.NormalizeName(namePart);
 
         IPAddress? ip = null;
+        IPAddress? ip6 = null; // spec #639: the member's /128 overlay IPv6 — the AAAA half of the same walk
         if (norm.Length > 0)
         {
             try
@@ -290,21 +292,32 @@ public sealed class TunDnsResponder : IDisposable
                 {
                     ip = parsed;
                 }
+
+                if (_directory.TryResolveIpv6(norm, out var s6) && s6 is not null
+                    && IPAddress.TryParse(s6, out var parsed6))
+                {
+                    ip6 = parsed6;
+                }
             }
             catch { /* a broken directory must not take the resolver down */ }
         }
 
-        if (ip is null)
+        if (ip is null && ip6 is null)
         {
             return DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNxDomain, rd, 0, null);
         }
 
-        if (qtype != DnsWire.TypeA)
+        if (qtype == DnsWire.TypeA && ip is not null)
         {
-            return DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, rd, 0, null);
+            return DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, rd, DnsServer.TtlSeconds, ip);
         }
 
-        return DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, rd, DnsServer.TtlSeconds, ip);
+        if (qtype == DnsWire.TypeAAAA && ip6 is not null)
+        {
+            return DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, rd, DnsServer.TtlSeconds, ip6); // spec #639: the AAAA record rides the directory's v6 half
+        }
+
+        return DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, rd, 0, null); // the name resolves in the other family, or is neither A nor AAAA: NODATA
     }
 
     /// <summary>Foreign names: the pinned DoH provider hosts first (recursion guard — every configured provider,

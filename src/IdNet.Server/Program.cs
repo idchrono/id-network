@@ -39,6 +39,8 @@ const string Usage = """
 
         Service installs and manual runs are env-driven too: IDNET_TCP_PORT, IDNET_UDP_PORT (7443), IDNET_DATA_DIR,
         IDNET_WEB (0/1), IDNET_WEB_PORT (8787), IDNET_WEB_TOKEN (the admin code override — env only, argv never),
+        IDNET_BACKUP_PASSPHRASE (the opt-in backup-encryption passphrase — env only, argv never, never logged; the
+        web ui's Backups-card create field is the other channel, and a request's field wins when both are supplied),
         IDNET_WEB_TRUST_PROXY (comma-separated IP/CIDR list: run behind a reverse proxy (e.g. Nginx Proxy Manager)? Its
         X-Forwarded-For / X-Forwarded-Proto headers are trusted ONLY when the request's TCP peer matches this list —
         login lockout and join-link URLs then key on the REAL client address; headers from peers outside the list are
@@ -197,6 +199,36 @@ int Serve(string[] a)
     if (webBindSettingBad) // a hand-edited webHost typo must not silently widen OR narrow the bind — say what actually got bound
     {
         ServerLog.Warn("settings.json: webHost is not an IP literal — ignored, the admin UI binds 127.0.0.1 until PUT /api/settings/bind fixes it");
+    }
+
+    // Built-in admin TLS (spec #640): the tls.enabled / tls.certPath / tls.keyPath settings — restart-applied like
+    // webHost, written by the Access page's TLS card. Resolved HERE, before anything serves: with the setting on the
+    // operator's PEM pair is loaded and validated (exists, parses, unexpired — TlsSettings.Load), and a bad pair
+    // FAILS CLOSED with one Error naming the class (the security.json pattern), never a silent plain-http fallback —
+    // systemd then restart-loops until the operator fixes the pair on the host and restarts. The web ui off ⇒ TLS has
+    // nothing to serve: one Warn, ignored (the IDNET_WEB_TRUST_PROXY posture). The loaded certificate and the resolved
+    // paths ride into WebOptions.Tls below — the paths ride even while the setting is off, so the card reports them.
+    var tlsEnabled = settings.Get(SettingsStore.TlsEnabledKey, false);
+    var (tlsCertPath, tlsKeyPath) = IdNet.Server.Web.TlsSettings.ResolvePaths(settings, dataDir);
+    System.Security.Cryptography.X509Certificates.X509Certificate2? tlsCert = null;
+    if (tlsEnabled)
+    {
+        if (webPort is null)
+        {
+            ServerLog.Warn("settings.json: tls.enabled is on but the web ui is off (start it with --web-port [PORT] / IDNET_WEB) — TLS has nothing to serve; ignored this run");
+        }
+        else
+        {
+            var loaded = IdNet.Server.Web.TlsSettings.Load(tlsCertPath, tlsKeyPath, out var tlsFailure);
+            if (tlsFailure is not null)
+            {
+                ServerLog.Error(tlsFailure.Message); // the one Error naming the failure class + the recovery
+                ServerLog.Shutdown(); // flush whatever warned before the fatal config error, then exit
+                return 1; // fail closed — the admin ui never falls back to plain http
+            }
+
+            tlsCert = loaded;
+        }
     }
 
     var clientsPath = Path.Combine(dataDir, "clients.json");
@@ -466,7 +498,8 @@ int Serve(string[] a)
             try
             {
                 // Admin access is loopback by default; the Warn below spells out that the UI still speaks plain HTTP
-                // when the saved webHost binds beyond loopback (the server-access card, #236).
+                // when the saved webHost binds beyond loopback AND the built-in TLS is off (the server-access card,
+                // #236; spec #640 — with TLS serving https the same widened bind gets an Info line instead).
                 // Token resolution (spec #236): env IDNET_WEB_TOKEN > the 0600 <data>/web-token file > generated.
                 // argv is never a token source (#211 stays closed — the --web-token flag is gone).
                 // Weak-code warning (plan admin-public-exposure-hardening task 01): only an OPERATOR-supplied code is judged — the
@@ -531,7 +564,13 @@ int Serve(string[] a)
                     ServerUpdate: serverUpdate,
                     // The uptime clock behind /api/auth/status's uptimeSeconds (#437): the process clock from the top of Serve.
                     Uptime: () => processClock.Elapsed)
-                { Host = webBind }; // settings.json webHost (default loopback) — the Web UI bind card persists the next boot's value here
+                {
+                    Host = webBind, // settings.json webHost (default loopback) — the Web UI bind card persists the next boot's value here
+                    // Spec #640: the built-in TLS — the resolved paths ride even while the setting is off (the card
+                    // reports them); the certificate is null unless tls.enabled validated a pair at the top of Serve,
+                    // in which case the primary listener serves https on this same bind + port.
+                    Tls = new IdNet.Server.Web.TlsOptions(tlsCertPath, tlsKeyPath, tlsCert),
+                };
                 web = new IdNet.Server.Web.WebServer(webOptions);
                 var effectiveBind = webBind;
                 try
@@ -555,15 +594,44 @@ int Serve(string[] a)
 
                 serverUpdate?.Start(cts.Token); // spec #461: one check now that the web host is up, then every ~6 h — never stacking
 
+                // Spec #640: the daily expiry recheck — Warn while the SERVED certificate is inside the 14-day window
+                // (or already expired). The first pass runs now (an operator whose cert expires soon learns at boot,
+                // not 24 h later), then every 24 h under the lifetime CTS. There is no auto-renewal: the operator
+                // renews the PEM pair by hand and restarts — the card shows the expiry, this Warn is the runway.
+                if (tlsCert is not null)
+                {
+                    var recheckCert = tlsCert;
+                    var recheckPath = tlsCertPath;
+                    _ = Task.Run(async () =>
+                    {
+                        IdNet.Server.Web.TlsSettings.RunExpiryRecheck(recheckCert, recheckPath, DateTimeOffset.UtcNow, ServerLog.Warn);
+                        while (!cts.IsCancellationRequested)
+                        {
+                            try { await Task.Delay(TimeSpan.FromHours(24), cts.Token); }
+                            catch (OperationCanceledException) { break; } // shutting down — the loop ends with the process
+                            IdNet.Server.Web.TlsSettings.RunExpiryRecheck(recheckCert, recheckPath, DateTimeOffset.UtcNow, ServerLog.Warn);
+                        }
+                    }, cts.Token);
+                }
+
+                // The scheme the primary listener actually serves — https when the built-in TLS loaded (spec #640),
+                // http otherwise. Derived from the resolved URL so the banner, the tunnel hint and the beyond-loopback
+                // line never claim a scheme the socket does not speak.
+                var adminScheme = web.BaseUrl.StartsWith("https", StringComparison.Ordinal) ? "https" : "http";
                 ServerLog.Info($"web ui    : {web.BaseUrl}   admin code: {AdminToken.MaskToken(token)}"); // masked form only (plan admin-public-exposure-hardening task 01): these lines land in journald AND <data>/logs, which authed GET /api/logs serves back verbatim — the full code must never be written by the server.
                 if (IsLoopbackBind(effectiveBind))
                 {
-                    ServerLog.Info($"            (remote access: ssh -L {wp}:127.0.0.1:{wp} <host>  then open http://127.0.0.1:{wp})"); // '<host>' is a literal the operator replaces — the loopback bind makes the tunnel the outside path
+                    ServerLog.Info($"            (remote access: ssh -L {wp}:127.0.0.1:{wp} <host>  then open {adminScheme}://127.0.0.1:{wp})"); // '<host>' is a literal the operator replaces — the loopback bind makes the tunnel the outside path
+                }
+                else if (adminScheme == "http")
+                {
+                    var bindScope = IsWildcardBind(effectiveBind) ? "all interfaces" : effectiveBind.ToString();
+                    ServerLog.Warn($"web bind: the admin ui is reachable beyond loopback (bound to {bindScope}) over plain HTTP — the admin code and any TOTP code travel unencrypted; put TLS in front (IDNET_WEB_TRUST_PROXY) and keep 2FA + a strong admin code on");
                 }
                 else
                 {
                     var bindScope = IsWildcardBind(effectiveBind) ? "all interfaces" : effectiveBind.ToString();
-                    ServerLog.Warn($"web bind: the admin ui is reachable beyond loopback (bound to {bindScope}) over plain HTTP — the admin code and any TOTP code travel unencrypted; put TLS in front (IDNET_WEB_TRUST_PROXY) and keep 2FA + a strong admin code on");
+                    ServerLog.Info($"web bind: the admin ui is reachable beyond loopback (bound to {bindScope}) over https (tls.enabled) — the admin code and TOTP codes ride the encrypted transport; keep 2FA + a strong admin code on and match the trust-proxy list to any proxy in front");
                 }
                 ServerLog.Info("            (add/revoke clients here; 'add device' hands out a one-time join link — scan the QR or open it on the device)");
                 if (tokenFilePath is not null)

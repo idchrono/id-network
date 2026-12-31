@@ -274,6 +274,13 @@ AnsweredBy, FromCache, Addresses, Error)`:
 - **The `.idnet` zone match is on a label boundary** (`DnsServer.IsInZone`, shared by both): the bare `idnet` apex or a
   name ending in `.idnet`, case-insensitive. `foo.rapidnet` and `corpidnet` are foreign names — forwarded, or REFUSED
   by a zone-only resolver — instead of getting a local NXDOMAIN.
+- **The zone answers A and AAAA** from the live directory's two halves (`IDeviceDirectory.TryResolve` / `TryResolveIpv6`,
+  served on both hosts by `MeshDeviceDirectory` — the desktop over the session's peer list, Android over the same): an A query gets the
+  member's overlay IPv4, an AAAA query its /128 overlay IPv6 — `DnsWire` renders and parses both, the answer record's type
+  following the query's. A name that resolves in one family but not the other answers **NODATA** for the missing one (never
+  NXDOMAIN for a name that does resolve), and NXDOMAIN only when neither family resolves; a v4-only member (an older
+  server's directory carries no v6 half) answers NODATA for its AAAA. The node's OWN name resolves too — the directory's
+  self seam carries its own overlay IPv6 beside its overlay IPv4 — since the peer list never contains self.
 - **The upstream response parser walks the whole message** (`TryParseResponse`): after the answers it skips the
   authority section (`nscount` — an SOA, NS records) and then the additional section (glue, EDNS OPT), and owner names
   in those records may be labels followed by a compression pointer, the root name or a pointer chain (followed under

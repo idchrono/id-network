@@ -39,8 +39,9 @@ public static class OpenWrtGateway
     /// <summary>The v4 filter FORWARD chain: allow LAN→TUN + established/related back, drop LAN→WAN while armed.</summary>
     public const string FwdChain = "IDNETFWD";
 
-    /// <summary>The v6 twin (ip6tables filter FORWARD): the mesh stays IPv4-only, so the guard blocks forwarded v6 to
-    /// WAN while armed; LAN-local v6 (link-local, multicast, configured prefixes) is unaffected.</summary>
+    /// <summary>The v6 twin (ip6tables filter FORWARD): the mesh is dual-stack (spec #639), so a live session's tunnel
+    /// interface gets the v4 chain's ACCEPT pair; while armed the guard otherwise blocks forwarded v6 to WAN.
+    /// LAN-local v6 (link-local, multicast, configured prefixes) is unaffected.</summary>
     public const string FwdChainV6 = "IDNETFWD6";
 
     /// <summary>The v4 rotation slot (#246-style hardening): the never-published candidate a refresh fills COMPLETE
@@ -145,18 +146,26 @@ public static class OpenWrtGateway
         return rules;
     }
 
-    /// <summary>The v6 fill twin (exposed for tests; no execution): the mesh is IPv4-only so there is no TUN ACCEPT — the
-    /// guard blocks forwarded v6 to WAN while armed; link-local, multicast and the configured v6 LAN prefixes stay
-    /// (LAN-local v6 unaffected), then the carve-out jump and the catch-all DROP.</summary>
+    /// <summary>The v6 fill twin (exposed for tests; no execution): the mesh is dual-stack (spec #639), so the tunnel
+    /// interface gets the same ACCEPT pair the v4 chain carries — forwarded v6 INTO the tunnel passes, and the replies
+    /// back from it ride the created states. Without a tunnel interface (a guard armed before the session) there is no
+    /// v6 path to open: the guard blocks forwarded v6 to WAN while armed; link-local, multicast and the configured v6
+    /// LAN prefixes stay (LAN-local v6 unaffected), then the carve-out jump and the catch-all DROP.</summary>
     public static IReadOnlyList<NetCommand> GuardFillCommandsV6(GuardPolicy policy, string chain)
     {
         var rules = new List<NetCommand>
         {
             new("ip6tables", $"-N {chain}", Quiet: true),
             new("ip6tables", $"-F {chain}"),
-            new("ip6tables", $"-A {chain} -d fe80::/10 -j ACCEPT"), // link-local: ND, RA, mDNS/DNS-SD
-            new("ip6tables", $"-A {chain} -d ff00::/8 -j ACCEPT"), // multicast
         };
+        if (policy.TunnelInterface is { Length: > 0 } tun) // spec #639: the mesh's v6 path — the same pair the v4 chain carries
+        {
+            rules.Add(new("ip6tables", $"-A {chain} -o {tun} -j ACCEPT")); // into the tunnel — the intended path
+            rules.Add(new("ip6tables", $"-A {chain} -i {tun} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT")); // replies back
+        }
+
+        rules.Add(new("ip6tables", $"-A {chain} -d fe80::/10 -j ACCEPT")); // link-local: ND, RA, mDNS/DNS-SD
+        rules.Add(new("ip6tables", $"-A {chain} -d ff00::/8 -j ACCEPT")); // multicast
         foreach (var cidr in policy.LanCidrs.Where(IsV6))
         {
             rules.Add(new("ip6tables", $"-A {chain} -d {cidr} -j ACCEPT"));

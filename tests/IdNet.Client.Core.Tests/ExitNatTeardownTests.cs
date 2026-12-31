@@ -94,7 +94,7 @@ public sealed class ExitNatSessionTeardownTests
 
         public string Name => "exit-nat-fake";
         public ITun CreateTun() => LoopbackTun.CreatePair().A;
-        public void ConfigureInterface(string iface, IPAddress ip, string subnet) { }
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null) { }
         public void SetupFullTunnel(TunnelRouting r) { }
         public void TeardownFullTunnel(TunnelRouting r) { }
         public string? ExitNodeUnsupported => null; // the role is supported here — the gate must let it through

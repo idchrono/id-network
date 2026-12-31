@@ -38,16 +38,22 @@ internal sealed class RegistryGate
     {
         var persisted = _ctx.ClientLookup(reg.NodeIdHex)?.AssignedIp;
         string ip;
+        string? ipv6;
         if (persisted is not null && net.Subnet.OffsetOf(persisted) is not null)
         {
             ip = persisted;
+            ipv6 = null; // a persisted v4 assignment carries no v6 half (a pre-#639 record) — allocated below unless a lease holds one
         }
         else
         {
-            ip = TakeLeaseLocked(net, reg.NodeIdHex) ?? AllocateIp(net);
+            var lease = TakeLeaseLocked(net, reg.NodeIdHex);
+            ip = lease?.Ip ?? AllocateIp(net);
+            ipv6 = lease?.IpV6; // spec #639: the v6 half rides the same lease window as the v4 address
         }
+
+        ipv6 ??= AllocateV6(net); // spec #639: every member gets a /128 alongside its v4 address — a reused or persisted v4 has no v6 half yet
         net.Leases.Remove(reg.NodeIdHex);                               // active again — no longer a candidate for reuse by someone else
-        var m = new Member(reg.NodeIdHex, reg.PubKeyHex, ip, reg.Hostname, reg.Gateway);
+        var m = new Member(reg.NodeIdHex, reg.PubKeyHex, ip, reg.Hostname, reg.Gateway) { OverlayIpv6 = ipv6 };
         _ctx.Touch(m); // the liveness clock starts fresh at creation (#433) — the stamps carry no wall-clock initializer, Touch is their only writer
         net.Members[reg.NodeIdHex] = m;
         persist = !string.Equals(persisted, ip, StringComparison.Ordinal); // #432: only a changed address is worth a write-back
@@ -75,7 +81,7 @@ internal sealed class RegistryGate
         return d;
     }
 
-    private string? TakeLeaseLocked(Net net, string nodeIdHex)
+    private (string Ip, string? IpV6, long Ts)? TakeLeaseLocked(Net net, string nodeIdHex)
     {
         if (!net.Leases.TryGetValue(nodeIdHex, out var lease))
         {
@@ -83,7 +89,7 @@ internal sealed class RegistryGate
         }
 
         net.Leases.Remove(nodeIdHex); // expired or not, it's consumed either way (caller falls back to a fresh allocation when expired)
-        return _ctx.Time.GetElapsedTime(lease.Ts) <= LeaseTtl ? lease.Ip : null; // (#433) monotonic age — a wall-clock step can neither expire a fresh lease early nor keep a stale one alive
+        return _ctx.Time.GetElapsedTime(lease.Ts) <= LeaseTtl ? lease : null; // (#433) monotonic age — a wall-clock step can neither expire a fresh lease early nor keep a stale one alive; spec #639: the lease carries the v6 half beside the v4 address
     }
 
     private string AllocateIp(Net net)
@@ -95,6 +101,19 @@ internal sealed class RegistryGate
 
         net.NextHost++;
         return net.Subnet.IpAt(net.NextHost);
+    }
+
+    /// <summary>Spec #639: the v6 twin of <see cref="AllocateIp"/> — a /128 from the network's random UULA /48,
+    /// sequentially in the subnet's low-order 32 bits (the first joiner gets base+1, exactly like the v4 sequence).</summary>
+    private string AllocateV6(Net net)
+    {
+        if (net.NextV6Host >= uint.MaxValue - 1)
+        {
+            throw new InvalidOperationException($"overlay IPv6 subnet {net.V6.Cidr} is exhausted");
+        }
+
+        net.NextV6Host++;
+        return net.V6.IpAt(net.NextV6Host);
     }
 
     /// <summary>A client selected a preferred exit-node gateway. Store the preference — exit routing consults it.</summary>
@@ -153,6 +172,7 @@ internal sealed class RegistryGate
         NodeIdHex = m.NodeIdHex,
         PubKeyHex = m.PubKeyHex,
         OverlayIp = m.OverlayIp,
+        OverlayIpv6 = m.OverlayIpv6,                                                        // spec #639: the member's /128 overlay IPv6 rides the directory entry (omitted when the network is v4-only)
         Hostname = m.Hostname ?? "",
         Gateway = m.IsGateway,
         LanAddresses = m.LanAddresses is { Count: > 0 } a ? [.. a] : null,               // plan lan-direct #178: the sanitized LAN endpoint claims ride the directory; omitted when none — presence is the direct-capability marker

@@ -157,6 +157,18 @@ interface SettingsState {
     pinEnv: string | null; // the IDNET_PUBLIC_IP seed (decides source: env vs settings)
     address: { host?: string | null; source: string }; // GET /api/server/address — the effective host + how it was found
     autoAddress: { host?: string | null; source: string }; // what clearing the pin falls back to
+    tls: TlsView; // spec #640: the built-in TLS card's live state — PUT {enabled} flips it + restartRequired
+}
+
+// The GET /api/settings/tls view (spec #640) — mirrors the endpoint's shape; nulls omitted like the wire contract.
+interface TlsView {
+    enabled: boolean;
+    serving: boolean;
+    certPath?: string;
+    keyPath?: string;
+    subject?: string;
+    notAfterUtc?: string;
+    restartRequired: boolean;
 }
 
 function answerSettings(s: SettingsState, p: string, init?: RequestInit) {
@@ -236,6 +248,23 @@ function answerSettings(s: SettingsState, p: string, init?: RequestInit) {
             s.address = { host: raw, source: "pin" }; // the pin wins for join links from this very response on
         }
         return jsonOk(pinView());
+    }
+    if (p === "/api/settings/tls") {
+        // spec #640: GET answers the live view; PUT {enabled} persists it and flips restartRequired (saved != served)
+        // — a running Kestrel cannot swap its scheme live, so the answer is 204 and the card re-GETs.
+        if (init?.method !== "PUT") return jsonOk({ ...s.tls });
+        let body: unknown;
+        try {
+            body = JSON.parse(String(init.body));
+        } catch {
+            return jsonErr(400, `invalid JSON body`);
+        }
+        const v = (body as { enabled?: unknown } | null)?.enabled;
+        if (typeof body !== "object" || body === null || !("enabled" in body) || (v !== null && typeof v !== "boolean"))
+            return jsonErr(400, "bad 'enabled' — expected true, false or null");
+        const enabled = v === null ? false : (v as boolean);
+        s.tls = { ...s.tls, enabled, restartRequired: enabled !== s.tls.serving };
+        return { status: 204, ok: true, statusText: "No Content", json: async () => null };
     }
     return null;
 }
@@ -373,6 +402,8 @@ export function stubServer(
         "/api/settings/bind": { host: "127.0.0.1", effectiveHost: "127.0.0.1", restartRequired: false },
         "/api/settings/trust-proxy": { entries: [], source: "default" },
         "/api/settings/public-ip": { source: "default" }, // the GET body carries no "ip" key while the pin is unset (WhenWritingNull)
+        // spec #640: the built-in TLS card defaults to the shipped posture — plain http, no certificate loaded.
+        "/api/settings/tls": { enabled: false, serving: false, certPath: "/var/lib/idnet/tls/cert.pem", keyPath: "/var/lib/idnet/tls/key.pem", restartRequired: false },
         "/api/server/address": { host: null, source: "none" },
         ...overrides,
     };
@@ -400,7 +431,12 @@ export function stubServer(
         pinEnv: null,
         address: { host: null, source: "none" },
         autoAddress: { host: null, source: "none" },
+        tls: { enabled: false, serving: false, certPath: "/var/lib/idnet/tls/cert.pem", keyPath: "/var/lib/idnet/tls/key.pem", restartRequired: false },
     };
+    // spec #640: the TLS card's live state seeds from its override row wholesale (a serving view with subject/expiry,
+    // or an off view); the PUT below mutates `enabled` + restartRequired like the real endpoint.
+    const tlsSeed = table["/api/settings/tls"] as TlsView | undefined;
+    if (tlsSeed) settings.tls = { ...tlsSeed };
     const trustSeed = table["/api/settings/trust-proxy"] as { entries?: string[]; source?: string } | undefined;
     if (trustSeed) {
         if (trustSeed.source === "env") settings.trustEnv = trustSeed.entries ?? [];
@@ -431,7 +467,7 @@ export function stubServer(
             return jsonErr(500, "auth status unavailable"); // a probe failure — the client must not read it as totpRequired:false
         }
         if (p.startsWith("/api/security/")) return answerSecurity(security, p, _init);
-        if (p === "/api/settings/bind" || p === "/api/settings/trust-proxy" || p === "/api/settings/public-ip" || p === "/api/server/address")
+        if (p === "/api/settings/bind" || p === "/api/settings/trust-proxy" || p === "/api/settings/public-ip" || p === "/api/settings/tls" || p === "/api/server/address")
             return answerSettings(settings, p, _init)!;
         if (p === "/api/logs/level") {
             if (_init?.method === "PUT") {

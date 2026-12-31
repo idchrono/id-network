@@ -212,7 +212,7 @@ public sealed class AndroidDnsObservationTests
             }
         }
 
-        public void ConfigureInterface(string iface, IPAddress ip, string subnet) => SessionIp = ip;
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null) => SessionIp = ip;
         public void SetupFullTunnel(TunnelRouting r) { }
         public void TeardownFullTunnel(TunnelRouting r) { }
         public string? ExitNodeUnsupported => "a phone cannot NAT the mesh behind its mobile interface — run the exit role on Linux/macOS/Windows";

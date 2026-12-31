@@ -16,6 +16,7 @@ internal sealed class Peer(byte[] pubKey)
     public required string NodeIdHex { get; init; }
     public byte[] PubKey = pubKey;
     public IPAddress? OverlayIp;
+    public IPAddress? OverlayIpv6;                   // spec #639: the peer's /128 overlay IPv6 (null for a v4-only member) — the v6 half of the overlay→peer index
     public string Hostname = "";                      // device name from the directory (display label)
     public bool IsGateway;                            // peer advertises internet exit (full-tunnel target)
     public string? ClientVersion;                     // peer's app build stamp from the directory (diagnostics only)
@@ -312,7 +313,7 @@ internal sealed class PeerDirectory(
                 continue; // a cache we wrote ourselves should not contain these — a hand-edited one is treated as junk
             }
 
-            ApplyPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, lanAddresses: p.LanAddresses ?? []);
+            ApplyPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, lanAddresses: p.LanAddresses ?? []); // spec #639: the outage cache carries no v6 half — the first registration re-confirms it
             restored++;
         }
 
@@ -330,7 +331,7 @@ internal sealed class PeerDirectory(
     {
         foreach (var p in snapshot)
         {
-            ApplyPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Gateway, p.ClientVersion, lanAddresses: p.LanAddresses ?? [], transport: p.Transport); // plan lan-direct #178: the directory's LAN endpoint claims (empty = none); plan tcp-badge #186: the declared transport (null = udp)
+            ApplyPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Gateway, p.ClientVersion, lanAddresses: p.LanAddresses ?? [], transport: p.Transport, overlayIpv6Str: p.OverlayIpv6); // plan lan-direct #178: the directory's LAN endpoint claims (empty = none); plan tcp-badge #186: the declared transport (null = udp); spec #639: the member's /128 overlay IPv6 (null = v4-only member)
         }
 
         // Spec #251: the registration snapshot is authoritative about MEMBERSHIP — reconcile the directory against it. A member
@@ -364,15 +365,15 @@ internal sealed class PeerDirectory(
     }
 
     /// <summary>One directory change from the event path (a live <c>PeerJoined</c>): apply it and rewrite the outage cache.</summary>
-    internal void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, bool gateway = false, string? clientVersion = null, IReadOnlyList<string>? lanAddresses = null, string? transport = null)
+    internal void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, bool gateway = false, string? clientVersion = null, IReadOnlyList<string>? lanAddresses = null, string? transport = null, string? overlayIpv6Str = null)
     {
-        ApplyPeer(nodeIdHex, pub, overlayIpStr, hostname, gateway, clientVersion, lanAddresses, transport);
+        ApplyPeer(nodeIdHex, pub, overlayIpStr, hostname, gateway, clientVersion, lanAddresses, transport, overlayIpv6Str);
         WriteCache(); // join / address / LAN-claim change: keep the outage cache current (plan lan-direct #178)
     }
 
     /// <summary>Apply one member to the directory WITHOUT touching the outage cache: the batch paths (snapshot, restore) write
     /// the cache once when the whole batch is in — it is a whole-file rewrite (spec #321 item 9).</summary>
-    private void ApplyPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, bool gateway = false, string? clientVersion = null, IReadOnlyList<string>? lanAddresses = null, string? transport = null)
+    private void ApplyPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, bool gateway = false, string? clientVersion = null, IReadOnlyList<string>? lanAddresses = null, string? transport = null, string? overlayIpv6Str = null)
     {
         var peer = _peers.GetOrAdd(nodeIdHex, id => new Peer(pub) { NodeIdHex = id });
         if (lanAddresses is not null)
@@ -421,6 +422,12 @@ internal sealed class PeerDirectory(
             peer.OverlayIp = ip;
             _ipToNode[ip] = nodeIdHex;
         }
+
+        if (overlayIpv6Str is not null && IPAddress.TryParse(overlayIpv6Str, out var ip6)) // spec #639: the /128 overlay IPv6 indexes the same map — IPAddress keys carry both families
+        {
+            peer.OverlayIpv6 = ip6;
+            _ipToNode[ip6] = nodeIdHex;
+        }
     }
 
     /// <summary>Departure bookkeeping for a peer already removed from <see cref="_peers"/>: overlay/gateway indexes, the
@@ -435,6 +442,11 @@ internal sealed class PeerDirectory(
             // restart hands the same address to another member), so the map may already name the NEW owner — dropping that
             // entry blackholes the live member until its own re-registration. Only the departed peer's own mapping goes.
             _ipToNode.TryRemove(new KeyValuePair<IPAddress, string>(gone.OverlayIp, nodeIdHex));
+        }
+
+        if (gone.OverlayIpv6 is not null) // spec #639: the v6 half leaves with the same value-check
+        {
+            _ipToNode.TryRemove(new KeyValuePair<IPAddress, string>(gone.OverlayIpv6, nodeIdHex));
         }
 
         _gateways.TryRemove(nodeIdHex, out _);

@@ -107,7 +107,7 @@ public sealed class RoutingDnsEgressTests
         engine.LocalExitStatePath = TempFile();
         engine.SocketMarkEscapes = socketMarkEscapes; // true: no provider host routes; false: pins ride the route table
         engine.ProviderHostResolver = _ => [DohPin];
-        engine.DohClientFactory = (url, pins, diag) => new DohClient(url, TimeSpan.FromSeconds(2), 0, false, diag, new FakeProvider(), pinnedAddresses: pins);
+        engine.DohClientFactory = (url, pins, diag) => DohTestSupport.CreateWithHandler(url, TimeSpan.FromSeconds(2), 0, false, diag, new FakeProvider(), pinnedAddresses: pins);
         return engine;
     }
 
@@ -256,7 +256,7 @@ public sealed class RoutingDnsEgressTests
 
         // The engine-side plumbing needs no real kernel — everything below records and succeeds.
 
-        public void ConfigureInterface(string iface, IPAddress ip, string subnet) => SessionIp = ip;
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null) => SessionIp = ip;
         public void SetupFullTunnel(TunnelRouting r) { }
         public void TeardownFullTunnel(TunnelRouting r) { }
         public string? ExitNodeUnsupported => ExitNodeSupported ? null : "not supported in this test";

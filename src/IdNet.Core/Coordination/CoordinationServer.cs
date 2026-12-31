@@ -20,9 +20,11 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     internal sealed class Net(HostedNetwork info)
     {
         public readonly OverlaySubnet Subnet = OverlaySubnet.Parse(info.Subnet); // validated at boot: a bad CIDR fails fast, not mid-allocation
+        public readonly Ipv6Subnet V6 = Ipv6Subnet.Parse(info.Ipv6Subnet); // spec #639: the network's random UULA /48 — validated at boot like the v4 CIDR
         public readonly Dictionary<string, Member> Members = new();   // nodeIdHex -> member
-        public readonly Dictionary<string, (string Ip, long Ts)> Leases = new(); // short-lived IP leases for quick reconnects — Ts is a monotonic timestamp on the server's TimeProvider (#433): lease age is elapsed time, never a wall-clock subtraction
+        public readonly Dictionary<string, (string Ip, string? IpV6, long Ts)> Leases = new(); // short-lived IP leases for quick reconnects — Ts is a monotonic timestamp on the server's TimeProvider (#433): lease age is elapsed time, never a wall-clock subtraction. IpV6 (spec #639) rides the same lease window.
         public uint NextHost; // 1-based counter into the subnet (first joiner gets base+1)
+        public uint NextV6Host; // spec #639: the same 1-based counter inside the /48's low-order bits (first joiner gets base+1)
     }
 
     // #641: the shared state — the registry + Gate lock, the UDP-plane session views, the relay counters, the
@@ -148,7 +150,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                     .Select(m => new MemberSnapshot(
                         m.NodeIdHex, m.Hostname ?? "", m.OverlayIp, m.LastSeenUtc,
                         m.ObservedUdp is null ? null : FromEp(m.ObservedUdp), m.IsGateway, m.ClientVersion ?? "",
-                        m.DataLink is null ? "udp" : "tcp", GatewayClaimed: m.GatewayClaimed)),
+                        m.DataLink is null ? "udp" : "tcp", GatewayClaimed: m.GatewayClaimed, OverlayIpv6: m.OverlayIpv6)),
             ];
         }
     }
@@ -173,6 +175,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         public string NodeIdHex = nodeIdHex;
         public string PubKeyHex = pubKeyHex;
         public string OverlayIp = overlayIp;
+        public string? OverlayIpv6;               // spec #639: the member's /128 overlay IPv6 inside the network's UULA /48 — allocated alongside the v4 address at first registration
         public string Hostname = hostname;      // device name from registration (display label)
         /// <summary>The effective DNS name: the sanitized hostname, or that name plus a short node-id suffix when
         /// a collision needed disambiguation (assigned once at first registration, stable across reconnects like the
@@ -576,7 +579,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// update, no events, no socket close — the fresh session keeps its registry entry and its socket.</summary>
     private bool RemoveMember(string nodeIdHex, Member? expected, TcpClient? snapshottedConn)
     {
-        string? overlayIp = null; string hostname = ""; bool removedAny = false; Member? gone = null;
+        string? overlayIp = null; string? overlayIpv6 = null; string hostname = ""; bool removedAny = false; Member? gone = null;
         lock (_ctx.Gate)
         {
             if ((removedAny = _ctx.Net.Members.TryGetValue(nodeIdHex, out var m)
@@ -584,9 +587,9 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                     && _ctx.Net.Members.Remove(nodeIdHex, out m)))
             {
                 gone = m;
-                overlayIp = m!.OverlayIp; hostname = m.Hostname ?? "";
+                overlayIp = m!.OverlayIp; overlayIpv6 = m.OverlayIpv6; hostname = m.Hostname ?? "";
                 _registry.CloseUdpSessionLocked(m); // control EOF / eviction / revoke: UDP lookups for this session miss from now on
-                _ctx.Net.Leases[nodeIdHex] = (overlayIp, _ctx.Time.GetTimestamp()); // lease the address for a quick reconnect (#433: monotonic stamp — TakeLeaseLocked ages it on the same provider)
+                _ctx.Net.Leases[nodeIdHex] = (overlayIp, overlayIpv6, _ctx.Time.GetTimestamp()); // lease the address(es) for a quick reconnect (#433: monotonic stamp — TakeLeaseLocked ages it on the same provider; spec #639: the v6 half rides the same lease)
                 _ctx.Traffic?.SetMember(nodeIdHex, present: false, gateway: false); // task 07 mirror: departure clears exit classification under the same gate (pending byte counters survive until TakeDelta)
             }
         }
@@ -670,6 +673,25 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         return false;
     }
 
+    /// <summary>Spec #639: the v6 twin of <see cref="TryResolve"/> — the same member walk against the /128 overlay
+    /// IPv6. True with a null address when the member exists but carries no v6 half (a v4-only network): the resolver
+    /// answers NODATA for the AAAA lookup, never NXDOMAIN for a name that does resolve over v4.</summary>
+    public bool TryResolveIpv6(string deviceName, out string? overlayIpv6)
+    {
+        var name = DnsServer.NormalizeName(deviceName);
+        lock (_ctx.Gate)
+        {
+            foreach (var m in _ctx.Net.Members.Values)
+            {
+                if (m.DirectoryName == name)
+                { overlayIpv6 = m.OverlayIpv6; return true; }
+            }
+        }
+
+        overlayIpv6 = null;
+        return false;
+    }
+
     /// <summary>Applies a device-record gateway-approval change to the LIVE session (plan server-admission-hardening
     /// #213, spec "live (directory bump)"): flips the approval half of the effective role, mirrors the traffic ledger,
     /// and re-broadcasts the member's directory entry (the re-registration update shape every member already handles) so
@@ -711,7 +733,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         Gateway: m.IsGateway,
         GatewayClaimed: m.GatewayClaimed, // display-only: the UI must see an unapproved claim to offer the toggle (#213)
         ClientVersion: m.ClientVersion ?? "",
-        Transport: m.DataLink is null ? "udp" : "tcp");
+        Transport: m.DataLink is null ? "udp" : "tcp",
+        OverlayIpv6: m.OverlayIpv6); // spec #639: the /128 overlay IPv6 beside the v4 address (null on a v4-only network)
 
     // #641: RaiseRegistryPresence (the explicit INetworkRegistry subscription's raise) rides the ServerContext — the
     // registration and removal paths raise through _ctx.RaiseRegistryPresence; the explicit-interface add/remove below
@@ -778,4 +801,4 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
 /// <summary>Flat, serializable projection of one member for the management plane (web UI, tests). A raw server view —
 /// the liveness-evaluated form is <see cref="DeviceStatus"/>. <c>Transport</c> (plan
 /// tcp-data-transport) is the member's effective data-plane transport: "tcp" while a data-link is bound, else "udp".</summary>
-public sealed record MemberSnapshot(string NodeIdHex, string Name, string OverlayIp, DateTime LastSeenUtc, string? ObservedUdp, bool Gateway, string ClientVersion, string Transport = "udp", bool GatewayClaimed = false); // GatewayClaimed: the raw registration claim beside the effective flag (plan #213)
+public sealed record MemberSnapshot(string NodeIdHex, string Name, string OverlayIp, DateTime LastSeenUtc, string? ObservedUdp, bool Gateway, string ClientVersion, string Transport = "udp", bool GatewayClaimed = false, string? OverlayIpv6 = null); // GatewayClaimed: the raw registration claim beside the effective flag (plan #213); OverlayIpv6: spec #639 — the member's /128 overlay IPv6, null while the network is v4-only

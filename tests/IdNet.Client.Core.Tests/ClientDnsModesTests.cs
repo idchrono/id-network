@@ -267,7 +267,7 @@ public sealed class ClientDnsModesTests
         engine.DohProviderRoutesStatePath = TempFile();
         engine.LocalExitStatePath = TempFile();
         engine.ProviderHostResolver = host => { lock (lookups) { lookups.Add(host); } return host == "cloudflare-dns.com" ? [Ip("203.0.113.53")] : throw new Exception($"unexpected host lookup: {host}"); };
-        engine.DohClientFactory = (url, pins, diag) => new DohClient(url, TimeSpan.FromSeconds(2), 0, false, diag, new FakeProvider(), pinnedAddresses: pins);
+        engine.DohClientFactory = (url, pins, diag) => DohTestSupport.CreateWithHandler(url, TimeSpan.FromSeconds(2), 0, false, diag, new FakeProvider(), pinnedAddresses: pins);
         engine.SocketMarkEscapes = false; // the macOS/Windows shape: host routes — a plain entry gets one for its own address
         engine.DohRepinInterval = TimeSpan.FromMilliseconds(200);
         try
@@ -1558,7 +1558,7 @@ public sealed class ClientDnsModesTests
         engine.DohProviderRoutesStatePath = routesState;
         engine.LocalExitStatePath = TempFile(); // never the real client state dir
         engine.ProviderHostResolver = _ => [Ip("203.0.113.53")];
-        engine.DohClientFactory = (url, pins, diag) => new DohClient(url, TimeSpan.FromSeconds(2), 0, false, diag, provider, pinnedAddresses: pins);
+        engine.DohClientFactory = (url, pins, diag) => DohTestSupport.CreateWithHandler(url, TimeSpan.FromSeconds(2), 0, false, diag, provider, pinnedAddresses: pins);
         return engine;
     }
 
@@ -1570,7 +1570,7 @@ public sealed class ClientDnsModesTests
         engine.DohProviderRoutesStatePath = TempFile();
         engine.LocalExitStatePath = TempFile();
         engine.ProviderHostResolver = resolver;
-        engine.DohClientFactory = (url, pins, diag) => new DohClient(url, TimeSpan.FromSeconds(2), 0, false, diag, providers[url], pinnedAddresses: pins);
+        engine.DohClientFactory = (url, pins, diag) => DohTestSupport.CreateWithHandler(url, TimeSpan.FromSeconds(2), 0, false, diag, providers[url], pinnedAddresses: pins);
         engine.DohRepinInterval = repin ?? TimeSpan.FromHours(1);
         return engine;
     }
@@ -1772,7 +1772,7 @@ public sealed class ClientDnsModesTests
 
         public string Name => "recording";
         public ITun CreateTun() { Log("create-tun"); return LoopbackTun.CreatePair().A; }
-        public void ConfigureInterface(string iface, IPAddress ip, string subnet) => Log($"configure-interface {ip}");
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null) => Log($"configure-interface {ip}");
 
         /// <summary>Spec #322: the platform's redirect is a SYSTEM-resolver override (macOS), so the engine must bind at the
         /// ladder's pick and prove the install through the system resolver. Off by default — every other test keeps the
@@ -1901,7 +1901,7 @@ public sealed class ClientDnsModesTests
 
         public ITun CreateTun() => LoopbackTun.CreatePair().A;
 
-        public void ConfigureInterface(string iface, IPAddress ip, string subnet)
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null)
         {
             lock (_gate)
             {

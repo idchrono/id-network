@@ -56,17 +56,15 @@ public sealed class TestProjectBoundaryGuard
         }
     }
 
-    /// <summary>Spec #624's literal invariant: <c>IdNet.Core</c>'s internals are visible to its own pair — and to no
+    /// <summary>Spec #642's literal invariant: <c>IdNet.Core</c>'s internals are visible to its own pair — and to no
     /// other test project. The grant set is pinned here so a re-grant, a newly reachable Core internal, or a grant that
     /// a resolved site no longer needs is a visible red test rather than a silent csproj edit. <para/>
-    /// #624's migration kept three grants for sites with no relocation-clean path:
-    /// <c>IdNet.Client.Core.Tests</c> — DohClient's internal handler ctor (the Engine DNS-mode matrix hermeticity: the
-    /// loopback-listener restructure would rewrite ~30 tests' provider plumbing) and the MeshNode local-egress cases
-    /// steering through the Engine-shaped IpDomainMap/Gateway fixtures; <c>IdNet.Server.Tests</c> —
-    /// CoordinationServer.AcceptCall (the missing-tun test's accepted-connection count, which has no public observable);
-    /// <c>IdNet.Client.Mac.Tests</c> — PfAnchor's internal DefaultTempDirectory (the root-pin test's pf-temp-dir consumer
-    /// assertion, whose only production caller is the equally internal Apply). The invariant's target is exactly
-    /// {IdNet.Core.Tests}: shrinking this list is the goal, growing it is a regression.</summary>
+    /// #624's interim set kept three cross-project grants for sites with no relocation-clean path; #642 replaced every
+    /// one of them with a narrow guarded public test-support seam in IdNet.Core — DohTestSupport (the Engine DNS-egress
+    /// tests' handler-injected DohClient), MeshNodeTestSupport (the Engine-shaped local-egress fixtures'
+    /// stats/fragment reads), CoordinationServerTestSupport (the missing-tun proof's accepted-connection count) and
+    /// PfAnchorTestSupport (the root-pin test's pf-temp-dir consumer assertion) — each refusing callers outside a
+    /// <c>*.Tests</c> assembly. The set is therefore exactly {IdNet.Core.Tests}: growing it is a regression.</summary>
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void IdNet_Core_Internals_Visible_To_Only_The_Pinned_Test_Assemblies()
     {
@@ -81,7 +79,7 @@ public sealed class TestProjectBoundaryGuard
             .ToList();
 
         // Sorted, so a re-ordering alone does not go red — the SET is what is pinned.
-        Assert.Equal(new[] { "IdNet.Client.Core.Tests", "IdNet.Client.Mac.Tests", "IdNet.Core.Tests", "IdNet.Server.Tests" }, grants);
+        Assert.Equal(new[] { "IdNet.Core.Tests" }, grants);
     }
 
     /// <summary>The repository root: the first ancestor of the test binary holding <c>IdNet.slnx</c>.</summary>

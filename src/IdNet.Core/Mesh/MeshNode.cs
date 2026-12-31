@@ -159,6 +159,13 @@ public sealed class MeshNode : IAsyncDisposable
     /// this forwarder stays because LanDirectPathTests tests the predicate directly.</summary>
     internal static bool IpInPrefix(uint ip, uint net, int len) => PeerDirectory.IpInPrefix(ip, net, len);
 
+    /// <summary>Spec #639: the family-aware overlay-space check the packet path's drop counting uses — the v4 CGNAT
+    /// block for a v4 destination, the UULA <c>fc00::/7</c> for a v6 one (every network's random /48 lives inside it).</summary>
+    private static bool IsOverlaySpace(IPAddress ip) =>
+        ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6
+            ? IpV6.IsOverlaySpace(ip)
+            : IpV4.IsOverlaySpace(ip);
+
     /// <summary>True when an address belongs to one of this host's live local subnets — the gate every LAN candidate
     /// must pass before a frame is ever aimed at it (the announced list alone never authorizes a send).</summary>
     private bool IsOnLink(IPAddress ip) => _dir.IsOnLink(ip); // #294: the prefix cache behind the gate is owned by PeerDirectory
@@ -370,6 +377,8 @@ public sealed class MeshNode : IAsyncDisposable
 
     public IPAddress? OverlayIp { get; private set; }   // assigned by the server on registration
     public string OverlaySubnet { get; private set; } = "100.64.0.0/16"; // the joined network's overlay CIDR (the default network's range until the server says otherwise)
+    public IPAddress? OverlayIpv6 { get; private set; } // spec #639: the /128 overlay IPv6 assigned alongside OverlayIp — null against an old (v4-only) server
+    public string? OverlaySubnetIpv6 { get; private set; } // spec #639: the joined network's IPv6 overlay CIDR (the random UULA /48) — null against an old server; the platforms route it through the TUN
 
     /// <summary>The coordination server's build stamp, learned from its Registered reply (null until registered).
     /// Lets clients log/report version parity with the server — a support requirement across phone/CLI builds.</summary>
@@ -558,6 +567,8 @@ public sealed class MeshNode : IAsyncDisposable
         ApplyTransport(reg.DataToken);
         OverlayIp = IPAddress.Parse(reg.AssignedIp);
         OverlaySubnet = reg.Subnet ?? throw new InvalidDataException("Registered carries no Subnet");
+        OverlayIpv6 = reg.AssignedIpv6 is not null ? IPAddress.Parse(reg.AssignedIpv6) : null; // spec #639: additive — an old server assigns no v6 and the node stays v4-only
+        OverlaySubnetIpv6 = reg.SubnetIpv6; // spec #639: the network's /48, null against an old server — the platforms skip their v6 half on null
         ServerVersion = reg.ServerVersion; // spec #461: reg.UpdateSignPublicHex (an old server's update-signing key) is parsed and ignored — updates verify against the built-in release key only
         SetUpdate(reg.Update); // plan client-auto-update: seed the artifact announcement (a downloads-off server omits it -> null); spec #461: kept for old servers' frames, no client consumer acts on it
         GatewayApproved = reg.GatewayApproved; // plan server-admission-hardening #213: the server's verdict on OUR gateway claim (null = no claim / pre-#213 server)
@@ -573,8 +584,8 @@ public sealed class MeshNode : IAsyncDisposable
         _ctx.ActiveTransport = (int)_ctx.Opt.Transport;
     }
 
-    private void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, bool gateway = false, string? clientVersion = null, IReadOnlyList<string>? lanAddresses = null, string? transport = null)
-        => _dir.UpsertPeer(nodeIdHex, pub, overlayIpStr, hostname, gateway, clientVersion, lanAddresses, transport);
+    private void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, bool gateway = false, string? clientVersion = null, IReadOnlyList<string>? lanAddresses = null, string? transport = null, string? overlayIpv6Str = null)
+        => _dir.UpsertPeer(nodeIdHex, pub, overlayIpStr, hostname, gateway, clientVersion, lanAddresses, transport, overlayIpv6Str);
 
     /// <summary>Departure bookkeeping for a peer already removed from <see cref="_peers"/>: overlay/gateway indexes, the
     /// outage cache, its direct escape routes, the gateway anchors, and the presence event. ONE path serves both departures
@@ -590,7 +601,8 @@ public sealed class MeshNode : IAsyncDisposable
         p.NodeIdHex, p.Hostname ?? "", p.OverlayIp?.ToString(), p.IsGateway, p.ClientVersion ?? "",
         LastSeenUtc: p.LastEncryptedRxUtc, Online: PeerOnline(p), DnsName: DnsNameFor(p),
         SameSubnet: p.DirectEp is not null || p.LanCandidates.Any(c => IsOnLink(c.Address)), DirectActive: p.DirectEp is not null,
-        DirectEligible: ActiveTransport != DataTransport.Tcp && p.Transport != "tcp")).ToList(); // plan lan-direct #178: pinned OR at least one announced endpoint on a live local subnet — a display hint, computed even with direct=off (the pin itself reports direct traffic); plan tcp-badge #186: DirectEligible — the direct copy is UDP-only, so a direct path is possible only when this node's effective transport AND the peer's declared one are UDP
+        DirectEligible: ActiveTransport != DataTransport.Tcp && p.Transport != "tcp",
+        OverlayIpv6: p.OverlayIpv6?.ToString())).ToList(); // spec #639: the /128 overlay IPv6 — what the local resolver's AAAA answers from (plan lan-direct #178: pinned OR at least one announced endpoint on a live local subnet — a display hint, computed even with direct=off (the pin itself reports direct traffic); plan tcp-badge #186: DirectEligible — the direct copy is UDP-only, so a direct path is possible only when this node's effective transport AND the peer's declared one are UDP
 
     /// <summary>Display liveness for the peer panels: a live session, or authenticated traffic within the stale-session
     /// window. A directory entry alone is not proof of life (the server may not have noticed a dead member yet).</summary>
@@ -616,7 +628,14 @@ public sealed class MeshNode : IAsyncDisposable
     {
         _ctx.Stats.TunPacketSent(len);
         var span = pkt.AsSpan(0, len);
-        var ip = IpV4.Destination(span);
+        // Spec #639: demux by the IP version nibble — the envelope and session layers are family-agnostic (no wire
+        // change), so a v6 packet rides the same relay path; only the destination lookup reads a different offset.
+        var ip = (span.Length > 0 ? span[0] >> 4 : (byte)0) switch
+        {
+            4 => IpV4.Destination(span),
+            6 => IpV6.Destination(span),
+            _ => null,
+        };
         if (ip is null)
         {
             return;
@@ -659,7 +678,7 @@ public sealed class MeshNode : IAsyncDisposable
             if (peer is null)
             {
                 tapped?.Record(FlowTapResult.VerdictNoRoute, null);
-                if (IpV4.IsOverlaySpace(ip))
+                if (IsOverlaySpace(ip))
                 {
                     _ctx.Stats.DropNoPeer(); // counted, not logged per packet — the minute `stats:` heartbeat shows it
                 }
@@ -673,7 +692,7 @@ public sealed class MeshNode : IAsyncDisposable
         else
         {
             tapped?.Record(FlowTapResult.VerdictNoRoute, null);
-            if (IpV4.IsOverlaySpace(ip))
+            if (IsOverlaySpace(ip))
             {
                 _ctx.Stats.DropNoPeer();
             }
@@ -825,7 +844,7 @@ public sealed class MeshNode : IAsyncDisposable
 
     /// <summary>Snapshot of currently-known gateways for UI consumption.</summary>
     public IReadOnlyList<MeshPeer> GetAvailableGateways() =>
-        _gateways.Values.Select(p => new MeshPeer(p.NodeIdHex, p.Hostname ?? "", p.OverlayIp?.ToString(), true, p.ClientVersion ?? "")).ToList();
+        _gateways.Values.Select(p => new MeshPeer(p.NodeIdHex, p.Hostname ?? "", p.OverlayIp?.ToString(), true, p.ClientVersion ?? "", OverlayIpv6: p.OverlayIpv6?.ToString())).ToList();
 
     /// <summary>The node id of the currently selected gateway — preferred if set and still advertising, then the policy's
     /// default (plan exit-node-domain-rules), else anchored/first available — or null when none. No destination IP is known
@@ -1329,7 +1348,7 @@ public sealed class MeshNode : IAsyncDisposable
         }
 
         // Anti-spoofing: AEAD proved which peer sent this, not that the inner source is theirs.
-        var verdict = InboundSourcePolicy.Evaluate(ipPacket, peer.OverlayIp, peer.IsGateway);
+        var verdict = InboundSourcePolicy.Evaluate(ipPacket, peer.OverlayIp, peer.IsGateway, peer.OverlayIpv6); // spec #639: the peer's /128 overlay IPv6 — the v6 branch's "src == sender's" comparison
         if (verdict != InboundSourceVerdict.Allow)
         {
             _ctx.Stats.DropSpoofedSource();
@@ -1558,7 +1577,7 @@ public sealed class MeshNode : IAsyncDisposable
         {
             case PeerJoined j:
                 bool isNew = !_peers.ContainsKey(j.Peer.NodeIdHex);
-                UpsertPeer(j.Peer.NodeIdHex, Convert.FromHexString(j.Peer.PubKeyHex), j.Peer.OverlayIp, j.Peer.Hostname, j.Peer.Gateway, j.Peer.ClientVersion, lanAddresses: j.Peer.LanAddresses ?? [], transport: j.Peer.Transport); // plan lan-direct #178: the directory's LAN endpoint claims (empty = none); plan tcp-badge #186: the declared transport (null = udp)
+                UpsertPeer(j.Peer.NodeIdHex, Convert.FromHexString(j.Peer.PubKeyHex), j.Peer.OverlayIp, j.Peer.Hostname, j.Peer.Gateway, j.Peer.ClientVersion, lanAddresses: j.Peer.LanAddresses ?? [], transport: j.Peer.Transport, overlayIpv6Str: j.Peer.OverlayIpv6); // plan lan-direct #178: the directory's LAN endpoint claims (empty = none); plan tcp-badge #186: the declared transport (null = udp); spec #639: the member's /128 overlay IPv6 (null = v4-only member)
                 if (isNew)
                 {
                     PeerPresenceChanged?.Invoke(new MeshPresence(j.Peer.NodeIdHex, j.Peer.Hostname ?? "", j.Peer.OverlayIp, true, j.Peer.ClientVersion ?? "")); // first sight = join; later ones are re-registrations

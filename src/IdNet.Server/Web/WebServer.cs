@@ -16,7 +16,8 @@ using Microsoft.Extensions.Logging;
 namespace IdNet.Server.Web;
 
 /// <summary>Options for the embedded web control plane. Plain HTTP on a configurable bind address — 127.0.0.1 by
-/// default (the safe posture: outside access normally goes through ssh -L); since #236 the bind is the
+/// default (the safe posture: outside access normally goes through ssh -L) — or https on that same bind + port when
+/// the built-in TLS is enabled and its pair validated (spec #640, <see cref="Tls"/>); since #236 the bind is the
 /// <c>webHost</c> setting (Web UI card, applied at the next start), and widening it is an explicit operator choice.
 /// The server node's overlay listener is added
 /// separately by <see cref="WebServer.StartMeshListener"/> (never a public interface, never a wildcard). The port is
@@ -68,6 +69,13 @@ public sealed record WebOptions(int Port, string Token, INetworkRegistry Registr
     /// <summary>The saved address that failed to bind at boot and made the primary listener fall back to loopback
     /// (spec #409); null when this boot bound its configured address normally.</summary>
     public WebBindFailure? BindFailure { get; init; }
+
+    /// <summary>The built-in admin TLS (spec #640): when <see cref="TlsOptions.Serving"/> — the operator's PEM pair
+    /// loaded and validated at startup — the PRIMARY listener serves https on this same <see cref="Host"/> and
+    /// <see cref="WebOptions.Port"/> (the same bind, the same port; <c>https://host:8787</c>), and a plain-http
+    /// request to it fails. Null or a null <see cref="TlsOptions.Certificate"/> keeps today's plain-http listener
+    /// byte-for-byte. The mesh listener never takes it (it rides the E2E-encrypted mesh and stays http).</summary>
+    public TlsOptions? Tls { get; init; }
 }
 
 /// <summary>Why this boot's primary listener could not bind the saved address and fell back to loopback (spec #409):
@@ -111,7 +119,21 @@ public sealed class WebServer : IAsyncDisposable
         builder.Logging.ClearProviders(); // the CLI owns the console; no Kestrel noise interleaving [diag] lines
         builder.WebHost.ConfigureKestrel(k =>
         {
-            k.Listen(o.Host, o.Port); // the configured address — loopback by default; only the saved webHost setting moves it (#236)
+            // Spec #640: with the operator's validated PEM pair loaded, the primary listener serves HTTPS on the
+            // SAME bind and port (https://host:8787) — a plain-http request to it then fails, never a silent
+            // fallback. Without it (the default, and every test that does not wire TLS) this is byte-for-byte the
+            // pre-feature plain-http listener. The certificate was validated at startup (TlsSettings.Load), so a
+            // bad pair never reaches here — Program.cs fails closed before constructing this host.
+            if (o.Tls is { Serving: true } tls)
+            {
+                k.ConfigureHttpsDefaults(h => h.ServerCertificate = tls.Certificate);
+                k.Listen(o.Host, o.Port, listen => listen.UseHttps());
+            }
+            else
+            {
+                k.Listen(o.Host, o.Port); // the configured address — loopback by default; only the saved webHost setting moves it (#236)
+            }
+
             k.Limits.MaxRequestBodySize = 100L * 1024 * 1024; // reasonable default for admin uploads
         });
         _app = builder.Build();

@@ -19,7 +19,7 @@ namespace IdNet.Tests;
 /// own log already knew the link was gone. Driven through a real DesktopApp + Engine + in-process server that is killed and comes back
 /// on the same ports, like the container repro: the loss must overlay <c>status</c> with the attempt number and really emit a frame,
 /// every later redial must re-render it, and the restore must clear the overlay with its own re-baselining frame.</summary>
-[Collection("engine-session")] // runs a real Engine/DesktopApp but shares no process-wide static (spec #617 inventory) — the engine-only lane
+[Collection("engine-shared")] // rides the journal readers' lane, NOT for a static it touches but for the EMISSION it cannot avoid: this class's engine drives a control-link loss, so it writes the very journal lines ReconnectFailureJournalTests orders over the shared AppLog ring ("control link lost / attempt #N failed / link restored"). Left in engine-session it ran in PARALLEL with that reader and, under load, its flaps landed inside the reader's window and broke its first-match ordering (#639) — so it serializes with the readers (EngineSessionCollectionTests.LinkJournalEmitters)
 public sealed class ControlLinkLossOverlayTests
 {
     /// <summary>AC: link lost in a live session ⇒ the next <c>GET /api/state</c> says "control link lost — reconnecting (attempt 1)…",
@@ -199,7 +199,7 @@ public sealed class ControlLinkLossOverlayTests
     {
         public string Name => "recording";
         public ITun CreateTun() => LoopbackTun.CreatePair().A;
-        public void ConfigureInterface(string iface, IPAddress ip, string subnet) { }
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null) { }
         public void SetupFullTunnel(TunnelRouting r) { }
         public void TeardownFullTunnel(TunnelRouting r) { }
         public string? ExitNodeUnsupported => null;

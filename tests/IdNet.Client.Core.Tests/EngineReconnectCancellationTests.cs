@@ -63,7 +63,7 @@ public sealed class EngineReconnectCancellationTests
             return tun;
         }
 
-        public void ConfigureInterface(string iface, IPAddress ip, string subnet) => Log($"configure-interface {ip}");
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null) => Log($"configure-interface {ip}");
         public void SetupFullTunnel(TunnelRouting r) => Log("setup-full-tunnel");
         public void TeardownFullTunnel(TunnelRouting r) { Log("teardown-full-tunnel"); BlockTeardownFullTunnel?.Wait(); }
         public string? ExitNodeUnsupported => "not needed in this test"; // never an exit node here — the NAT path stays off-limits
