@@ -13,7 +13,7 @@ namespace IdNet.Tests;
 /// shapes <c>ControlFrameGoldenTests</c> pins, the wire/UDP/DNS samples from <see cref="Wire"/>,
 /// <see cref="ControlFraming"/>, <see cref="UdpOverIpv4"/> and <see cref="DnsWire"/> — while the data-link frames
 /// and the two IPv4 flow packets come from this file's <c>Frame</c>/<c>OpeningFrame</c>/<c>FlowPacket</c> helpers,
-/// which replicate those wire shapes (<see cref="DataLinkFraming"/>' and <see cref="UdpOverIpv4"/> parsers read)
+/// which replicate those wire shapes (the <see cref="DataLinkFraming"/> and <see cref="UdpOverIpv4"/> parsers read)
 /// rather than call a product builder — so a failure reproduces exactly from the seed alone. The contract per target
 /// is the allowed-exception set: the Try-parse parsers (Wire, UdpOverIpv4, IpV4, DnsWire)
 /// and ControlFraming.Deserialize never throw; ControlFraming.ReadAsync throws
