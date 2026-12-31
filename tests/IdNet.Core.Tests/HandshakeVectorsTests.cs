@@ -122,8 +122,15 @@ public class HandshakeVectorsTests
         // CryptographicFailure and drops it — no keys installed, so no session and nothing goes back (#212
         // posture; the same discipline drops an unopenable m1 before GetOrCreatePeer — covered by
         // ActiveProbe_ForgedMessages_OnlyEverThrowCryptographicFailure and the forged-claim relay test in
-        // LanOutageTests). A mixed-version attempt stays silent: no session, no reply, no peer entry bound
-        // to a failed handshake.
+        // LanOutageTests). A mixed-version attempt stays silent — no live session on either side: the
+        // mismatched side rejects the reply as unverifiable, nothing goes back. The upgraded node's peer
+        // entry is NOT gated on completion, though: m1 is wire-identical across versions (k1 and the m1
+        // layout never moved), so it opens normally, and GetOrCreatePeer on the OnHandshakeInit path —
+        // reached before any version information could exist — still creates/refreshes the local peer
+        // entry and installs keys (the pre-existing, version-independent responder behaviour). That entry
+        // never carries a live session, and the stale-session teardown reaps the dead keys; the entry
+        // itself remains, exactly as any incomplete handshake leaves its directory peer entry today,
+        // version-mismatched or not (#649).
         var sA = Priv(V.StaticA);
         var sR = Priv(V.StaticR);
         var eA = Priv(V.EphemeralA);
