@@ -13,6 +13,7 @@ namespace IdNet.Tests;
 /// the SERVICE_STATUS / SERVICE_TABLE_ENTRY layouts per the Win32 headers — and, plan
 /// windows-service-self-update-restart: the self-stop machinery (the update-restart exit-code shape, the watchdog's
 /// arm/disarm decisions through the seams, RequestRestart's worker cancel), all off-Windows.</summary>
+[Collection("engine-shared")] // shares process-wide client statics (AppLog surface / ConfigPaths override / Console capture / ClientHost hook-store / ACL seams) — serialized with the other shared-statics classes (spec #617 split; xUnit allows one collection per class and these states are transitively connected)
 public class ServiceRuntimeTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), $"idnet-service-runtime-{Guid.NewGuid():N}");
