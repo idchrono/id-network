@@ -219,7 +219,7 @@ replace path. The Backups form
 validates interval / keep / directory **inline before the PATCH** (same bounds, operator words — the number inputs'
 min/max don't fire outside a `<form>`), a 409 "a backup is already running" from **Create now** keeps the button
 disabled (a backup *is* running) until a `running:false` payload lands, and the page intro now **names the restore
-command** (`sudo idnet-server restore <archive>.tar.gz` on the host). The
+command** (`sudo idnet-server restore <archive>.tar.gz` on the host) and the sealed-archive decrypt step. The
 2FA section's (Access page) open setup panel carries its own **Generate new QR** (re-mints through the same setup call without
 cancelling out), a failed confirm adds a stale-QR hint under the QR beside the server's verbatim line, and a failed
 status GET offers **Retry**. (The Maintenance page's downloads section of that era — its update-source copy row —
@@ -736,7 +736,9 @@ and the name's suffix tell the formats apart so restore tooling can too. **An en
 recoverable as its passphrase** — a lost passphrase makes it unrecoverable; there is no recovery path, by design.
 Restoring an *older*
 backup is supported (it is just a newer copy of an older state). The Backups page intro names the
-command (`sudo idnet-server restore <archive>.tar.gz` with the effect spelled out) — the UI still
+command (`sudo idnet-server restore <archive>.tar.gz` with the effect spelled out) and the
+sealed-archive decrypt step (a sealed `.tar.gz.idnetenc` must be decrypted with its passphrase first —
+restore consumes the plaintext `.tar.gz`; the `restore` help names the step too) — the UI still
 does not restore, it just stops leaving the operator guessing where restoring happens. See
 [deploy-run.md](../guides/deploy-run.md).
 
