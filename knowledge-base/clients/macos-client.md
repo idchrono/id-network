@@ -4,7 +4,7 @@ title: macOS client (idnet-client-mac)
 description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, the session resolver on loopback:53 with the active network service''s DNS pointed at it (snapshotted to dns-override.json, restored on teardown/crash, proven through the system resolver), runtime pf anchors (leak guard, exit-node NAT; the app-direct pair and the retired DNS rdr anchor are cleanup-only), per-app routing by socket-owner lookup, userspace termination relay for "this device", launchd service.'
 tags: [macos, client]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-31T06:10:24+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T14:05:00+05:00 }
 ---
 
 # macOS client (`idnet-client-mac`) — architecture
@@ -163,7 +163,7 @@ mDNSResponder obeys: it resolves through the active network service's DNS server
 `rdr` (even an attached one) never saw ordinary lookups ([pf-dns-redirect](../features/system-dns/pf-dns-redirect.md)):
 
   - **The resolver holds loopback `:53`.** A network service's DNS list has no per-server port — apps always ask
-    `<server>:53` — so `Engine.EnsureLocalDns` binds the session resolver at `MacResolverBind`'s first free address:
+    `<server>:53` — so `DnsGate.EnsureLocalDns` binds the session resolver at `MacResolverBind`'s first free address:
     `127.0.0.1:53`, then `127.0.0.2`..`127.0.0.9:53`. All of 127/8 reaches `lo0` on macOS, so no alias is created;
     `127.0.0.53` is mDNSResponder's own stub and is never a candidate. All nine held → no DNS is changed and the session
     degrades with `loopback :53 is taken on every alias — tried: …`.
@@ -181,7 +181,7 @@ mDNSResponder obeys: it resolves through the active network service's DNS server
     service is snapshotted and pointed at the resolver, the service that lost the default route gets its own servers
     back, and `dns-override.json` ends up listing exactly the services currently overridden (offline → all restored and
     the file deleted).
-  - **It is proven through the system resolver, not assumed.** After the apply, `Engine.ProveSystemDnsRedirect` resolves
+  - **It is proven through the system resolver, not assumed.** After the apply, `DnsGate.ProveSystemDnsRedirect` resolves
     fresh `idnet-probe-<16 hex>.idnet` names (the resolver's own zone, forwarded by every forwarding resolver —
     each name gets a 250 ms attempt window and a new one is re-issued across the 2 s budget) through
     `Dns.GetHostAddressesAsync` — mDNSResponder, not this process's

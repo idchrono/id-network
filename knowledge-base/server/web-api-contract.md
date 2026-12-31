@@ -5,7 +5,7 @@ description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links
 tags: [api, web-ui, rest, sse]
 status: stable
 
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T06:41:11+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T14:05:00+05:00 }
 ---
 
 # Web management API — contract (T0)
@@ -576,7 +576,7 @@ absent (test-only). Behavior, in order — every refusal happens **before** anyt
    and `JoinLinkStore.ReplaceFor` burns every pending link of the client
    (`replaced`) and mints the new config's token. The old config is refused at its next handshake ("unknown client key")
    and the device stays offline until it imports the new link. Registration re-checks the record inside the server gate
-   (`CoordinationServer.OnRegister`), so a rotation that lands mid-handshake cannot leave the superseded identity bound.
+   (`ControlConnectionHandler.OnRegister`), so a rotation that lands mid-handshake cannot leave the superseded identity bound.
 
 Success → `201` with **exactly the `POST /api/clients` body** — `{ client: { clientId, name, networkId }, joinLink,
 joinExpiresAtUtc }` (no `everConnected` in this embedded client object — the row comes from `GET /api/clients`), the
