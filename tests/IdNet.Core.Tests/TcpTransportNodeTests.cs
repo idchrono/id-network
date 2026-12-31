@@ -64,18 +64,41 @@ public class TcpTransportNodeTests
             }
             catch (OperationCanceledException) { return false; }
         }
+
+        /// <summary>True once ANY marker carrying <paramref name="baseMarker"/>'s attempt prefix
+        /// (<c>baseMarker-*</c>) surfaced on this TUN within <paramref name="timeout"/>. Issue #672: a marker
+        /// surfacing IS the claim, so ANY attempt counts — under storm a marker's delivery can outlast the 500 ms
+        /// window and surface during a later attempt's read, where an exact-index check discarded it as "not mine"
+        /// (the #628 shape, hardened the same way in MeshSourceSpoofingTests' DeliverAsync).</summary>
+        public async Task<bool> SawAnyAsync(string baseMarker, TimeSpan timeout)
+        {
+            var prefix = baseMarker + "-";
+            using var t = new CancellationTokenSource(timeout);
+            try
+            {
+                while (true)
+                {
+                    if ((await _arrived.Reader.ReadAsync(t.Token)).StartsWith(prefix, StringComparison.Ordinal))
+                    {
+                        return true;
+                    }
+                }
+            }
+            catch (OperationCanceledException) { return false; }
+        }
     }
 
     /// <summary>Sends <paramref name="marker"/> from one node to another's overlay IP, repeating (bounded) until it
-    /// arrives — the first packet may be queued behind a handshake or hit a link that is still coming up.</summary>
+    /// arrives — the first packet may be queued behind a handshake or hit a link that is still coming up. Issue
+    /// #672: ANY attempt's marker counts (surfacing IS the claim), so a storm-stalled delivery that surfaces during
+    /// a later attempt's window is not discarded as "not the current index".</summary>
     private static async Task DeliverAsync(Wire from, MeshNode to, Wire toWire, string marker, int seconds = 10)
     {
         var deadline = DateTime.UtcNow.AddSeconds(seconds);
         for (int i = 0; DateTime.UtcNow < deadline; i++)
         {
-            var m = $"{marker}-{i}";
-            from.Inject(to.OverlayIp!, m);
-            if (await toWire.SawAsync(m, TimeSpan.FromMilliseconds(500)))
+            from.Inject(to.OverlayIp!, $"{marker}-{i}");
+            if (await toWire.SawAnyAsync(marker, TimeSpan.FromMilliseconds(500)))
             {
                 return;
             }
@@ -216,7 +239,7 @@ public class TcpTransportNodeTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Control_Reconnect_Reopens_The_Data_Link_And_Traffic_Resumes()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90)); // #672: the waits below sum to a 70 s worst case (readiness 25 s + reconnect 15 s + three DeliverAsync 10 s each) — the cts must outlast their sum on a loaded run, inside the 120 s TestTimeouts ceiling
         await using var fx = MeshServerFixture.Create();
         var ups = 0;
         var wa = new Wire(cts.Token);
@@ -227,6 +250,12 @@ public class TcpTransportNodeTests
         wb.Node = b;
         await a.StartAsync(cts.Token);
         await b.StartAsync(cts.Token);
+        // #672: readiness handshake before the marker phase — the first marker races the cold data-link
+        // establishment and the directory propagation, and a loaded run's stall class (16-26 s) can hold that chain
+        // past the marker wait's budget (the observed flake: 'before-reconnect' never reached). Wait until both
+        // links are up and both directories know each other, so the marker wait measures delivery only; the budget
+        // only bounds how long a real defect takes to surface.
+        await ControlClient.WaitUntilAsync(() => a.DataLinkUp && b.DataLinkUp && a.GetPeers().Any(p => p.NodeIdHex == b.NodeIdHex) && b.GetPeers().Any(p => p.NodeIdHex == a.NodeIdHex), cts.Token, 25_000);
         await DeliverAsync(wa, b, wb, "before-reconnect");
         Assert.Equal(1, Volatile.Read(ref ups));
 
