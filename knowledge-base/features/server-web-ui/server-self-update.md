@@ -4,7 +4,7 @@ title: Server self-update (the Server updates card)
 description: 'The server updates itself from the official update feed (GitHub Releases), like the clients: ServerUpdateService checks the signed manifest for the server''s own platform key (server-linux-x64), records the check outcome, and on one confirmed admin press streams the artifact into the data dir, verifies its SHA-256, renames it over the running binary and shuts down in order — systemd''s Restart=always starts the new build. In-place install needs uid 0 + a systemd start (INVOCATION_ID) + a writable binary directory, which the root-by-default, confined server unit provides (CAP_NET_ADMIN only, NoNewPrivileges, ProtectSystem=full with one ReadWritePaths= for the install prefix). Admin API GET /api/server/update + POST …/check + POST …/run, the server-update SSE record and the ServerUpdatePanel card first on the Maintenance tab.'
 tags: [server, updates, web-ui, systemd, security]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T04:08:49+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-31T13:34:30+00:00 }
 ---
 
 # Purpose
@@ -108,8 +108,8 @@ data dir must be root-owned: a root install runs `chown -R root:root <data>` —
 unit, which migrates a host that was installed as `idnet`. A backup dir configured **outside** the data dir (the
 `directory` in `<data>/backups.json`, read the way `BackupService` resolves it) is re-owned too when it exists — the
 old account created it, and root could not write archives there — but never recursively, since it is an operator-chosen
-dir: a non-recursive `chown root:root` of the dir itself and a `chown -h root:root` of each `idnet-backup-*.tar.gz`
-archive directly in it, nothing else. A symlink named like an archive is never re-owned: the old account could write
+dir: a non-recursive `chown root:root` of the dir itself and a `chown -h root:root` of each backup archive directly in
+it (the plaintext `idnet-backup-*.tar.gz` shape and the sealed `….tar.gz.idnetenc` shape), nothing else. A symlink named like an archive is never re-owned: the old account could write
 that dir, so a planted link must not hand root's chown another target. A backup dir that overlaps the data dir is skipped — one inside it is covered by the data-dir chown, one
 that contains it (e.g. `/var/lib` for `/var/lib/idnet`) or a filesystem root is never re-owned. The dry-run prints
 exactly those steps, or a note when the dir contains the data dir or `backups.json` cannot be read (then it is skipped). No `idnet` user is created for root; an existing one is

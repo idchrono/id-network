@@ -475,6 +475,54 @@ public class ServerInstallTests : IDisposable
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Root_install_also_re_owns_a_sealed_backup_archive_in_the_external_backup_dir()
+    {
+        // Spec #655: the #638 sealed shape (idnet-backup-<stamp>.tar.gz.idnetenc) is a backup archive like any other —
+        // the root migration re-owns it exactly like a plaintext one, and the selection is keyed off the backup
+        // service's own name constants so the two never drift. A .part survivor of a publish in flight is not an
+        // archive and stays out, like every non-archive file of the operator-chosen dir.
+        var dataDir = Path.Combine(_dir, "data");
+        var external = Path.Combine(_dir, "external-backups");
+        Directory.CreateDirectory(dataDir);
+        Directory.CreateDirectory(external);
+        var plaintext = Path.Combine(external, "idnet-backup-2026.01.02-030405.tar.gz");
+        var sealedArchive = Path.Combine(external, "idnet-backup-2026.01.03-040506.tar.gz.idnetenc");
+        var part = Path.Combine(external, "idnet-backup-2026.01.04-000000.tar.gz.idnetenc.part");
+        var unrelated = Path.Combine(external, "notes.txt");
+        File.WriteAllText(plaintext, "archive");
+        File.WriteAllText(sealedArchive, "sealed");
+        File.WriteAllText(part, "half written");
+        File.WriteAllText(unrelated, "operator file");
+        File.WriteAllText(Path.Combine(dataDir, "backups.json"), $$"""{ "enabled": true, "intervalHours": 24, "keep": 14, "directory": {{System.Text.Json.JsonSerializer.Serialize(external)}}, "entries": [] }""");
+
+        Assert.Equal([plaintext, sealedArchive], ServerInstallService.BackupArchivesIn(external)); // ordinal order; the .part and notes.txt stay out
+
+        var dryRunner = new RecordingRunner();
+        var dryOut = new StringWriter();
+        var dry = await Service(dryRunner).InstallAsync(Options() with { DryRun = true }, dryOut, new StringWriter());
+
+        Assert.Equal(0, dry);
+        var plan = dryOut.ToString();
+        Assert.Contains($"+ chown root:root '{external}'", plan, StringComparison.Ordinal);
+        Assert.Contains($"+ chown -h root:root '{plaintext}'", plan, StringComparison.Ordinal);
+        Assert.Contains($"+ chown -h root:root '{sealedArchive}'", plan, StringComparison.Ordinal); // the sealed archive, named like the plaintext one
+        Assert.DoesNotContain(part, plan, StringComparison.Ordinal);
+        Assert.DoesNotContain(unrelated, plan, StringComparison.Ordinal);
+        Assert.Empty(dryRunner.Calls);
+
+        var runner = new RecordingRunner();
+        var code = await Service(runner).InstallAsync(Options(), new StringWriter(), new StringWriter());
+
+        Assert.Equal(0, code);
+        var chowns = runner.Calls.Where(c => c.File == "chown").Select(c => c.Args).ToList();
+        Assert.Equal(4, chowns.Count);
+        Assert.Equal(["-R", "root:root", dataDir], chowns[0]);
+        Assert.Equal(["root:root", external], chowns[1]); // the dir itself, not recursive
+        Assert.Equal(["-h", "root:root", plaintext], chowns[2]);    // ordinal order: 030405 before 040506
+        Assert.Equal(["-h", "root:root", sealedArchive], chowns[3]); // the sealed archive re-owned exactly like the plaintext one
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Root_install_never_re_owns_a_symlinked_archive_in_the_external_backup_dir()
     {
         // Spec #461: the old `idnet` user could write the external backup dir, so a link named like an archive must not make
@@ -492,6 +540,8 @@ public class ServerInstallTests : IDisposable
         File.WriteAllText(target, "not a backup");
         var link = Path.Combine(external, "idnet-backup-2026.01.03-000000.tar.gz");
         File.CreateSymbolicLink(link, target);
+        var sealedLink = Path.Combine(external, "idnet-backup-2026.01.04-000000.tar.gz.idnetenc"); // #655: the sealed shape rides the same guard
+        File.CreateSymbolicLink(sealedLink, target);
         var archive = Path.Combine(external, "idnet-backup-2026.01.02-030405.tar.gz");
         File.WriteAllText(archive, "archive");
         File.WriteAllText(Path.Combine(dataDir, "backups.json"), $$"""{ "directory": {{System.Text.Json.JsonSerializer.Serialize(external)}} }""");
@@ -501,6 +551,7 @@ public class ServerInstallTests : IDisposable
         var runner = new RecordingRunner();
         Assert.Equal(0, await Service(runner).InstallAsync(Options(), new StringWriter(), new StringWriter()));
         Assert.DoesNotContain(runner.Calls, c => c.File == "chown" && c.Args.Contains(link));
+        Assert.DoesNotContain(runner.Calls, c => c.File == "chown" && c.Args.Contains(sealedLink));
         Assert.Contains(runner.Calls, c => c.File == "chown" && c.Args.SequenceEqual(["-h", "root:root", archive]));
     }
 
