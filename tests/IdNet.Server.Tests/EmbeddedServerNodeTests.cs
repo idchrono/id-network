@@ -406,9 +406,8 @@ public class EmbeddedServerNodeTests : IDisposable
         // one may or may not ride the seam — the reset below makes the count timing-proof), and every LATER
         // connection is counted. No join attempt can exist before the launch below, so restarting the count there is
         // clean: whatever arrives afterwards is either a (forbidden) join attempt or the probe.
-        var realAccept = server.AcceptCall;
         var admitted = 0;
-        server.AcceptCall = ct => { Interlocked.Increment(ref admitted); return realAccept(ct); };
+        CoordinationServerTestSupport.CountAccepts(server, () => Interlocked.Increment(ref admitted));
         using (var warm = new TcpClient())
         {
             await warm.ConnectAsync(IPAddress.Loopback, server.TcpPort, cts.Token); // silent: its handler times out on the first-frame bound; it only wakes the loop

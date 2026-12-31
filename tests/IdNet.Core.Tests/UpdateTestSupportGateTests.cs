@@ -4,7 +4,7 @@ using IdNet.Core.Updates;
 
 namespace IdNet.Tests;
 
-/// <summary>Spec #624: the update-feed test seam's caller-assembly gate must REFUSE a caller outside a <c>*.Tests</c>
+/// <summary>Spec #624: the <c>UpdateTestSupport</c> seam's caller-assembly gate must REFUSE a caller outside a <c>*.Tests</c>
 /// assembly — the safeguard that keeps the public seam from becoming a runtime trust-anchor override. The allow path is
 /// covered suite-wide (the module initializer in <c>TestReleaseKeyInit</c> runs in every app-building test project, and
 /// the official-feed tests call the seam directly); this covers the refusal path hermetically: a Reflection.Emit
