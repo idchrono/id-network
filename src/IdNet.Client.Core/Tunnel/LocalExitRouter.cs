@@ -17,7 +17,7 @@ namespace IdNet.Client.Tunnel;
 /// </list>
 /// A REAL preferred gateway only replaces the default (plan rules-override-gateway-pick): it keeps the TUN-default base, yet per-destination bypass routes for local rules stay installed — matched rules outrank the selection, which covers unmatched traffic only. "First matching rule" is file order across ALL of the IP's live domains — the same precedence <c>PickExitPeer</c> applies, so kernel state always mirrors what the mesh would do with a packet that reaches it (a CDN address claimed by both kinds of rules follows its earliest rule).
 /// <para/>
-/// Every change source (connect, policy hot-reload — the rows —, map <see cref="IpDomainMap.Changed"/>) funnels into one marshalled <see cref="Apply"/> that recomputes the desired sets and applies only the delta — idempotent over failures: an IP whose route add failed stays out of "applied" and is retried on the next change. The applied sets are mirrored to a state file so crash recovery (<c>cleanup-routing</c>, another process) can remove what a killed run left behind.
+/// Every change source (connect, policy hot-reload — the rows —, map <see cref="IpDomainMap.Changed"/>) funnels into one diff-based pass that runs on the router's DEDICATED route-install thread (#645): the map's Changed event and the grace timer only <see cref="RouteInstallDispatcher.Signal">signal</see> it (a DNS-churn burst coalesces into at most one pass per ~250 ms window), and an explicit <see cref="Apply"/> runs through it and waits — so the blocking <c>ip rule</c> calls never occupy a pool thread, and the pass stays idempotent over failures: an IP whose route add failed stays out of "applied" and is retried on the next change. The applied sets are mirrored to a state file so crash recovery (<c>cleanup-routing</c>, another process) can remove what a killed run left behind.
 /// <para/>A DIRECT carve-out is a route AND a leak-guard allow (spec #373): <see cref="IClientPlatform.AddCarveAllow"/> rides with the direct set so the two never diverge at a stable point. And a departed mapping's route (and allow) survives for <see cref="DefaultGraceSeconds"/> — a short-TTL domain's connection must not drop the moment its observation expires; the deadline fires on the router's own timer, and a contradicting observation removes it immediately.</summary>
 public sealed class LocalExitRouter : IDisposable
 {
@@ -39,6 +39,8 @@ public sealed class LocalExitRouter : IDisposable
     private Timer? _graceTimer;                                // spec #373: single-shot, rescheduled to the earliest deadline — an expiry must not wait for the next map event
 
     private readonly object _gate = new();
+    private readonly RouteInstallDispatcher _installs;     // #645: the dedicated route-install thread — map changes and grace deadlines SIGNAL it (coalesced); an explicit Apply() runs through it and waits. The blocking platform calls never ride a pool thread.
+    private int _passCount;                                // #645 test seam support: install passes ran (Interlocked) — the coalescing bound is observable without watching the kernel
     private bool _isLocalMode;          // which base this session runs under — drives Install/RemoveGlobalTunnelDefault on a switch
     private bool _disposed;             // spec #373: teardown ran — an Apply that waited the gate out recomputes nothing (ApplyLocked returns)
     private HashSet<IPAddress> _appliedDirect = [];  // what the kernel currently has, per our last successful apply: diff source AND state-file content
@@ -72,18 +74,25 @@ public sealed class LocalExitRouter : IDisposable
         _diag = diag;
         _statePath = statePath;
         _isLocalMode = initialLocalMode;
+        _installs = new RouteInstallDispatcher("idnet-local-exit-routes", TimeSpan.FromMilliseconds(RouteInstallDispatcher.DefaultCoalesceMilliseconds),
+            e => _diag($"a route-install pass failed: {e.Message}")); // #645: one dedicated thread runs every pass — a hung install never eats a pool thread
         if (_map is { } m)
         {
             m.Changed += OnMapChanged; // fires outside the map's locks (see IpDomainMap.Record/Sweep), so re-entering it from Apply() cannot deadlock — and Dispose unsubscribes, so a torn-down session never leaks its handler onto a fresh map
         }
     }
 
-    private void OnMapChanged() => Apply();
+    private void OnMapChanged() => _installs.Signal(ApplyPass); // #645: signal only — the dedicated install thread does the diff + install, a burst of answers coalesces into at most one pass per window, and no answer's thread ever runs a blocking `ip rule`
 
     /// <summary>Raised after an <see cref="Apply"/> pass actually switched the base mode (argument: now local-default) — other
     /// session route owners whose needs depend on the base (the DoH provider routes, plan client-dns-modes) re-apply on it.
-    /// Fires on the applying thread while this router's lock is held: handlers must not call back into this router.</summary>
+    /// Fires on the router's route-install thread (#645) while this router's lock is held: handlers must not call back into this router.</summary>
     public event Action<bool>? ModeChanged; // marshalled through _gate; a no-op diff is cheap (Record fires on every answer even when only an expiry moved)
+
+    /// <summary>#645 test seam: how many install passes ran — each explicit <see cref="Apply"/> and each coalesced
+    /// signal burst. The coalescing bound is observable without watching the kernel: a churn burst of N answers
+    /// converges in about one pass per window, not N.</summary>
+    internal int ApplyPassCount => Volatile.Read(ref _passCount);
 
     /// <summary>Whether the session currently runs in local-default mode (everything direct unless carved into the tunnel).</summary>
     public bool IsLocalDefault { get { lock (_gate) { return _isLocalMode; } } private set => _isLocalMode = value; }
@@ -128,9 +137,15 @@ public sealed class LocalExitRouter : IDisposable
     /// re-syncs the platform's carve-out surface (macOS' pf runtime table) from it; read-only.</summary>
     internal IReadOnlyList<IPAddress> AppliedDirect { get { lock (_gate) { return [.. _appliedDirect]; } } }
 
-    /// <summary>(Re-)compute the desired routing from live policy + observation and apply only the delta. Called on connect, after a preferred-gateway switch, on policy hot-reload, and from the map's Changed event — all marshalled through one lock.</summary>
-    public void Apply()
+    /// <summary>(Re-)compute the desired routing from live policy + observation and apply only the delta. Called on connect, after a preferred-gateway switch, on policy hot-reload, and from the map's Changed event — the pass itself runs on the router's dedicated route-install thread (#645): this call queues it and WAITS for it, preserving the synchronous "returns converged" contract every caller and test rides (the engine's ordering — rows landed before the state frame fires — depends on it).</summary>
+    public void Apply() => _installs.Run(ApplyPass);
+
+    /// <summary>One install pass (#645): the whole diff under the router's lock, run by the dedicated route-install
+    /// thread — never by an answer's thread, a pool thread or the caller's. The pass counter rides here so the
+    /// coalescing bound is observable (ApplyPassCount).</summary>
+    private void ApplyPass()
     {
+        Interlocked.Increment(ref _passCount);
         lock (_gate)
         {
             ApplyLocked();
@@ -337,7 +352,7 @@ public sealed class LocalExitRouter : IDisposable
 
         var due = _grace.Values.Min() - DateTime.UtcNow;
         if (due < TimeSpan.Zero) { due = TimeSpan.Zero; }
-        _graceTimer = new Timer(_ => { try { Apply(); } catch { /* Apply never throws by contract — its failure paths diagnose; a bare timer callback that threw would take the process down */ } }, null, due, Timeout.InfiniteTimeSpan);
+        _graceTimer = new Timer(_ => { try { _installs.Signal(ApplyPass); } catch { /* Signal never throws by contract — a bare timer callback that threw would take the process down */ } }, null, due, Timeout.InfiniteTimeSpan); // #645: the deadline SIGNALS the dedicated install thread — the removal pass runs there, never on the timer's pool callback
     }
 
     /// <summary>Session end: remove everything we installed (best effort, never throws), stop listening for map changes and clear the state file. The global rule itself is removed by TeardownFullTunnel.</summary>
@@ -347,6 +362,8 @@ public sealed class LocalExitRouter : IDisposable
         {
             try { m.Changed -= OnMapChanged; } catch { /* already gone */ } // unsubscribe BEFORE removing routes: a racing Record must not re-apply after teardown owns the session
         }
+
+        _installs.Stop(); // #645: the dedicated install thread ends after the queue drains — before the teardown below, so an in-flight pass finishes (it holds _gate) and no signaled pass re-applies afterwards
 
         lock (_gate)
         {
