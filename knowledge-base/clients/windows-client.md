@@ -4,7 +4,7 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-31T06:10:24+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T23:40:22+05:00 }
 ---
 
 # Windows client (`idnet-client-win`) — architecture
@@ -38,7 +38,7 @@ into the SCM dispatcher and is deliberately absent from the user-facing usage te
 
 | member | Windows |
 |---|---|
-| `CreateTun()` | elevation check first (actionable message — AV/EDR driver-blocks surface as the same access-denied), then a **Wintun** adapter named "idnet" via `wintun.dll` (see below); an existing adapter is reused, so a crash leaves nothing to clean up beyond its routes |
+| `CreateTun()` | elevation check first (actionable message — AV/EDR driver-blocks surface as the same access-denied), then a **Wintun** adapter named "idnet" via `wintun.dll` (see below); an existing adapter is reused — and on Windows 8+ a crash never removes one either (the adapter is a system PnP device instance, removed only by an explicit close of a created handle — see [The TUN device](#the-tun-device-wintun)), so a crash leaves routing state behind, not an adapter |
 | `ConfigureInterface` | IP Helper: tunnel MTU on the interface row + flush/add our unicast address (`WinNetConfig.ConfigureInterface`) — adding it auto-creates the on-link route for the overlay subnet; a dual-stack session flushes/adds the AF_INET6 twin too (the /128 address + the network's /48 on-link row — a /128 creates no connected route of its own; see [Routing](#routing-winnetconfig)) |
 | `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape out the physical gateway (+ LAN-bypass rows from `routing.json`), plus the `::/1` + `8000::/1` v6 twin on a dual-stack session (see below) — runs on every full-tunnel connect (every consumer session is one); teardown matches routes by destination and never throws |
 | `RefreshControlEscape` / `WatchNetworkChanges` | the healing pair: re-carve the escape /32 onto the CURRENT physical egress before every control re-dial (decision pure over a `ForwardTable4` snapshot; converges to NO-OP when already current — the second terminator of a notification loop, after the watch's own filter); `WinNetworkMonitor`: `NotifyRouteChange2(AF_INET)` callbacks — IP Helper runs them on its own threads, no thread of ours; `CancelMibChangeNotify2` stops them on `Dispose` — reporting **default-route changes only** (`WinNetConfig.IsDefaultRouteChange`: a `/0` row, or a callback without row data; idnet's own `/1` halves, `/32` escape and `/32` host routes never signal, so they cannot drop a healthy control link) → raw events, the HOST debounces + force-reconnects (see [full tunnel](../features/exit-routing/full-tunnel.md)); the same callback ALSO queues `WinDnsOverride.RetryPendingRestores` (single-flight via `Interlocked` — a change burst coalesces into one pass, a change arriving during the run into one more pass after it) so a re-plugged adapter's default-route change through this same monitor lands its kept-pending DNS restore |
@@ -63,12 +63,13 @@ Windows has no `/dev/net/tun`; the TUN equivalent is **Wintun** — WireGuard's 
 `wintun.dll` next to the executable (the default `DllImport` search path covers that). No kernel development: on first
 adapter creation the DLL installs its own `.sys` through the API. The lifecycle mirrors wireguard-go exactly:
 
-1. `WintunOpenAdapter("idnet")`, falling back to `WintunCreateAdapter(name, "TUN", fixed-GUID)` — reuse-first, so a crash
-   never strands an adapter and re-runs are idempotent.
+1. `WintunOpenAdapter("idnet")`, falling back to `WintunCreateAdapter(name, "TUN", fixed-GUID)` — reuse-first, so
+   re-runs are idempotent; a crash removes nothing either way (below).
 2. `WintunStartSession(adapter, capacity)` → the **session ring buffer** is the data path: read with
    `ReceivePacket` (wait on its event), write with `AllocateSendPacket`/`SendPacket`; a full ring drops silently
    (`ERROR_BUFFER_OVERFLOW`) rather than blocking the mesh.
-3. Dispose ends the session and closes the adapter — nothing else to tear down. It is ordered so no Wintun call can
+3. Dispose ends the session and closes the adapter handle — removing the adapter only when this run created it; an
+   opened one stays for reuse, and a crash never reaches this close at all (below). Nothing else to tear down. It is ordered so no Wintun call can
    touch a freed ring (a freed ring is a native
    access violation that kills the process, not an exception): `Dispose` cancels the reader, signals the read event, joins
    the reader loop (bounded, and skipped when `Dispose` runs on the reader's own thread from inside the packet callback),
@@ -77,6 +78,27 @@ adapter creation the DLL installs its own `.sys` through the API. The lifecycle 
    returned no Wintun call is running and none can start; a later `Write` throws `ObjectDisposedException`. The session
    calls go through an `IWintunSys` seam (production = the P/Invokes one-to-one), which `WinTunDisposeTests` drives with a
    fake on any OS.
+
+**On Windows 8+, a crash removes nothing — the adapter survives and the next run reuses it.** The Wintun adapter is a system PnP
+device instance, not owned by the creating process's handles: on process exit the driver's notification
+(`PsSetCreateProcessNotifyRoutine` → `TunUnregisterBuffers`) only unregisters the dead session's ring, and the DLL
+removes a healthy adapter ONLY inside an explicit `WintunCloseAdapter` on a handle `WintunCreateAdapter` returned
+(the DLL's `AdapterCleanupOrphanedDevices` also removes problem-status, failed-install devices — never a healthy
+leftover) — closing a handle `WintunOpenAdapter` returned only releases it (the open path clears the DLL's `DevInfo`
+removal record). So
+a crashed run leaves the adapter in place, the next run's open finds it by name (an enumeration of PRESENT net-class
+devices keyed on `DEVPKEY_Wintun_Name`) and reuses it, and what the crash leaves behind is routing state:
+`ConfigureInterface` flushes the stale addresses before use and `CleanupRouting` the `/1` halves. Evidence — the
+Wintun 0.14.1 source at
+[`bfef136`](https://github.com/WireGuard/wintun/tree/bfef136abfa1665c2592be09a7e383d646cdbe6e): `WintunCloseAdapter`'s
+documented contract, "Releases Wintun adapter resources and, if adapter was created with `WintunCreateAdapter`,
+removes adapter"
+([api/wintun.h#L80-L85](https://github.com/WireGuard/wintun/blob/bfef136abfa1665c2592be09a7e383d646cdbe6e/api/wintun.h#L80-L85));
+the `DevInfo`-gated `AdapterRemoveInstance` → `DIF_REMOVE` is the DLL's only removal call, set only on the create
+path and cleared by the open path
+([api/adapter.c](https://github.com/WireGuard/wintun/blob/bfef136abfa1665c2592be09a7e383d646cdbe6e/api/adapter.c));
+and the driver's process-notify / `IRP_MJ_CLOSE` paths only unregister the ring — adapter removal is externally
+initiated ([driver/wintun.c](https://github.com/WireGuard/wintun/blob/bfef136abfa1665c2592be09a7e383d646cdbe6e/driver/wintun.c)).
 
 **Interface identity is read off the open handle, not looked up by name**: `WintunGetAdapterLUID` gives the LUID that all
 routing rows install on. This matters because .NET 10 changed `NetworkInterface.Id` from an int to a string — there is no
@@ -91,8 +113,10 @@ wireguard-go's lower-metric 0.0.0.0/0: all of IPv4 as a `/1` split on the Wintun
 **no interface-metric manipulation is needed at all**. Wintun is dual-stack native, so a dual-stack session grows the
 split's v6 twin — `::/1` + `8000::/1` on the same LUID, again with no next hop — and `ConfigureInterface` adds the
 /128 overlay IPv6 beside the v4 address plus the network's /48 as an explicit on-link row (`OverlayV6Route`; the /48's
-prefix is the per-install random UULA, so unlike the /1 halves it has no stateless teardown pattern and dies with the
-adapter). Against an older (v4-only) server every v6 step is skipped and the v4 shape is byte-identical
+prefix is the per-install random UULA, so unlike the /1 halves it has no stateless teardown pattern — it leaves only
+with the adapter itself, an explicit close of a created handle, and on a surviving adapter the next
+`ConfigureInterface` flushes the addresses and quiet-deletes + re-adds the row). Against an older (v4-only) server
+every v6 step is skipped and the v4 shape is byte-identical
 ([overlay addressing](../core/architecture.md#overlay-addressing)). Installed in this order:
 
 1. **LAN-bypass rows first** (from machine-local `routing.json`): each CIDR stays on the physical egress out its gateway.
@@ -104,8 +128,12 @@ adapter). Against an older (v4-only) server every v6 step is skipped and the v4 
 Teardown is a **stateless matcher**, not an undo log (`IsOurRoute`): both `/1` halves are always ours (nothing else in the
 world installs that pair), the v6 twins `::/1` + `8000::/1` are matched the same way, and escape/bypass rows match by exact
 destination+prefix — so it works even after a crash, with no saved state. The network's /48 on-link row is NOT matched
-(its prefix is the per-install random UULA — no stateless pattern exists for it); like the v4 /16 connected route it dies
-with the Wintun adapter when the session ends. `cleanup-routing` is just this flush with no inputs.
+(its prefix is the per-install random UULA — no stateless pattern exists for it), and neither is the v4 /16 connected
+route the overlay address auto-creates: both leave only with the adapter itself — an explicit `WintunCloseAdapter` on
+a created handle (see [The TUN device](#the-tun-device-wintun)). A session that ends without removing the adapter — a
+clean stop of an opened handle or a crash — leaves the /48 row, the /16 connected route and the addresses on the
+surviving interface, and the next `ConfigureInterface` replaces them (address flush + quiet-delete/re-add of the /48).
+`cleanup-routing` is just this flush with no inputs.
 
 The marshalled structs (`MIB_IPFORWARD_ROW2`, `MIB_UNICASTIPADDRESS_ROW`, `MIB_IPINTERFACE_ROW`, …) are laid out field-for-field
 against the Windows SDK headers and wireguard-windows' Go types; verified x64/arm64 sizes: SockaddrInet=28, IpAddressPrefix=30,

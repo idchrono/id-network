@@ -11,7 +11,12 @@ internal static class WintunSys
 
     // Adapter lifecycle. Names are wide strings (LPCWSTR) — hence CharSet.Unicode: the DllImport default is ANSI, which
     // hands wintun single-byte text it then reads as UTF-16 garbage. Closing a handle obtained from CreateAdapter
-    // REMOVES the adapter; closing one from OpenAdapter only releases it — so an existing "idnet" adapter survives clean shutdowns.
+    // REMOVES the adapter; closing one from OpenAdapter only releases it — so an existing "idnet" adapter survives clean
+    // shutdowns. A crash removes nothing either way: the adapter is a system PnP device instance, not owned by the
+    // creating process's handles, and the driver's process-notify only unregisters the dead session's ring — the next run's
+    // OpenAdapter finds and reuses it. Removal of a healthy adapter happens ONLY inside an explicit WintunCloseAdapter
+    // on a created handle (AdapterCleanupOrphanedDevices removes only problem-status, failed-install devices — never a
+    // healthy leftover).
     [DllImport(Lib, SetLastError = true, CharSet = CharSet.Unicode)] internal static extern IntPtr WintunCreateAdapter(string name, string tunnelType, IntPtr requestedGuid);
 
     [DllImport(Lib, SetLastError = true, CharSet = CharSet.Unicode)] internal static extern IntPtr WintunOpenAdapter(string name);
@@ -346,10 +351,12 @@ public sealed class WinTun : ITun
                     _sys.EndSession(session);
                 }
 
+                // Removes the adapter only when WE created it; an opened one stays for reuse. A crash never reaches this
+                // close — the adapter stays in place either way.
                 IntPtr adapter = Interlocked.Exchange(ref _adapter, IntPtr.Zero);
                 if (adapter != IntPtr.Zero)
                 {
-                    _sys.CloseAdapter(adapter); // removes the adapter only when WE created it; an opened one stays for reuse
+                    _sys.CloseAdapter(adapter);
                 }
             }
         }
