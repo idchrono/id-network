@@ -4,7 +4,7 @@ title: Testing the suite — load invariance, hang net, meaningfulness and gate-
 description: 'How the ten per-product test projects stay honest under load and on time: xUnit v3 executables on the VSTest path, the uniform per-test hang net over the inner TimingBudget/Wait outcome waits, the load-invariance contract every timing-sensitive test carries (the storm''s thread-pool stall class, kernel UDP tail-drops, process-wide statics), the collection lanes and load harnesses that prove it, the meaningfulness rubric, the source guards, the documented flake classes and the gate-run attribution handling.'
 tags: [testing, xunit, load-invariance, flakiness, quality, guide]
 status: stable
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-29T22:25:00+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-31T06:10:24+05:00 }
 ---
 
 # Testing the suite
@@ -126,14 +126,23 @@ structural guard (`EngineSessionCollectionTests` recomputes each class's lane fr
 - **`engine-shared`** — every class that touches a process-wide client static: the AppLog surface (ring
   reads/counts, the level switch, the unobserved-task hook the host installs), the `ConfigPaths` override, the
   shared `Console`, the Windows ACL / `ServiceRuntime` seams. xUnit allows one collection per class, and these
-  states are transitively connected, so the lane holds the whole connected component.
+  states are transitively connected, so the lane holds the whole connected component. **It also holds the journal
+  EMITTERS** — see the emission rule below.
 - **`engine-session`** — the engine-only lane: classes that run a real Engine/DesktopApp session but share no
-  process-wide static.
+  process-wide static **and whose engine emits no line a shared-lane reader orders**.
 - **no collection** — a class that neither shares a static nor runs a session.
 
-Two rules keep the lanes honest: a collection NAME with no other members does not serialize anything (a lane
-member left behind in a retired name runs in parallel with the very swappers it was meant to serialize), and a
-class that swaps a static it does not own belongs in the lane that serializes the swappers. When a test asserts
+Three rules keep the lanes honest: a collection NAME with no other members does not serialize anything (a lane
+member left behind in a retired name runs in parallel with the very swappers it was meant to serialize), a
+class that swaps a static it does not own belongs in the lane that serializes the swappers, and **a class whose
+engine WRITES lines another class's test asserts on belongs in the lane that serializes the reader** — the
+guard's static-state signals see USE, not EMISSION, so an emitter left in `engine-session` runs in parallel with
+a reader and, under load, its lines land inside the reader's window and break its ordering claim. The named set
+is `EngineSessionCollectionTests.LinkJournalEmitters` (the classes whose engine emits the control-link journal
+lines — "control link lost (…) / control reconnect attempt #N failed — … / control link restored after …" — into
+the shared AppLog ring, the exact lines `ReconnectFailureJournalTests` orders by first-match over the ring); each
+rides `engine-shared` serialized with those readers, and the guard refuses a named emitter in `engine-session`.
+A NEW emitter still needs naming there until emission becomes a detectable signal. When a test asserts
 on a process-wide surface the lane cannot fully quiet, the assertion is made storm-proof at the diff: a T0
 capture (`AppLog.Last()` before the wait, OR'd into the ring diff) against ring rolls, a marker-filtered spin
 (our line, not any line) against foreign hook faults, a stderr-mirror filter against foreign Info lines, and a

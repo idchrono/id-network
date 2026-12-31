@@ -107,6 +107,10 @@ public sealed record Registered : ControlMessage
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Subnet { get; init; }                 // overlay subnet CIDR of the joined network (e.g. "100.65.2.0/24"); always sent by the server
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AssignedIpv6 { get; init; }           // spec #639: your /128 overlay IPv6 inside the network's UULA /48; additive — an old server never sends it (the node stays v4-only), an old client ignores it
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SubnetIpv6 { get; init; }             // spec #639: the joined network's IPv6 overlay CIDR (the random UULA /48, e.g. "fd6a:f42c:9107::/48"); always sent by a dual-stack server beside Subnet — additive like AssignedIpv6
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public UpdateAnnouncement? Update { get; init; }     // receive-only, never sent since #461: an old server's published client artifacts (plan client-auto-update). Kept so mixed fleets keep parsing; clients ignore it — updates come from the official feed only
     public required string DataToken { get; init; }      // plan tcp-data-transport: hex of 32 random bytes, fresh per registration; opens the node's TCP data-link (DataLinkHello)
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -138,6 +142,8 @@ public sealed record PeerEntry
     public required string NodeIdHex { get; init; }
     public required string PubKeyHex { get; init; }
     public required string OverlayIp { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? OverlayIpv6 { get; init; }            // spec #639: the member's /128 overlay IPv6; omitted for a v4-only member (an old server's directory never carries it — receivers keep working v4-only)
     public string Hostname { get; init; } = "";            // device name reported at registration (display label)
     public bool Gateway { get; init; }                     // advertises itself as an internet exit node for full-tunnel clients
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -155,7 +161,7 @@ public sealed record MeshPresence(string NodeIdHex, string Name, string? Overlay
 /// The last four fields are display-only liveness/identity extras for the peer panels: <see cref="LastSeenUtc"/> is when we last
 /// authenticated traffic from this peer, <see cref="Online"/> whether it has a live session or was seen recently (plan mesh-inter-device-access),
 /// <see cref="DnsName"/> the name it answers under (<c>&lt;device&gt;&lt;network&gt;.idnet</c>).</summary>
-public sealed record MeshPeer(string NodeIdHex, string Name, string? OverlayIp, bool Gateway = false, string Version = "", DateTime? LastSeenUtc = null, bool Online = true, string? DnsName = null, bool SameSubnet = false, bool DirectActive = false, bool DirectEligible = false); // SameSubnet (plan lan-direct #178): the peer has a LAN endpoint on one of this host's subnets — reachability hint, shown even with direct=off; DirectActive: an authenticated frame arrived over the direct path — traffic to this peer actually bypasses the relay; DirectEligible (plan tcp-badge #186): a direct path is possible at all — this node's active transport and the peer's declared one are both UDP
+public sealed record MeshPeer(string NodeIdHex, string Name, string? OverlayIp, bool Gateway = false, string Version = "", DateTime? LastSeenUtc = null, bool Online = true, string? DnsName = null, bool SameSubnet = false, bool DirectActive = false, bool DirectEligible = false, string? OverlayIpv6 = null); // SameSubnet (plan lan-direct #178): the peer has a LAN endpoint on one of this host's subnets — reachability hint, shown even with direct=off; DirectActive: an authenticated frame arrived over the direct path — traffic to this peer actually bypasses the relay; DirectEligible (plan tcp-badge #186): a direct path is possible at all — this node's active transport and the peer's declared one are both UDP; OverlayIpv6 (spec #639): the peer's /128 overlay IPv6, null for a v4-only member — what the local resolver's AAAA answers from
 
 /// <summary>A control frame this build skips instead of throwing for: a message type it does not know (a NEWER
 /// peer), or a known type whose body fails to decode (#249). Produced by

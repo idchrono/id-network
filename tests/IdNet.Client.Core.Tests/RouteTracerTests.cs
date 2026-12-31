@@ -616,7 +616,7 @@ public sealed class RouteTracerTests
 
         public string Name => "scripted";
         public ITun CreateTun() => throw new NotSupportedException("no session in this test");
-        public void ConfigureInterface(string iface, IPAddress ip, string subnet) => throw new NotSupportedException("no session in this test");
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null) => throw new NotSupportedException("no session in this test");
         public void SetupFullTunnel(TunnelRouting routing) => throw new NotSupportedException("no session in this test");
         public void TeardownFullTunnel(TunnelRouting routing) => throw new NotSupportedException("no session in this test");
         public string? ExitNodeUnsupported => "not needed in this test";

@@ -51,6 +51,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
 
     // Per-destination local-exit routing + live mode switches (plan desktop-platform-parity): the session context a switch needs, captured while it is still resolvable.
     private IPAddress? _serverIp;      // whose escape route goes with the global tunnel default (live mode switches)
+    private IPAddress? _overlayIpv6;   // spec #639: the node's /128 overlay IPv6 — the v6 /1 split's rows ride the live mode switch too
     private IReadOnlyList<string>? _localSubnets; // LAN bypass CIDRs — a live switch to full tunnel must install them with the /1s
     private WinNetConfig.Egress? _physEgress;     // physical egress LUID + gateway for direct routes — captured at setup (see each capture site)
     private volatile bool _escapeInstalled; // #177: is the /1 split with the server escape row LIVE right now (both full-tunnel forms)? RefreshControlEscape re-carves exactly that row — and only that row
@@ -90,8 +91,8 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
         return tun;
     }
 
-    public void ConfigureInterface(string iface, IPAddress ip, string subnet) =>
-        WinNetConfig.ConfigureInterface(RequireLuid(iface), ip, subnet);
+    public void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null) =>
+        WinNetConfig.ConfigureInterface(RequireLuid(iface), ip, subnet, ipv6, subnetIpv6); // spec #639: the /128 address + /48 on-link row ride the same step (null against an old server)
 
     public void SetupFullTunnel(TunnelRouting r)
     {
@@ -102,8 +103,8 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
             throw new Exception("full tunnel on Windows needs the resolved server IP (for the loop-avoidance escape route)");
         }
 
-        _serverIp = r.ServerIp; _localSubnets = r.LocalSubnets;
-        WinNetConfig.SetupFullTunnel(RequireLuid(r.Interface), r.ServerIp, r.LocalSubnets); // teardown-first: clears stale state from a crashed run before resolving the egress
+        _serverIp = r.ServerIp; _overlayIpv6 = r.OverlayIpv6; _localSubnets = r.LocalSubnets; // spec #639: the v6 gateway rides the session context like the v4 one
+        WinNetConfig.SetupFullTunnel(RequireLuid(r.Interface), r.ServerIp, r.LocalSubnets, r.OverlayIpv6); // teardown-first: clears stale state from a crashed run before resolving the egress
 
         // Capture the physical egress AFTER install: our /32 escape row now beats the /1 halves in any lookup for the
         // server — so this IS the real egress even if a crashed run left stale routes behind (just cleared). Direct
@@ -190,12 +191,13 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
     /// vs physical LUIDs, live-switchable global default-via-tunnel.</summary>
     public string? LocalExitUnsupported => null;
 
-    /// <summary>The LOCAL-default session base: no kernel work — without the /1 split everything already exits directly.
+    /// <summary>The LOCAL-default session base: no kernel work — without the /1 split everything already exits directly
+    /// (the mesh's /48 on-link row from ConfigureInterface carries v6 too, spec #639).
     /// It converges over a crashed run (clearing stale /1s + escape) and remembers what a later live switch to full tunnel
     /// will need.</summary>
     public void SetupLocalExitBase(TunnelRouting r)
     {
-        _serverIp = r.ServerIp; _localSubnets = r.LocalSubnets;
+        _serverIp = r.ServerIp; _overlayIpv6 = r.OverlayIpv6; _localSubnets = r.LocalSubnets; // spec #639: the v6 gateway rides the session context like the v4 one
         WinNetConfig.TeardownFullTunnel(r.ServerIp, r.LocalSubnets); // converge over a crashed run — the base must be truly "everything direct" (same teardown-first as Linux' SetupLocalExitBase)
 
         // Best-effort capture of the physical egress for LATER direct routes. Pre-/1 here: nothing has split the default
@@ -214,7 +216,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
             throw new Exception("installing the global tunnel default needs an active session first (the server IP and adapter are captured at setup)"); // live switch only — see IClientPlatform docs
         }
 
-        _physEgress = WinNetConfig.InstallGlobalTunnelDefault(_tun.Luid, _serverIp, _localSubnets); // resolves the egress itself BEFORE its own /1 install; LAN bypass routes come with it (see method docs)
+        _physEgress = WinNetConfig.InstallGlobalTunnelDefault(_tun.Luid, _serverIp, _localSubnets, _overlayIpv6); // resolves the egress itself BEFORE its own /1 install; LAN bypass routes come with it (see method docs); spec #639: the v6 /1 split flips with the v4 one
         _escapeInstalled = true; // the /1 pair + escape rows are live in this mode too — same re-carving need on a handover (#177)
     }
 

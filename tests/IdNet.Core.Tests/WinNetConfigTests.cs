@@ -119,8 +119,49 @@ public class WinNetConfigTests
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
-    public void Non_Ipv4_Rows_Are_Never_Ours() =>
-        Assert.False(WinNetConfig.IsOurRoute(IPAddress.IPv6Any, 1, IPAddress.Parse("203.0.113.10"), ["::/0"]));
+    public void The_V6_One_Halves_Are_Ours_But_No_Other_V6_Row_Is() // spec #639: the matcher grew the v6 /1 twins — everything else v6 stays foreign
+    {
+        Assert.True(WinNetConfig.IsOurRoute(IPAddress.IPv6Any, 1, IPAddress.Parse("203.0.113.10"), null));        // ::/1 — ours
+        Assert.True(WinNetConfig.IsOurRoute(IPAddress.Parse("8000::"), 1, IPAddress.Parse("203.0.113.10"), null)); // 8000::/1 — ours
+        Assert.False(WinNetConfig.IsOurRoute(IPAddress.IPv6Any, 0, IPAddress.Parse("203.0.113.10"), null));       // ::/0 — never ours: the split stops at /1, the real default is untouched
+        Assert.False(WinNetConfig.IsOurRoute(IPAddress.Parse("2001:db8::"), 32, IPAddress.Parse("203.0.113.10"), ["::/0"])); // a foreign v6 row
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void The_V6_Overlays_Quiet_Delete_Targets_The_Row_The_Reassign_ReAdds() // spec #639: the reassignment convergence ConfigureInterface rides
+    {
+        // On overlay reassignment the server re-sequences the member's /128 but the network's /48 is stable, so the
+        // second ConfigureInterface re-installs the identical /48 row — its quiet delete (the delete-then-add
+        // AddTunnelPrefixRoute rides) must target exactly that row's identity, or the add dies on the stale row with
+        // ERROR_IP_ENTRY_ALREADY_EXISTS and the reassignment watch loops its error forever without converging.
+        var subnet = "fd6a:f42c:9107::/48";
+        // The destination's sockaddr buffer built explicitly, as the marshaling tests build rows: the product row's
+        // buffer is materialized by InitializeIpForwardEntry's marshal, which no off-Windows test can run.
+        var delete = new WinNetConfig.MibIpForwardRow2
+        {
+            DestinationPrefix = new WinNetConfig.IpAddressPrefix { Prefix = new WinNetConfig.SockaddrInet() },
+        };
+        Assert.True(WinNetConfig.SetPrefixDeleteTarget(ref delete, Tun.AsUlong, subnet));
+
+        var reAdd = WinNetConfig.OverlayV6Route(Tun, subnet); // the row ConfigureInterface re-installs
+        Assert.True(WinNetConfig.TryParseCidr(reAdd.DestCidr, out var reAddAddr, out var reAddPrefix));
+
+        Assert.Equal(23, delete.DestinationPrefix.Prefix.Family);               // AF_INET6 — an AF_INET delete matches no v6 row
+        Assert.Equal(Tun.AsUlong, delete.InterfaceLuid);                        // the tunnel's own LUID
+        Assert.Equal(reAddAddr, delete.DestinationPrefix.Prefix.Address());     // the masked /48 — the same destination the re-add carries
+        Assert.Equal((byte)reAddPrefix, delete.DestinationPrefix.PrefixLength);
+        Assert.Equal(48, delete.DestinationPrefix.PrefixLength);
+
+        // The v4 shape the AddTunnelPrefixRoute delete has always carried stands unchanged beside it.
+        var v4 = new WinNetConfig.MibIpForwardRow2
+        {
+            DestinationPrefix = new WinNetConfig.IpAddressPrefix { Prefix = new WinNetConfig.SockaddrInet() },
+        };
+        Assert.True(WinNetConfig.SetPrefixDeleteTarget(ref v4, Tun.AsUlong, "203.0.113.0/24"));
+        Assert.Equal(2, v4.DestinationPrefix.Prefix.Family); // AF_INET
+        Assert.Equal(IPAddress.Parse("203.0.113.0"), v4.DestinationPrefix.Prefix.Address());
+        Assert.Equal(24, v4.DestinationPrefix.PrefixLength);
+    }
 
     [Theory(Timeout = TestTimeouts.DefaultMs)]
     [InlineData("192.168.1.5/24", "192.168.1.0")] // masked to the network address, like a route table row would be

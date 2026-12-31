@@ -428,6 +428,7 @@ listed (audit) with `revoked: true` and no live fields.
     "name": "office-phone",
     "online": true,
     "overlayIp": "100.64.0.9",
+    "overlayIpv6": "fd6a:f42c:9107::9",
     "lastSeenUtc": "2026-09-16T04:40:00Z",
     "createdAtUtc": "2026-09-15T18:02:11Z",
     "revoked": false,
@@ -441,10 +442,12 @@ listed (audit) with `revoked: true` and no live fields.
 } ] }
 ```
 
-`online`/`overlayIp`/`lastSeenUtc`/`clientVersion`/`gateway`/`transport` come from the live session (false/""/omitted while
+`online`/`overlayIp`/`overlayIpv6`/`lastSeenUtc`/`clientVersion`/`gateway`/`transport` come from the live session (false/""/omitted while
 
 offline); `createdAtUtc`/`revoked`/`nodeIdHex`/`everConnected` come from the stored record (`nodeIdHex`, the node key
-fingerprint, is always present). `everConnected` is the durable joined proof: a registration persisted the
+fingerprint, is always present). `overlayIpv6` is the live session's /128 overlay IPv6 beside `overlayIp` — inside the
+network's random UULA /48 ([overlay addressing](../core/architecture.md#overlay-addressing)) — and is **null-omitted**,
+so an offline row or a v4-only network carries no key at all. `everConnected` is the durable joined proof: a registration persisted the
 record's overlay IP, so the identity has been used at least once — true even while the device is offline (which is
 exactly what a join-link replacement leaves behind). The SPA keys the waiting badge and the destructive replacement
 gate on it; a server too old to send it falls back to presence. `gateway: true` marks an effective exit node — any
@@ -602,7 +605,7 @@ like the networks area; the `Dns` capability bit and every DNS field/push left t
 ### Backups — the in-server backup service
 
 The server snapshots its own data directory (a `tar.gz` of the whole dir: the server static key `server-key.json`,
-`networks.json` (id / name / subnet), `clients.json`, the embedded server node's key file (`server-node-key.json`, the name; on a deployment upgraded from the older build a stale `exit-node-key.json`, or from the retired self-node build a stale `server-node.json`, is swept in as an inert leftover), `backups.json` — minus the backup
+`networks.json` (id / name / subnet / ipv6Subnet), `clients.json`, the embedded server node's key file (`server-node-key.json`, the name; on a deployment upgraded from the older build a stale `exit-node-key.json`, or from the retired self-node build a stale `server-node.json`, is swept in as an inert leftover), `backups.json` — minus the backup
 directory itself, stray `*.tmp`, the root-level `tls/` directory (leftover keys from the removed built-in TLS
 feature — the ACME account key and certificate never ride an archive, so a restore never re-imports stale private
 keys), the root-level `bundle-extract/` directory (the single-file host's payload cache under
@@ -1080,8 +1083,8 @@ on the desktop, in-tunnel responder on Android), with the same name semantics th
 - Case-insensitive on both the device name and the network label; the device-name part may be dotted
   (`alice.pc.work.idnet` finds the registered `alice-pc`) — both sides match through the same normalization
   (`DnsServer.NormalizeName`: lowercase, non-alphanumerics → `-`, ≤ 63 chars).
-- A/AAAA in zone: A → the member's overlay IP (TTL 5 s); AAAA and other types → NOERROR with no answer (IPv4-only
-  overlay). Unknown name or network → NXDOMAIN.
+- A/AAAA in zone: A → the member's overlay IP, AAAA → its /128 overlay IPv6 (both TTL 5 s); a query for a family the
+  member carries no record of — or any other type — → NOERROR with no answer (NODATA). Unknown name or network → NXDOMAIN.
 - **Collisions**: the server suffixes the later joiner's directory name with a short node id at registration
   (`dual`, `dual-a1b2c3`) — both stay resolvable, and the web UI shows the resolvable label.
 - **Offline = NXDOMAIN** (the lease may already be reused).

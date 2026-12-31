@@ -44,7 +44,7 @@ public sealed class NetworkResetTests
         }
 
         public ITun CreateTun() => throw new PlatformNotSupportedException("a reset test must not open a TUN");
-        public void ConfigureInterface(string iface, IPAddress ip, string subnet) => throw new PlatformNotSupportedException();
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null) => throw new PlatformNotSupportedException();
         public void SetupFullTunnel(TunnelRouting routing) => throw new PlatformNotSupportedException();
         public void TeardownFullTunnel(TunnelRouting routing) { }
         public string? ExitNodeUnsupported => "test platform";

@@ -1772,7 +1772,7 @@ public sealed class ClientDnsModesTests
 
         public string Name => "recording";
         public ITun CreateTun() { Log("create-tun"); return LoopbackTun.CreatePair().A; }
-        public void ConfigureInterface(string iface, IPAddress ip, string subnet) => Log($"configure-interface {ip}");
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null) => Log($"configure-interface {ip}");
 
         /// <summary>Spec #322: the platform's redirect is a SYSTEM-resolver override (macOS), so the engine must bind at the
         /// ladder's pick and prove the install through the system resolver. Off by default — every other test keeps the
@@ -1901,7 +1901,7 @@ public sealed class ClientDnsModesTests
 
         public ITun CreateTun() => LoopbackTun.CreatePair().A;
 
-        public void ConfigureInterface(string iface, IPAddress ip, string subnet)
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null)
         {
             lock (_gate)
             {

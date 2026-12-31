@@ -107,7 +107,8 @@ internal static class ClientsEndpoints
                     Transport: d is { Online: true } ? d.Transport : null, // offline rows carry no transport (null-omitted)
                     NodeIdHex: r.NodeIdHex, // always present — the proxy tab's device checklist keys on it
                     EverConnected: r.EverConnected || d is not null, // #197: a persisted overlay IP is the durable joined proof
-                    ApprovedGateway: r.ApprovedGateway); // plan #213: the record's server-approved gateway flag — the UI toggle's source
+                    ApprovedGateway: r.ApprovedGateway, // plan #213: the record's server-approved gateway flag — the UI toggle's source
+                    OverlayIpv6: d?.OverlayIpv6); // spec #639: the live session's /128 overlay IPv6 beside OverlayIp (null while offline or v4-only — omitted from the wire)
             }).ToArray();
             return ApiResults.Ok(ctx, new { clients });
         });

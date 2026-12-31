@@ -369,6 +369,24 @@ public class TunDnsResponderTests
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void Zone_Aaaa_Query_Is_Answered_From_The_Directory_V6_Half() // spec #639: the phone's resolver gets the AAAA record beside the A
+    {
+        var sink = new Sink();
+        var peers = new List<MeshPeer> { new("aa", "Alice PC", "100.64.0.10", false, "1.0", OverlayIpv6: "fd6a:f42c:9107::10") };
+        using var r = new TunDnsResponder(new MeshDeviceDirectory(() => peers), null, sink.Write);
+        var query = DnsWire.BuildQuery(0x13, "alice-pc.work.idnet", DnsWire.TypeAAAA);
+        var from = new IPEndPoint(IPAddress.Parse("192.168.1.50"), 41235);
+
+        Assert.True(r.Consume(QueryPacket(from, query)));
+
+        var (_, rcode, _, answers) = ParseDnsResponse(sink.WaitFor(TimeSpan.FromSeconds(5)));
+        Assert.Equal(DnsWire.RcodeNoError, rcode);
+        var aaaa = Assert.Single(answers);
+        Assert.Equal(DnsWire.TypeAAAA, aaaa.Type);
+        Assert.Equal(IPAddress.Parse("fd6a:f42c:9107::10"), aaaa.A); // the AAAA matches the directory
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Zone_Match_Needs_A_Label_Boundary_Foreign_Lookalikes_Go_Over_Doh()
     {
         var sink = new Sink();

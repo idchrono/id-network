@@ -106,14 +106,33 @@ public static class NetConfig
     /// <summary>Address the TUN and route the joined network's overlay subnet through it. The subnet comes from
     /// the server's Registered reply (per-network CIDR); the parameter default is 100.64.0.0/16. TUN is layer-3, so one
     /// route for the whole subnet — no ARP. Dispatches to <see cref="MacNetConfig"/> on macOS (ifconfig/route).
-    /// <paramref name="mtu"/> defaults to 1400.</summary>
-    public static void ConfigureInterface(string iface, IPAddress ip, string subnet = "100.64.0.0/16", int mtu = 1400)
+    /// <paramref name="mtu"/> defaults to 1400. <paramref name="ipv6"/> / <paramref name="subnetIpv6"/> (spec #639)
+    /// carry the node's /128 overlay IPv6 and the network's UULA /48 — null against an old (v4-only) server: the v6
+    /// address/route half is then skipped entirely and the v4 shape is byte-identical to before.</summary>
+    public static void ConfigureInterface(string iface, IPAddress ip, string subnet = "100.64.0.0/16", int mtu = 1400, IPAddress? ipv6 = null, string? subnetIpv6 = null)
     {
-        if (OperatingSystem.IsMacOS()) { MacNetConfig.ConfigureInterface(iface, ip, subnet); return; }
+        if (OperatingSystem.IsMacOS()) { MacNetConfig.ConfigureInterface(iface, ip, subnet, ipv6, subnetIpv6); return; }
         RunIpc($"addr add {ip}/{Prefix(subnet)} dev {iface}");
         RunIpc($"link set {iface} up mtu {mtu}");
         RunIpc($"route replace {subnet} dev {iface}");
+        if (ipv6 is not null && subnetIpv6 is not null)
+        {
+            // Spec #639: the /128 address + the /48 mesh route. Best effort — a kernel with the v6 stack disabled
+            // (ipv6.disable=1) keeps its working v4 tunnel instead of failing the connect over the v6 half.
+            try { RunAll(OverlayV6Commands(iface, ipv6, subnetIpv6)); }
+            catch (Exception ex) { Trace.TraceWarning($"IPv6 TUN addressing skipped: {ex.Message} — the v4 mesh is unaffected"); }
+        }
     }
+
+    /// <summary>Spec #639: the v6 half of <see cref="ConfigureInterface"/> (pure, exposed for tests; no execution) —
+    /// address the TUN with the node's /128 and route the network's /48 through it in the MAIN table: the v6 twin of
+    /// the connected route the v4 <c>addr add .../16</c> creates. A /128 address carries no connected route of its
+    /// own, so without the /48 row no peer's v6 address is reachable.</summary>
+    public static IReadOnlyList<NetCommand> OverlayV6Commands(string iface, IPAddress ipv6, string subnetIpv6) =>
+    [
+        new("ip", $"-6 addr add {ipv6}/128 dev {iface}"),
+        new("ip", $"-6 route replace {subnetIpv6} dev {iface}"),
+    ];
 
     /// <summary>Prefix length of a CIDR ("100.64.0.0/16" → 16); tolerant of a bare address (defaults to 16, the default network's prefix).</summary>
     public static int Prefix(string subnetCidr)
@@ -132,8 +151,11 @@ public static class NetConfig
     /// control/data-plane traffic (stamped by <see cref="MeshNode.SocketMark"/>) escapes to the real gateway
     /// instead of looping. Idempotent — clears any rules left by a previous run first. On macOS (no fwmark) the
     /// resolved <paramref name="serverIp"/> is required so the server can be carved back out of the tunnel.
-    /// <paramref name="localSubnets"/> are CIDRs that must stay on the physical interface (LAN bypass).</summary>
-    public static void SetupFullTunnel(string iface, IPAddress? serverIp = null, IReadOnlyList<string>? localSubnets = null, IPAddress? overlayIp = null)
+    /// <paramref name="localSubnets"/> are CIDRs that must stay on the physical interface (LAN bypass).
+    /// <paramref name="subnetIpv6"/> (spec #639) is the network's UULA /48: its v6 twin rows (the overlay route, the
+    /// default, the marked-socket escape and the catch-all rule) ride the same install — best effort, so a kernel
+    /// with the v6 stack disabled keeps its working v4 tunnel. Null = the v4 shape, byte-identical to before.</summary>
+    public static void SetupFullTunnel(string iface, IPAddress? serverIp = null, IReadOnlyList<string>? localSubnets = null, IPAddress? overlayIp = null, string? subnetIpv6 = null, IPAddress? overlayIpv6 = null)
     {
         if (OperatingSystem.IsMacOS())
         {
@@ -147,7 +169,7 @@ public static class NetConfig
                 throw new Exception("full tunnel on macOS needs the overlay IP (macOS 26 route(8) no longer accepts interface names as gateways)");
             }
 
-            MacNetConfig.SetupFullTunnel(iface, serverIp, overlayIp, localSubnets);
+            MacNetConfig.SetupFullTunnel(iface, serverIp, overlayIp, localSubnets, overlayIpv6);
             return;
         }
         TeardownFullTunnel(); // so 'add' is idempotent after a crashed run
@@ -156,6 +178,29 @@ public static class NetConfig
         InstallLanBypass(localSubnets);
         RunIpc($"rule add fwmark {MeshNode.SocketMark}/0xffffffff priority {Rt.PrioMarked} lookup main");
         RunIpc($"rule add priority {Rt.PrioTunnel} lookup {Rt.Table}");
+        if (subnetIpv6 is not null)
+        {
+            InstallFullTunnelV6(iface, subnetIpv6);
+        }
+    }
+
+    /// <summary>Spec #639: the v6 half of <see cref="SetupFullTunnel"/> (pure command list + best-effort execution):
+    /// the overlay /48 and the default into <see cref="Rt.Table"/>, then the marked-socket escape and the catch-all
+    /// rule — the v6 twins of the v4 rows (<c>ip -6 rule</c> is the IPv6 policy table; the v4 rows never see v6
+    /// traffic). LAN bypass stays v4 — advertised LAN subnets over v6 are out of scope. Best effort: a failure is
+    /// logged and the v4 tunnel stands (the same posture the leak guard takes on a host without ip6tables, #451).</summary>
+    public static IReadOnlyList<NetCommand> FullTunnelV6Commands(string iface, string subnetIpv6) =>
+    [
+        new("ip", $"-6 route replace {subnetIpv6} dev {iface} table {Rt.Table}"),
+        new("ip", $"-6 route replace default dev {iface} table {Rt.Table}"),
+        new("ip", $"-6 rule add fwmark {MeshNode.SocketMark}/0xffffffff priority {Rt.PrioMarked} lookup main"),
+        new("ip", $"-6 rule add priority {Rt.PrioTunnel} lookup {Rt.Table}"),
+    ];
+
+    private static void InstallFullTunnelV6(string iface, string subnetIpv6)
+    {
+        try { RunAll(FullTunnelV6Commands(iface, subnetIpv6)); }
+        catch (Exception ex) { Trace.TraceWarning($"IPv6 full-tunnel routing skipped: {ex.Message} — the v4 tunnel is unaffected"); }
     }
 
     public static void TeardownFullTunnel(IPAddress? serverIp = null, IReadOnlyList<string>? localSubnets = null)
@@ -165,34 +210,72 @@ public static class NetConfig
         RunIpcQuiet($"rule del priority {Rt.PrioTunnel}");
         RunAll(LanBypassRemoveCommands(localSubnets)); // all best effort
         RunIpcQuiet($"route flush table {Rt.Table}");
+        RunAll(TeardownFullTunnelV6Commands()); // spec #639: the v6 twins — all quiet, so a v4-only host reads as clean
     }
+
+    /// <summary>Spec #639: the v6 half of <see cref="TeardownFullTunnel"/> (pure, exposed for tests; no execution) —
+    /// the marked-socket escape and the catch-all rule out of their priorities, then table 200's v6 routes flushed.
+    /// All best effort: absent rules/chains (never installed, already removed, a v4-only kernel) read as success.</summary>
+    public static IReadOnlyList<NetCommand> TeardownFullTunnelV6Commands() =>
+    [
+        new("ip", $"-6 rule del priority {Rt.PrioMarked}", Quiet: true),
+        new("ip", $"-6 rule del priority {Rt.PrioTunnel}", Quiet: true),
+        new("ip", $"-6 route flush table {Rt.Table}", Quiet: true),
+    ];
 
     // ---- local exit node: per-destination routing (plan local-exit-node) ------------------------------------
 
     /// <summary>The LOCAL-default session base: a full tunnel MINUS the global default-via-tunnel rule — everything exits
     /// directly, only per-destination into-tunnel routes (<see cref="AddTunnelRoute"/>) enter the mesh. Idempotent like
     /// <see cref="SetupFullTunnel"/> (clears any state left by a previous run first). LAN bypass rules are deliberately NOT
-    /// installed — in local-default mode everything is already direct.</summary>
-    public static void SetupLocalExitBase(string iface)
+    /// installed — in local-default mode everything is already direct. <paramref name="subnetIpv6"/> (spec #639) adds the
+    /// v6 twin rows (the overlay /48 and a default into table 200 the into-tunnel rules point at, plus the marked-socket
+    /// escape — no catch-all rule): best effort, a v6-less kernel keeps the v4 base.</summary>
+    public static void SetupLocalExitBase(string iface, string? subnetIpv6 = null)
     {
         TeardownFullTunnel(); // converge over a crashed run — also clears a stale global rule from a previous mode
         RunIpc($"route replace 100.64.0.0/16 dev {iface} table {Rt.Table}");
         RunIpc($"route replace default dev {iface} table {Rt.Table}"); // the into-tunnel /32 rules point here; nothing else does (no catch-all rule)
         RunIpc($"rule add fwmark {MeshNode.SocketMark}/0xffffffff priority {Rt.PrioMarked} lookup main"); // idnet's own traffic stays physical even if a global rule is added live later
+        if (subnetIpv6 is not null)
+        {
+            try { RunAll(LocalExitBaseV6Commands(iface, subnetIpv6)); }
+            catch (Exception ex) { Trace.TraceWarning($"IPv6 local-exit base routing skipped: {ex.Message} — the v4 base is unaffected"); }
+        }
     }
 
-    /// <summary>Add ONLY the global default-via-tunnel rule — the last piece of <see cref="SetupFullTunnel"/> — so a live session can switch local-default → full tunnel without reconnecting. Idempotent: delete-then-add converges over any prior state. LAN bypass rules come with it (the catch-all would otherwise swallow them) — same priority slot as in <see cref="SetupFullTunnel"/>.</summary>
-    public static void InstallGlobalTunnelDefault(IReadOnlyList<string>? localSubnets = null)
+    /// <summary>Spec #639: the v6 half of <see cref="SetupLocalExitBase"/> (pure, exposed for tests; no execution) —
+    /// the overlay /48 and a default into <see cref="Rt.Table"/> (the LOCAL base's into-tunnel rows point here) plus the
+    /// marked-socket escape; NO catch-all rule — in local-default mode everything else exits directly.</summary>
+    public static IReadOnlyList<NetCommand> LocalExitBaseV6Commands(string iface, string subnetIpv6) =>
+    [
+        new("ip", $"-6 route replace {subnetIpv6} dev {iface} table {Rt.Table}"),
+        new("ip", $"-6 route replace default dev {iface} table {Rt.Table}"),
+        new("ip", $"-6 rule add fwmark {MeshNode.SocketMark}/0xffffffff priority {Rt.PrioMarked} lookup main"),
+    ];
+
+    /// <summary>Add ONLY the global default-via-tunnel rule — the last piece of <see cref="SetupFullTunnel"/> — so a live session can switch local-default → full tunnel without reconnecting. Idempotent: delete-then-add converges over any prior state. LAN bypass rules come with it (the catch-all would otherwise swallow them) — same priority slot as in <see cref="SetupFullTunnel"/>. <paramref name="subnetIpv6"/> (spec #639) adds the v6 catch-all rule (best effort — the v4 flip stands without it).</summary>
+    public static void InstallGlobalTunnelDefault(IReadOnlyList<string>? localSubnets = null, string? subnetIpv6 = null)
     {
         InstallLanBypass(localSubnets); // one bad CIDR must not block the mode switch — same tolerance as SetupFullTunnel
         RunIpcQuiet($"rule del priority {Rt.PrioTunnel}"); // absent in the normal case — this makes 'add' converge regardless of what a crashed run left behind
         RunIpc($"rule add priority {Rt.PrioTunnel} lookup {Rt.Table}");
+        if (subnetIpv6 is not null)
+        {
+            try
+            {
+                RunIpcQuiet($"-6 rule del priority {Rt.PrioTunnel}");
+                RunIpc($"-6 rule add priority {Rt.PrioTunnel} lookup {Rt.Table}");
+            }
+            catch (Exception ex) { Trace.TraceWarning($"IPv6 catch-all rule skipped: {ex.Message} — the v4 flip stands"); }
+        }
     }
 
-    /// <summary>Remove ONLY the global default-via-tunnel rule (best effort, never throws) — the live full-tunnel → local-default switch; session end is covered by <see cref="TeardownFullTunnel"/>. LAN bypass rules go with it: in local-default mode everything is already direct.</summary>
+    /// <summary>Remove ONLY the global default-via-tunnel rule (best effort, never throws) — the live full-tunnel → local-default switch; session end is covered by <see cref="TeardownFullTunnel"/>. LAN bypass rules go with it: in local-default mode everything is already direct. The v6 catch-all rule goes with it too (spec #639 — quiet: a v4-only kernel has none).</summary>
     public static void RemoveGlobalTunnelDefault(IReadOnlyList<string>? localSubnets = null)
     {
         RunIpcQuiet($"rule del priority {Rt.PrioTunnel}");
+        RunIpcQuiet($"-6 rule del priority {Rt.PrioTunnel}"); // spec #639: the v6 twin — absent reads as success
         RunAll(LanBypassRemoveCommands(localSubnets)); // stale ones are harmless either way — this keeps `ip rule` honest
     }
 
@@ -634,7 +717,8 @@ public static class NetConfig
         return null;
     }
 
-    /// <summary>Resolve a server host to an IPv4 endpoint (literal addresses pass through; the mesh is IPv4-only).</summary>
+    /// <summary>Resolve a server host to an IPv4 endpoint (literal addresses pass through; the control plane dials the
+    /// server over IPv4 — the mesh's v6 half rides the overlay, never the server dial).</summary>
     public static IPEndPoint ResolveEp(string host, int port) =>
         System.Net.Dns.GetHostAddresses(host).FirstOrDefault(x => x.AddressFamily == AddressFamily.InterNetwork) is IPAddress ip
             ? new IPEndPoint(ip, port)

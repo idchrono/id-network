@@ -6,11 +6,15 @@ namespace IdNet.Client.Platform;
 
 /// <summary>Everything a tunnel session needs to know about the routing it must install: the TUN interface, the
 /// resolved server address (carved back out of a full tunnel so idnet's own traffic never loops) and the overlay
-/// address the mesh handed out, plus the LAN CIDRs that must stay on the physical interface.</summary>
+/// address the mesh handed out, plus the LAN CIDRs that must stay on the physical interface.
+/// <see cref="OverlayIpv6"/> / <see cref="SubnetIpv6"/> (spec #639) are the dual-stack halves: the node's /128
+/// overlay IPv6 and the network's UULA /48 CIDR — null against an old (v4-only) server, and every platform skips
+/// its v6 route/address half on null.</summary>
 /// <remarks><paramref name="ServerIp"/> and <paramref name="OverlayIp"/> are null only on the teardown path taken
 /// before a session ever registered — a platform that needs them must degrade to a best-effort flush.</remarks>
 public sealed record TunnelRouting(
-    string Interface, IPAddress? ServerIp, IPAddress? OverlayIp, IReadOnlyList<string>? LocalSubnets);
+    string Interface, IPAddress? ServerIp, IPAddress? OverlayIp, IReadOnlyList<string>? LocalSubnets,
+    IPAddress? OverlayIpv6 = null, string? SubnetIpv6 = null);
 
 /// <summary>One DNS server the host operating system currently uses (plan system-dns #167): <paramref name="Address"/>
 /// is a bare dotted-IPv4 text (the text form of a plain forwarder entry), <paramref name="Source"/> a human label for
@@ -65,8 +69,11 @@ public interface IClientPlatform
     /// <summary>Create the OS TUN device. Throws with an actionable message (missing privileges, no driver).</summary>
     ITun CreateTun();
 
-    /// <summary>Address the TUN and route the overlay subnet through it.</summary>
-    void ConfigureInterface(string iface, IPAddress ip, string subnet);
+    /// <summary>Address the TUN and route the overlay subnet through it. <paramref name="ipv6"/> /
+    /// <paramref name="subnetIpv6"/> (spec #639) carry the node's /128 overlay IPv6 and the network's UULA /48 —
+    /// null against an old (v4-only) server: the platform then installs its v4 half exactly as before and skips
+    /// the v6 address/route.</summary>
+    void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null);
 
     /// <summary>Route ALL non-idnet traffic through the mesh's exit gateway. Throws on failure — the engine then
     /// tears the routing down again and keeps the tunnel up (only mesh traffic routed) rather than failing the connect.</summary>
@@ -355,7 +362,7 @@ public sealed class NoClientPlatform : IClientPlatform
 
     public string Name => "none";
     public ITun CreateTun() => throw new PlatformNotSupportedException(Reason);
-    public void ConfigureInterface(string iface, IPAddress ip, string subnet) => throw new PlatformNotSupportedException(Reason);
+    public void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null) => throw new PlatformNotSupportedException(Reason);
     public void SetupFullTunnel(TunnelRouting routing) => throw new PlatformNotSupportedException(Reason);
     public void TeardownFullTunnel(TunnelRouting routing) { }
     public string? ExitNodeUnsupported => Reason;

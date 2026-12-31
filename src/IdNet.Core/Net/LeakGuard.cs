@@ -226,7 +226,7 @@ public static class LeakGuard
 
     /// <summary>The v6 twin of <see cref="InstallCommands(GuardPolicy, string)"/> for ip6tables (exposed for tests; no
     /// execution). LAN link-local + configured v6 prefixes + multicast stay; everything else drops.</summary>
-    internal static IReadOnlyList<string> InstallCommandsV6(GuardPolicy policy) => InstallCommandsV6(policy, ChainV6);
+    public static IReadOnlyList<string> InstallCommandsV6(GuardPolicy policy) => InstallCommandsV6(policy, ChainV6);
 
     /// <summary>The same v6 allow-list aimed at <paramref name="chain"/> (rotation slot included, #246).</summary>
     internal static IReadOnlyList<string> InstallCommandsV6(GuardPolicy policy, string chain)
@@ -293,7 +293,7 @@ public static class LeakGuard
     ];
 
     /// <summary>Its v6 twin (exposed for tests; no execution).</summary>
-    internal static IReadOnlyList<string> TeardownCommandsV6() =>
+    public static IReadOnlyList<string> TeardownCommandsV6() =>
     [
         $"-t filter -D OUTPUT -j {ChainV6}",
         $"-t filter -D OUTPUT -j {ChainV6Alt}",

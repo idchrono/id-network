@@ -21,7 +21,7 @@ public class ClientInstallCliTests
         public string Name => "recording";
 
         public ITun CreateTun() => throw new NotSupportedException();
-        public void ConfigureInterface(string iface, IPAddress ip, string subnet) => throw new NotSupportedException();
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null) => throw new NotSupportedException();
         public void SetupFullTunnel(TunnelRouting routing) => throw new NotSupportedException();
         public void TeardownFullTunnel(TunnelRouting routing) { }
         public string? ExitNodeUnsupported => "not an exit node";

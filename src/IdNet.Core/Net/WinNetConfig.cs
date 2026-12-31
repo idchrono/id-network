@@ -14,11 +14,12 @@ public static class WinNetConfig
     /// headroom under typical physical MTUs. Set on the adapter via SetIpInterfaceEntry, not netsh.</summary>
     internal const int TunnelMtu = 1400;
 
-    private const ushort AfInet = 2;     // AF_INET (ADDRESS_FAMILY) — the mesh is IPv4-only (ushort: assigns to Family fields, widens for P/Invoke params)
+    private const ushort AfInet = 2;     // AF_INET (ADDRESS_FAMILY) — the mesh's v4 family (ushort: assigns to Family fields, widens for P/Invoke params)
+    private const ushort AfInet6 = 23;   // AF_INET6 (spec #639) — the v6 half of the same IP Helper rows
     private const int DadStatePreferred = 4;   // NL_DAD_STATE.PREFERRED (C enum = int): our static address skips the tentative phase
 
     /// <summary>One full-tunnel route to install on a specific interface LUID.</summary>
-    internal readonly record struct RouteEntry(ulong IfLuid, string DestCidr, IPAddress NextHop, uint Metric);
+    public readonly record struct RouteEntry(ulong IfLuid, string DestCidr, IPAddress NextHop, uint Metric);
 
     /// <summary>A resolved egress: where traffic for a destination leaves this host — the physical gateway (0.0.0.0 =
     /// directly connected), the interface LUID to install on it, and its numeric index (the registry key mapping in
@@ -29,8 +30,10 @@ public static class WinNetConfig
 
     /// <summary>The ordered routes for full tunnel. LAN-bypass + server escape FIRST on the physical egress, then
     /// the /1 default split LAST on the tunnel: with the escapes in place before the flip, a half-installed state can
-    /// never capture idnet's own traffic (the order matters exactly as it does on macOS).</summary>
-    internal static IReadOnlyList<RouteEntry> FullTunnelRoutes(NetLuid tunIf, NetLuid physIf, IPAddress serverIp, IPAddress physicalGateway, IReadOnlyList<string>? localSubnets)
+    /// never capture idnet's own traffic (the order matters exactly as it does on macOS). <paramref name="overlayIpv6"/>
+    /// (spec #639) adds the v6 /1 split (<c>::/1</c> + <c>8000::/1</c>) on the tunnel — null = the v4 shape,
+    /// byte-identical to before.</summary>
+    public static IReadOnlyList<RouteEntry> FullTunnelRoutes(NetLuid tunIf, NetLuid physIf, IPAddress serverIp, IPAddress physicalGateway, IReadOnlyList<string>? localSubnets, IPAddress? overlayIpv6 = null)
     {
         var list = new List<RouteEntry>();
         if (localSubnets is not null)
@@ -56,17 +59,43 @@ public static class WinNetConfig
         // 0.0.0.0/0, so it wins by prefix length alone and no interface-metric manipulation is needed at all.
         list.Add(new RouteEntry(tunIf.AsUlong, "0.0.0.0/1", IPAddress.Any, 0));
         list.Add(new RouteEntry(tunIf.AsUlong, "128.0.0.0/1", IPAddress.Any, 0));
+
+        if (overlayIpv6 is not null) // spec #639: the v6 /1 split — no next hop on the Wintun LUID (the driver takes whole packets), same as the v4 halves
+        {
+            list.Add(new RouteEntry(tunIf.AsUlong, "::/1", IPAddress.IPv6Any, 0));
+            list.Add(new RouteEntry(tunIf.AsUlong, "8000::/1", IPAddress.IPv6Any, 0));
+        }
+
         return list;
     }
 
+    /// <summary>Spec #639: the on-link route row the v6 address needs — a /128 creates no connected route of its
+    /// own, so the network's /48 goes through the tunnel (no next hop: the Wintun driver takes whole packets).
+    /// Installed by <see cref="ConfigureInterface"/>; pure and exposed for the platform tests.</summary>
+    public static RouteEntry OverlayV6Route(NetLuid tunIf, string subnetIpv6) => new(tunIf.AsUlong, subnetIpv6, IPAddress.IPv6Any, 0);
+
     /// <summary>True when a forward-table row is one this client installs — the stateless teardown/crash-recovery
     /// matcher (it works even if we died before saving anything). The /1 halves are always ours: nothing else in the
-    /// world installs 0.0.0.0/1 + 128.0.0.0/1 pairs; escape/bypass rows match by destination.</summary>
+    /// world installs 0.0.0.0/1 + 128.0.0.0/1 pairs (or their <c>::/1</c> + <c>8000::/1</c> v6 twins, spec #639);
+    /// escape/bypass rows match by destination.</summary>
     internal static bool IsOurRoute(IPAddress? destAddr, int prefixLength, IPAddress? serverIp, IReadOnlyList<string>? localSubnets)
     {
-        if (destAddr is null || destAddr.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+        if (destAddr is null)
         {
-            return false; // v4 table only — skip anything else
+            return false;
+        }
+
+        if (destAddr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+        {
+            // Spec #639: the v6 /1 halves — ::/1 and 8000::/1, always ours. The network's /48 row is NOT matched
+            // here: its prefix is the per-install random UULA (no stateless pattern exists for it), and like the
+            // v4 /16 connected route it dies with the Wintun adapter when the session ends.
+            return prefixLength == 1 && (destAddr.Equals(IPAddress.IPv6Any) || destAddr.GetAddressBytes()[0] == 0x80);
+        }
+
+        if (destAddr.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            return false; // neither family we install — skip anything else
         }
 
         // The /1 halves — always ours.
@@ -102,21 +131,30 @@ public static class WinNetConfig
         return false;
     }
 
-    /// <summary>Split a CIDR ("192.168.1.0/24") into its network address + prefix length.</summary>
+    /// <summary>Split a CIDR ("192.168.1.0/24", "::/1") into its network address + prefix length — both families
+    /// (spec #639: the v6 /1 halves and the /48 overlay row go through the same parser).</summary>
     internal static bool TryParseCidr(string cidr, out IPAddress netAddr, out int prefixLength)
     {
         var slash = cidr.IndexOf('/');
         if (slash <= 0 || !IPAddress.TryParse(cidr[..slash], out var addr)) { netAddr = default!; prefixLength = 0; return false; }
         prefixLength = NetConfig.Prefix(cidr);
+        var v6 = addr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6;
+        var width = v6 ? 16 : 4;
         // Mask to the network address so "192.168.1.5/24" matches a route installed for 192.168.1.0/24.
-        var maskBytes = new byte[4];
-        for (var i = 0; i < 4; i++)
+        var maskBytes = new byte[width];
+        for (var i = 0; i < width; i++)
         {
             maskBytes[i] = prefixLength >= i * 8 + 8 ? (byte)0xFF : prefixLength <= i * 8 ? (byte)0x00 : (byte)(0xFF << (8 - (prefixLength - i * 8)));
         }
 
         var a = addr.GetAddressBytes();
-        netAddr = new IPAddress([(byte)(a[0] & maskBytes[0]), (byte)(a[1] & maskBytes[1]), (byte)(a[2] & maskBytes[2]), (byte)(a[3] & maskBytes[3])]);
+        var net = new byte[width];
+        for (var i = 0; i < width; i++)
+        {
+            net[i] = (byte)(a[i] & maskBytes[i]);
+        }
+
+        netAddr = new IPAddress(net);
         return true;
     }
 
@@ -130,12 +168,29 @@ public static class WinNetConfig
 
     /// <summary>Address the Wintun adapter: tunnel MTU on the interface row (wireguard-windows' exact production
     /// pattern — no netsh), then flush+add our unicast address. Adding it also auto-creates the on-link route for the
-    /// overlay subnet, so mesh names resolve to routable IPs without extra work.</summary>
-    public static void ConfigureInterface(NetLuid luid, IPAddress ip, string subnet)
+    /// overlay subnet, so mesh names resolve to routable IPs without extra work. <paramref name="ipv6"/> /
+    /// <paramref name="subnetIpv6"/> (spec #639) add the v6 half: the /128 address (Wintun is dual-stack native) and
+    /// the network's /48 on-link row — a /128 creates no connected route of its own, so without the /48 row no peer's
+    /// v6 address is reachable. Null = the v4 shape, byte-identical to before.</summary>
+    public static void ConfigureInterface(NetLuid luid, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null)
     {
         SetTunnelMtu(luid);
         FlushAddresses(luid); // idempotent: a reused adapter may still carry stale addresses from before a crash
+        if (ipv6 is not null)
+        {
+            FlushAddresses6(luid); // spec #639: the v6 table flushes with the v4 one
+        }
+
         AddAddress(luid, ip, NetConfig.Prefix(subnet));
+        if (ipv6 is not null)
+        {
+            AddAddress6(luid, ipv6);
+            if (subnetIpv6 is not null)
+            {
+                DeletePrefixRowQuietly(luid.AsUlong, subnetIpv6); // converge over a reassignment: the /48 row is stable while the /128 re-sequences, so the second ConfigureInterface re-adds the identical row — a stale one would fail the add with ERROR_IP_ENTRY_ALREADY_EXISTS (same delete-then-add as AddTunnelPrefixRoute)
+                InstallRoute(OverlayV6Route(luid, subnetIpv6));
+            }
+        }
     }
 
     private static void SetTunnelMtu(NetLuid luid)
@@ -166,6 +221,21 @@ public static class WinNetConfig
         Check(CreateUnicastIpAddressEntry(ref row), "CreateUnicastIpAddressEntry");
     }
 
+    /// <summary>Spec #639: the v6 twin of <see cref="AddAddress"/> — the node's /128 overlay IPv6 on the adapter
+    /// (Wintun is dual-stack native; the same wireguard values: infinite lifetimes, DAD preferred).</summary>
+    private static void AddAddress6(NetLuid luid, IPAddress ipv6)
+    {
+        var row = new MibUnicastIpAddressRow();
+        InitializeUnicastIpAddressEntry(ref row);
+        row.Address.SetAddress6(ipv6);
+        row.InterfaceLuid = luid.AsUlong;
+        row.OnLinkPrefixLength = 128;
+        row.ValidLifetime = uint.MaxValue;
+        row.PreferredLifetime = uint.MaxValue;
+        row.DadState = DadStatePreferred;
+        Check(CreateUnicastIpAddressEntry(ref row), "CreateUnicastIpAddressEntry");
+    }
+
     private static void FlushAddresses(NetLuid luid) // best effort — a leftover address is re-flushed on the next ConfigureInterface anyway
     {
         try
@@ -184,12 +254,33 @@ public static class WinNetConfig
         catch { /* best effort */ }
     }
 
+    /// <summary>Spec #639: the v6 twin of <see cref="FlushAddresses"/> — a reused adapter's stale v6 addresses go
+    /// with the v4 flush, so a reconfigure never stacks them.</summary>
+    private static void FlushAddresses6(NetLuid luid)
+    {
+        try
+        {
+            foreach (var r in UnicastTable6())
+            {
+                if (r.InterfaceLuid != luid.AsUlong)
+                {
+                    continue;
+                }
+
+                var row = r;
+                DeleteUnicastIpAddressEntry(ref row);
+            }
+        }
+        catch { /* best effort */ }
+    }
+
     // ---- full tunnel ---------------------------------------------------------------------------
 
     /// <summary>Full tunnel: LAN-bypass + server-escape routes on the physical egress, then the /1 default split on
-    /// the Wintun adapter. Throws when no physical route for the server can be resolved — installing the flip without
+    /// the Wintun adapter (the <c>::/1</c> + <c>8000::/1</c> v6 twins when <paramref name="overlayIpv6"/> is set,
+    /// spec #639). Throws when no physical route for the server can be resolved — installing the flip without
     /// an escape would black-hole idnet's own control link (the engine then keeps the tunnel up mesh-only).</summary>
-    public static void SetupFullTunnel(NetLuid tunIf, IPAddress serverIp, IReadOnlyList<string>? localSubnets)
+    public static void SetupFullTunnel(NetLuid tunIf, IPAddress serverIp, IReadOnlyList<string>? localSubnets, IPAddress? overlayIpv6 = null)
     {
         TeardownFullTunnel(serverIp, localSubnets); // idempotent: clear stale state from a previous/crashed session first
 
@@ -197,7 +288,7 @@ public static class WinNetConfig
         // internet physically. (GetBestRoute returns dwNextHop=0 for directly-connected destinations; that is correct.)
         var best = GetBestRoute4(serverIp) ?? throw new InvalidOperationException($"could not resolve a physical route for {serverIp}");
 
-        foreach (var entry in FullTunnelRoutes(tunIf, best.IfLuid, serverIp, best.NextHop, localSubnets))
+        foreach (var entry in FullTunnelRoutes(tunIf, best.IfLuid, serverIp, best.NextHop, localSubnets, overlayIpv6))
         {
             InstallRoute(entry);
         }
@@ -213,21 +304,38 @@ public static class WinNetConfig
             throw new Exception($"bad route destination '{e.DestCidr}'");
         }
 
-        row.DestinationPrefix.Prefix.SetAddress(destAddr);
+        if (destAddr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6) // spec #639: the v6 rows ride the same API over an AF_INET6 sockaddr
+        {
+            row.DestinationPrefix.Prefix.SetAddress6(destAddr);
+        }
+        else
+        {
+            row.DestinationPrefix.Prefix.SetAddress(destAddr);
+        }
+
         row.DestinationPrefix.PrefixLength = (byte)prefixLength;
-        // 0.0.0.0 next hop on the tunnel interface = "no gateway" — the driver takes whole packets
-        row.NextHop.SetAddress(e.NextHop);
+        // 0.0.0.0 next hop on the tunnel interface = "no gateway" — the driver takes whole packets (:: for the v6 rows)
+        if (e.NextHop.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+        {
+            row.NextHop.SetAddress6(e.NextHop);
+        }
+        else
+        {
+            row.NextHop.SetAddress(e.NextHop);
+        }
+
         row.Metric = e.Metric;       // 0: the /1 halves win by prefix length, not metric
         Check(CreateIpForwardEntry2(ref row), "CreateIpForwardEntry2");
     }
 
     /// <summary>Undo full tunnel (best effort, never throws): delete exactly the rows we install — matched statelessly
-    /// by destination+prefix on any interface. Without a server IP only the /1 halves are removed (crash recovery).</summary>
+    /// by destination+prefix on any interface, both families (spec #639: the <c>::/1</c> + <c>8000::/1</c> twins go
+    /// with the v4 halves). Without a server IP only the /1 halves are removed (crash recovery).</summary>
     public static void TeardownFullTunnel(IPAddress? serverIp = null, IReadOnlyList<string>? localSubnets = null)
     {
         try
         {
-            foreach (var r in ForwardTable4())
+            foreach (var r in ForwardTable4().Concat(ForwardTable6())) // spec #639: the v6 table walks with the v4 one
             {
                 if (IsOurRoute(r.DestinationPrefix.Prefix.Address(), r.DestinationPrefix.PrefixLength, serverIp, localSubnets))
                 {
@@ -326,11 +434,12 @@ public static class WinNetConfig
     /// <summary>Add ONLY the global default-via-tunnel piece — LAN-bypass + server-escape rows on the physical egress,
     /// then the /1 split on the Wintun LUID (the exact <see cref="FullTunnelRoutes"/> order: escapes in place BEFORE the
     /// flip) — so a live session can switch local-default → full-tunnel without reconnecting. The egress is resolved
-    /// FRESH here, before any /1 exists from this call; returns it because subsequent direct routes need its LUID + gateway.</summary>
-    public static Egress InstallGlobalTunnelDefault(NetLuid tunIf, IPAddress serverIp, IReadOnlyList<string>? localSubnets)
+    /// FRESH here, before any /1 exists from this call; returns it because subsequent direct routes need its LUID + gateway.
+    /// <paramref name="overlayIpv6"/> (spec #639) adds the v6 /1 split to the flip.</summary>
+    public static Egress InstallGlobalTunnelDefault(NetLuid tunIf, IPAddress serverIp, IReadOnlyList<string>? localSubnets, IPAddress? overlayIpv6 = null)
     {
         var egress = GetEgress(serverIp) ?? throw new InvalidOperationException($"could not resolve a physical route for {serverIp}"); // pre-/1: the lookup still answers with the real default path
-        foreach (var entry in FullTunnelRoutes(tunIf, egress.IfLuid, serverIp, egress.NextHop, localSubnets))
+        foreach (var entry in FullTunnelRoutes(tunIf, egress.IfLuid, serverIp, egress.NextHop, localSubnets, overlayIpv6))
         {
             InstallRoute(entry);
         }
@@ -405,15 +514,38 @@ public static class WinNetConfig
     {
         try
         {
-            if (!TryParseCidr(cidr, out var netAddr, out var prefixLength)) { return; }
             var row = new MibIpForwardRow2();
             InitializeIpForwardEntry(ref row); // OS defaults (wireguard's Init()) — only LUID + destination identify the route for deletion
-            row.InterfaceLuid = ifLuid;
-            row.DestinationPrefix.Prefix.SetAddress(netAddr);
-            row.DestinationPrefix.PrefixLength = (byte)prefixLength;
+            if (!SetPrefixDeleteTarget(ref row, ifLuid, cidr)) { return; } // a CIDR we could never have installed — nothing to match
             DeleteIpForwardEntry2(ref row); // absent → ERROR_IP_ENTRY_NOT_FOUND(4890): fine, the add below converges anyway
         }
         catch { /* best effort — a leftover is re-deleted here on every retry */ }
+    }
+
+    /// <summary>The quiet delete's target identity — LUID + destination + prefix length are the only fields that
+    /// identify a route for deletion. The destination is family-aware (spec #639): the network's /48 overlay row is
+    /// AF_INET6, and an AF_INET sockaddr would match no v6 row — leaving the reassignment's re-add to die on the
+    /// stale row (ERROR_IP_ENTRY_ALREADY_EXISTS) with the watch looping its error forever. Pure (no iphlpapi) so the
+    /// off-Windows suite can pin that the delete targets exactly the row <see cref="OverlayV6Route"/>'s install
+    /// creates — the delete-then-add pair <see cref="AddTunnelPrefixRoute"/> rides. The row arrives initialized (the
+    /// product caller runs <c>InitializeIpForwardEntry</c> first — whose marshal materializes the sockaddr buffer;
+    /// the suite builds the sockaddr explicitly, as the marshaling tests do). False = a CIDR we could never have
+    /// installed — nothing to match.</summary>
+    internal static bool SetPrefixDeleteTarget(ref MibIpForwardRow2 row, ulong ifLuid, string cidr)
+    {
+        if (!TryParseCidr(cidr, out var netAddr, out var prefixLength)) { return false; }
+        row.InterfaceLuid = ifLuid;
+        if (netAddr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+        {
+            row.DestinationPrefix.Prefix.SetAddress6(netAddr);
+        }
+        else
+        {
+            row.DestinationPrefix.Prefix.SetAddress(netAddr);
+        }
+
+        row.DestinationPrefix.PrefixLength = (byte)prefixLength;
+        return true;
     }
 
     private static void DeleteRowQuietly(ulong ifLuid, IPAddress ip)
@@ -442,9 +574,18 @@ public static class WinNetConfig
     internal static List<MibIpForwardRow2> ForwardTable4() =>
         GetIpForwardTable2(AfInet, out var tablePtr) != 0 || tablePtr == IntPtr.Zero ? [] : ReadMibTable<MibIpForwardRow2>(tablePtr);
 
+    /// <summary>Spec #639: the live IPv6 route table (read-only) — the v6 twin of <see cref="ForwardTable4"/>,
+    /// walked by the stateless teardown matcher.</summary>
+    internal static List<MibIpForwardRow2> ForwardTable6() =>
+        GetIpForwardTable2(AfInet6, out var tablePtr) != 0 || tablePtr == IntPtr.Zero ? [] : ReadMibTable<MibIpForwardRow2>(tablePtr);
+
     /// <summary>The live IPv4 unicast address table (read-only — no elevation needed).</summary>
     internal static List<MibUnicastIpAddressRow> UnicastTable4() =>
         GetUnicastIpAddressTable(AfInet, out var tablePtr) != 0 || tablePtr == IntPtr.Zero ? [] : ReadMibTable<MibUnicastIpAddressRow>(tablePtr);
+
+    /// <summary>Spec #639: the live IPv6 unicast address table — the v6 twin of <see cref="UnicastTable4"/>.</summary>
+    internal static List<MibUnicastIpAddressRow> UnicastTable6() =>
+        GetUnicastIpAddressTable(AfInet6, out var tablePtr) != 0 || tablePtr == IntPtr.Zero ? [] : ReadMibTable<MibUnicastIpAddressRow>(tablePtr);
 
     /// <summary>Copy out a MIB_*_TABLE and free it: ULONG NumEntries, then the rows from offset 8 (every row here
     /// aligns to 8), each <c>sizeof(row)</c> apart.</summary>
@@ -549,8 +690,9 @@ public static class WinNetConfig
     // Every BOOLEAN is ONE byte: the ByValArray fields make these rows non-blittable, and the marshaller's default for
     // bool is the 4-byte Win32 BOOL — hence [MarshalAs(U1)] on each. WinNetConfigTests pins sizes and offsets.
 
-    /// <summary>SOCKADDR_INET as used for IPv4: family(2)+port(2, network order)+s_addr(4, NETWORK byte order)+zero[8]
-    /// = 16 bytes, padded to the union's 28 (sockaddr_in6 size). NATIVE alignment is 4 (sockaddr_in6 carries ULONGs),
+    /// <summary>SOCKADDR_INET as used for the mesh's two families (spec #639): family(2)+port(2)+the address
+    /// (v4: s_addr(4); v6: flowinfo(4)+s6_addr(16)+scope_id(4))+zero tail = 16/28 bytes, padded to the union's
+    /// 28 (sockaddr_in6 size). NATIVE alignment is 4 (sockaddr_in6 carries ULONGs),
     /// but this managed mirror only aligns to 2 — every struct embedding it pads explicitly to the native offsets.</summary>
     [StructLayout(LayoutKind.Sequential)]
     internal struct SockaddrInet
@@ -563,7 +705,12 @@ public static class WinNetConfig
         public SockaddrInet() { }
 
         /// <summary>The IPv4 address carried by this sockaddr (null for a non-IPv4 family).</summary>
-        internal IPAddress? Address() => Family == AfInet ? new IPAddress(_rest.AsSpan(AddrOffset, 4)) : null;
+        internal IPAddress? Address() => Family switch
+        {
+            AfInet => new IPAddress(_rest.AsSpan(AddrOffset, 4)),
+            AfInet6 => _rest.Length >= AddrOffset6 + 16 ? new IPAddress(_rest.AsSpan(AddrOffset6, 16)) : null, // spec #639: the v6 rows read back through the same accessor
+            _ => null,
+        };
 
         /// <summary>Make this an AF_INET sockaddr for <paramref name="ip"/> (port 0). GetAddressBytes is already network order.</summary>
         internal void SetAddress(IPAddress ip)
@@ -573,7 +720,17 @@ public static class WinNetConfig
             ip.GetAddressBytes().CopyTo(_rest, AddrOffset);
         }
 
+        /// <summary>Spec #639: make this an AF_INET6 sockaddr for <paramref name="ipv6"/> — port and flowinfo stay
+        /// zero, the 16-byte address rides at sockaddr_in6's s6_addr offset.</summary>
+        internal void SetAddress6(IPAddress ipv6)
+        {
+            Family = AfInet6;
+            Array.Clear(_rest);
+            ipv6.GetAddressBytes().CopyTo(_rest, AddrOffset6);
+        }
+
         private const int AddrOffset = 2; // s_addr sits at sockaddr offset 4 = after family(2) + port(2) -> index 2 in _rest
+        private const int AddrOffset6 = 6; // spec #639: s6_addr sits at sockaddr offset 8 = after family(2) + port(2) + flowinfo(4) -> index 6 in _rest
     }
 
     /// <summary>IP_ADDRESS_PREFIX: SOCKADDR_INET(28) + UINT8 PrefixLength, padded to SOCKADDR_INET's alignment 4 -> 32

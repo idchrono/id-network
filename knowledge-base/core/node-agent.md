@@ -4,7 +4,7 @@ title: Node agent (MeshNode)
 description: Core mesh engine (MeshNode) owning TUN, encrypted sessions, packet forwarding over the relay-first data plane (with the LAN-direct lane for same-subnet peers), control-heartbeat RTT and active exit-peer RTT probing.
 tags: [core, engine, mesh]
 status: stable
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-30T20:38:00+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-31T06:10:24+05:00 }
 ---
 
 # Node agent (`MeshNode`)
@@ -63,7 +63,7 @@ flowchart TD
     E --> R[SendFrameAsync: via the server relay]
 ```
 
-`ExtractDestination` reads the IPv4 destination at header offset 16 (IPv4-only in this MVP). If no session exists yet, the packet is queued and a handshake begins; the queue drains as soon as the session exists, **whichever side completed the handshake**: the initiator's `OnHandshakeReply` drains after installing the keys, and the responder — `OnHandshakeInit` over the relay, `OnDirectHandshakeInit` on the bare LAN line — drains right after its own `HsReply`, which goes first so the initiator holds the keys when the first Data frame arrives. `SendIpPacketAsync` re-checks `SessionReady` after starting the handshake, so a packet enqueued while the session was being established (a racing reply or responder drain, or a peer key backfilled mid-flight) rides the same drain instead of stranding until a later flush. `FlushQueueAsync` dequeues under the queue lock while `SessionReady`, so concurrent drains never send a packet twice.
+`OnTunPacketAsync` reads the packet's IP version nibble first and demuxes on it — 4 → `IpV4.Destination` (header offset 16), 6 → `IpV6.Destination` (the fixed header's offset 24), anything else dropped — so the overlay's two families share one packet path and one peer map (`PeerDirectory` indexes both into the same overlay→peer map). If no session exists yet, the packet is queued and a handshake begins; the queue drains as soon as the session exists, **whichever side completed the handshake**: the initiator's `OnHandshakeReply` drains after installing the keys, and the responder — `OnHandshakeInit` over the relay, `OnDirectHandshakeInit` on the bare LAN line — drains right after its own `HsReply`, which goes first so the initiator holds the keys when the first Data frame arrives. `SendIpPacketAsync` re-checks `SessionReady` after starting the handshake, so a packet enqueued while the session was being established (a racing reply or responder drain, or a peer key backfilled mid-flight) rides the same drain instead of stranding until a later flush. `FlushQueueAsync` dequeues under the queue lock while `SessionReady`, so concurrent drains never send a packet twice.
 
 **Route trace seams** ([route trace](../features/observability/route-trace.md)). `ExplainRoute(dest)` answers where a data packet to `dest` would go, as a `RouteExplanation` (action `gateway|local|block|none|mesh`, source, row index, node, steps). It runs the same dispatch and `EgressRouter` walk as this path, with a recorder and without side effects. `ArmFlowTap(dest, destPort, ttl)` arms the façade's single tap slot. `OnTunPacketAsync` then calls `TapOutbound` for every packet and records the first verdict of the tapped flow at each exit of this path: `peer` + node before the send, `refused` (a block row or default), `reflected`, or `no-route`. The inbound delivery calls `TapInbound` right before the TUN write. While disarmed, each check is one volatile read of a null field. Arming a second tap throws, and the tap disarms on `Dispose` or its TTL.
 
@@ -141,11 +141,13 @@ Connect: resolve the server to IPv4, create `LinuxTun("idnet%d")`, build a `Mesh
 ip addr add <overlay>/16 dev idnetN
 ip link set   idnetN     up mtu 1400
 ip route replace 100.64.0.0/16 dev idnetN      # one aggregate route; TUN is layer-3, no ARP needed
+ip -6 addr add <overlay-v6>/128 dev idnetN     # the dual-stack halves (best effort — a v6-less kernel keeps the v4 tunnel)
+ip -6 route replace <network-v6>/48 dev idnetN
 ```
 
 Ctrl+C leaves the mesh: it disposes the node, then the `LinuxTun`, whose `Dispose()` wakes and joins the reader before it closes the descriptor — which removes `idnetN` together with its address and routes. Running without privileges fails fast when TUN creation is refused, with the translated errno message ("EPERM — not permitted: need root or CAP_NET_ADMIN", or the `sudo modprobe tun` hint when the module is missing) — never a generic one.
 
-**Overlay-IP reassignment.** The server allocates overlay IPs from an in-memory counter, so a server restart hands out *different* addresses on (re)registration (a quick eviction+rejoin without a server restart instead gets the same IP back from the short lease). A long-lived client process therefore watches `MeshNode.OverlayIp`: when a (re)registration assigns a new one, the client re-runs the `ip addr add … / route replace …` wiring for it. The old address is left on the interface — harmless, and peers whose directory is not yet updated keep reaching the node on it. Without this, a node would silently keep only its pre-restart IP after the server comes back and become unreachable to the mesh under its new address.
+**Overlay-IP reassignment.** The server allocates overlay addresses from in-memory counters (one per family), so a server restart hands out *different* addresses on (re)registration (a quick eviction+rejoin without a server restart instead gets the same ones back from the short lease, which carries both halves). A long-lived client process therefore watches `MeshNode.OverlayIp` **and** `MeshNode.OverlayIpv6`: when a (re)registration assigns a new one, the client re-runs the `ip addr add … / route replace …` wiring for it (the v6 address + /48 route ride the same step). The old address is left on the interface — harmless, and peers whose directory is not yet updated keep reaching the node on it. Without this, a node would silently keep only its pre-restart addresses after the server comes back and become unreachable to the mesh under its new ones.
 
 ## Presence notifications (`PeerPresenceChanged`) & roster
 
@@ -197,12 +199,17 @@ sudo idnet-client-linux --config gw-eu.json --exit-node        # on VPS "gw-eu"
 
 `--exit-node` sets `Options.AdvertiseGateway=true` (the node announces `Register.Gateway=true`) and runs
 `ExitNode.SetupNat()` once the overlay IP is up: idempotent `IDNET`/`IDFWD` iptables chains + `ip_forward`,
-MASQUERADE over `100.64.0.0/10` (the whole CGNAT range, so any future re-addressing is covered too). The teardown
-counterpart `ExitNode.TeardownNat()` deletes the two jump rules and flushes + deletes both chains — best effort and
-idempotent, run at every exit-role session's end (`Engine.TeardownAsync` → `platform.TeardownExitNodeNat`) and
-by the Linux uninstaller; it deliberately does not revert `ip_forward` (the runtime value has no owner — the sysctl
+MASQUERADE over `100.64.0.0/10` (the whole CGNAT range, so any future re-addressing is covered too), plus the v6
+twins — `IDNET6`/`IDFWD6` ip6tables chains + `net.ipv6.conf.all.forwarding`, MASQUERADE over the UULA `fc00::/7`
+(`ExitNode.OverlaySpaceV6`) — but **only on a host with a v6 uplink** (the `ip -6 route show default` probe). Without
+one the v6 half is refused cleanly: `SetupNat` returns the named reason (`ExitNode.V6RefusedReason`), the caller logs
+it as one Warn (`exit-node: <reason>`) and the v4 NAT and the mesh stay up — mesh v6 egress drops, never half-works.
+The teardown counterpart `ExitNode.TeardownNat()` deletes the jump rules and flushes + deletes both families' chains —
+best effort and idempotent, run at every exit-role session's end (`Engine.TeardownAsync` → `platform.TeardownExitNodeNat`)
+and by the Linux uninstaller; it deliberately does not revert `ip_forward` (the runtime value has no owner — the sysctl
 drop-in and its uninstaller own persistence). The server's built-in exit is not a client session and has no
-`--exit-node` flag: `EmbeddedServerNode` runs the same `SetupNat`/`TeardownNat` pair around the node's lifetime, with
+`--exit-node` flag: `EmbeddedServerNode` runs the same `SetupNat`/`TeardownNat` pair around the node's lifetime (its
+NAT seam now returns the named v6 refusal, logged as a Warn while the node stays Up), with
 the installer owning `90-idnet-server.conf` ([server.md](../server/server.md#embedded-mesh-node-embeddedservernode)).
 
 An exit-node does **not** install full-tunnel policy routing for its own host: the Engine skips `SetupFullTunnel`

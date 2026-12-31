@@ -103,17 +103,23 @@ public class MacNetConfigTests
     public void Teardown_With_Server_Removes_The_Escape_Route_Too()
     {
         var cmds = MacNetConfig.TeardownCommands(IPAddress.Parse("203.0.113.10"));
-        Assert.Equal(3, cmds.Count);
+        Assert.Equal(5, cmds.Count); // spec #639: the v6 /1 twins delete with the v4 pair — absent reads as success
         Assert.Equal(("route", "delete -host 203.0.113.10"), cmds[0]);
         Assert.Equal(("route", "delete -net 0.0.0.0/1"), cmds[1]);
         Assert.Equal(("route", "delete -net 128.0.0.0/1"), cmds[2]);
+        Assert.Equal(("route", "-inet6 delete -net ::/1"), cmds[3]);
+        Assert.Equal(("route", "-inet6 delete -net 8000::/1"), cmds[4]);
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
-    public void Teardown_Without_Server_Only_Flushes_The_1_Defaults()
+    public void Teardown_Without_Server_Only_Flushes_The_1_Defaults_Both_Families()
     {
         var cmds = MacNetConfig.TeardownCommands(null);
-        Assert.Equal(2, cmds.Count);
+        Assert.Equal(4, cmds.Count); // the /1 pair of each family — spec #639's v6 twins are unconditional (a v4-only session never installed them; the quiet delete reads as success)
+        Assert.Equal(("route", "delete -net 0.0.0.0/1"), cmds[0]);
+        Assert.Equal(("route", "delete -net 128.0.0.0/1"), cmds[1]);
+        Assert.Equal(("route", "-inet6 delete -net ::/1"), cmds[2]);
+        Assert.Equal(("route", "-inet6 delete -net 8000::/1"), cmds[3]);
     }
 
     // ---- local exit node: per-destination host routes (plan local-exit-node) ------------------------------

@@ -11,7 +11,7 @@ generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T06:41:11+05:00 }
 
 Runs on the VPS. Its jobs: keep the member directory, hand out overlay IPs, learn each node's public UDP endpoint, relay encrypted data-plane frames between members (the data plane is relay-first — the only bypass is the [LAN-direct lane](../core/PROTOCOL.md#lan-direct-data-plane): same-subnet members exchanging bare frames on their shared LAN, which this server never sees), and (via the host) run the web admin UI. It also runs ONE **embedded mesh node** (device `server`) — the admin UI's overlay host and the mesh's **built-in internet exit**: it advertises the gateway claim on every registration and forwards + MASQUERADEs full-tunnel members' traffic out this host, while the effective role stays `claim && approval` — the operator approves the `server` device record in Devices, and until then the node is a plain member. External `idnet-client-linux --exit-node` hosts remain supported exits alongside it. DNS is none of the server's business — each client resolves the `idnet.` zone itself ([client DNS modes](../features/system-dns/client-dns-modes.md)). Source: `src/IdNet.Core/Coordination/CoordinationServer.cs`, driven by the **`idnet-server`** binary (`src/IdNet.Server/Program.cs`).
 
-> **Single network (current):** the server hosts **exactly one** network — the implicit `default` (`100.64.0.0/16`; `<data>/networks.json` holds its id / name / subnet only). Network create/rename/delete are gone (`INetworkAdmin` deleted; `/api/networks*` answer 404/405), client routes are flat (`/api/clients`, [web-api-contract.md](web-api-contract.md)), and a `Register` naming anything but `default` is refused silently (log: `single-network server — network '…' is not hosted`). A `networks.json` in any other shape — e.g. one from before per-client keys that still carries the removed network-secret field, or extra created rows — loads and is **rewritten at boot** to the current single row, so no old secret stays on disk; a corrupt file is a startup error and is never overwritten. Everything below describes this one network's shape.
+> **Single network (current):** the server hosts **exactly one** network — the implicit `default` (`100.64.0.0/16` over IPv4 plus a random UULA /48 over IPv6; `<data>/networks.json` holds its id / name / subnet / ipv6Subnet). Network create/rename/delete are gone (`INetworkAdmin` deleted; `/api/networks*` answer 404/405), client routes are flat (`/api/clients`, [web-api-contract.md](web-api-contract.md)), and a `Register` naming anything but `default` is refused silently (log: `single-network server — network '…' is not hosted`). A `networks.json` in any other shape — e.g. one from before per-client keys that still carries the removed network-secret field, or extra created rows — loads and is **rewritten at boot** to the current single row, so no old secret stays on disk; a corrupt file is a startup error and is never overwritten. The /48 is the ONE field read back rather than rewritten: a persisted value wins forever (re-minting would move every device's v6 address across a restart), a file without it gets a fresh random one minted at boot, and a bad entry fails fast at startup like the v4 CIDR's. Everything below describes this one network's shape.
 
 > **Clients** are managed through the web UI (`--web-port`) and stored in `<data>/clients.json` (`ClientStore`, `Registry.cs` `IClientAdmin`): each record is a server-minted node key (fingerprint `nodeIdHex` + `pubKeyHex`, no secrets in the file). Every connection starts with a **Noise IK handshake** that proves the client's node key to the **server static key** (`<data>/server-key.json`, `ServerKeyStore`: minted on first boot with mode 0600, loaded on later boots, a corrupt file is a startup error — never silently re-minted, which would invalidate every config; its public half is logged at startup as `server key : <hex>` and stamped into every minted config as `serverPubHex`). Registration admits a recorded node only if the record exists, is not revoked, its pubkey is the proven key, and the handshake's timestamp is newer than the last accepted one or an unseen stamp inside its 5-minute past window (an already-accepted stamp is a replay); anything else closes the connection silently. There is no shared secret — each client's control, UDP and data-link traffic is sealed under its own session keys ([PROTOCOL.md](../core/PROTOCOL.md#session-layer-client--server)). **Every** join requires a record: an unrecorded keypair is refused. See [wire-protocol.md](../core/wire-protocol.md) and [web-api-contract.md](web-api-contract.md).
 
@@ -453,17 +453,20 @@ hosts remain supported exits alongside the built-in one.
   reconnect ([live flip](web-api-contract.md#patch-apiclientsclientid--rename--gateway-approval-iclientadminrenameclient--setapprovedgateway)).
   A freshly installed or upgraded server logs the "gateway claim without approval" Warn at registration and
   waits for that approval — the role is never auto-approved, so the next start cannot undo an operator's revoke.
-- **Exit NAT (`IDNET`/`IDFWD`).** After the overlay IP is up, the node runs
+- **Exit NAT (`IDNET`/`IDFWD`, v6 twins `IDNET6`/`IDFWD6`).** After the overlay IP is up, the node runs
   [`ExitNode.SetupNat`](../core/node-agent.md#exit-node--full-tunnel): `ip_forward=1` at runtime and idempotent
   `IDNET` (MASQUERADE for `100.64.0.0/10`) / `IDFWD` (FORWARD accept + conntrack return) chains, re-converging on
-  every start. Success logs one Info line `[server-node] nat on: forwarding + MASQUERADE for 100.64.0.0/10 enabled`.
+  every start, plus their ip6tables twins for the UULA `fc00::/7` — but **only on a host with a v6 uplink** (the
+  `ip -6 route show default` probe). Success logs one Info line `[server-node] nat on: forwarding + MASQUERADE for 100.64.0.0/10 enabled`.
   The setup is **process-scoped and never gated on approval** — approval gates discovery/routing, not host plumbing
   — and its failure is **non-fatal**: an Error (`[server-node] nat off: <reason> — egress is broken, the node stays
   up`) is recorded as `ServerNodeState.ExitNat`, the node still registers and turns Up, and `exitNat` on
   [`GET /api/server/mesh`](web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-and-exit-admin) surfaces the
-  degradation. On a non-Linux host (the server is Linux-only; the branch exists for tests) the node logs a Warn and
-  runs as a plain member with no NAT. Shutdown runs `ExitNode.TeardownNat` once, best-effort and never throwing;
-  a crash that leaves the chains re-converges on the next start, and the uninstaller drains them.
+  degradation. A host with **no v6 uplink** refuses the v6 half cleanly: the node's NAT seam returns the named reason
+  (`ExitNode.V6RefusedReason`), logged as one Warn (`[server-node] <reason>`) while the v4 NAT stands and the node
+  stays Up — mesh v6 egress drops, never half-works. On a non-Linux host (the server is Linux-only; the branch exists for tests) the node logs a Warn and
+  runs as a plain member with no NAT. Shutdown runs `ExitNode.TeardownNat` once, best-effort and never throwing
+  (both families' chains); a crash that leaves the chains re-converges on the next start, and the uninstaller drains them.
 - **Forwarding persistence (installer).** `idnet-server install-service` writes its OWN
   `/etc/sysctl.d/90-idnet-server.conf` (`net.ipv4.ip_forward=1`, 0644, idempotent) and applies the runtime value
   best-effort, so forwarding survives a reboot and a service restart. The file is deliberately not the client's
@@ -498,7 +501,9 @@ hosts remain supported exits alongside the built-in one.
   An overlay-IP reassignment rebinds it (see
   IP reassignment below); status via [`GET /api/server/mesh`](web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-and-exit-admin).
 - **Host shape + exit NAT.** `ServerNodeIface` (`src/IdNet.Server/Net/ServerNodeIface.cs`) applies the address +
-  overlay-subnet route only — never a default route or DNS (`FullTunnel: false`). The forwarding half lives one step
+  overlay-subnet route only — never a default route or DNS (`FullTunnel: false`); a dual-stack session carries the
+  /128 overlay IPv6 + the network's /48 route through the same call (`NetConfig.ConfigureInterface`'s v6 half, best
+  effort). The forwarding half lives one step
   later: the exit NAT above installs `IDNET`/`IDFWD` and the runtime `ip_forward` value; nothing here writes
   persistence (the installer's drop-in does). Both are skipped entirely under a TUN override, so tests never touch
   host routing or iptables.
@@ -510,11 +515,12 @@ hosts remain supported exits alongside the built-in one.
   record, the server public key); there is no plain mode. Its frames ride its own session's link keys, so the relay
   opens a member's frame with the member's session and re-seals it for the node's (pinned by a test: a UDP client
   reaches the embedded node on its data-link through the session relay).
-- **IP reassignment.** The node watches `MeshNode.OverlayIp` (the client Engine's discipline): a (re)registration
-  that assigns a new address re-applies the host shape and re-registers, so the directory stays truthful, and
-  raises `OverlayIpChanged` so the web mesh listener rebinds to the new address too
+- **IP reassignment.** The node watches `MeshNode.OverlayIp` **and** `MeshNode.OverlayIpv6` (the client Engine's
+  discipline): a (re)registration that assigns a new address re-applies the host shape and re-registers, so the
+  directory stays truthful, and raises `OverlayIpChanged` so the web mesh listener rebinds to the new address too
   (best-effort — a failed rebind logs and the primary admin UI is unaffected). Restart re-registration gets the previous
-  overlay IP back (lease persistence seeds the allocator).
+  overlay IP back (lease persistence seeds the allocator); the /128 is re-sequenced by the restarted allocator, so the
+  watch compares both families and re-applies when either moves.
 - **Status.** Read-only via [`GET /api/server/mesh`](web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-and-exit-admin)
   — the merged single-node view (`state`: up/starting/disabled, `overlayIp` while up, `port` while the mesh listener
   is bound, `reason` when disabled, `gateway` = up AND the record approved, `exitNat: {ok, reason?}` once the NAT step
@@ -567,6 +573,15 @@ uint n = ++_nextIp;                       // first assignment → 100.64.0.1
 return $"100.64.{(n >> 8) & 0xFF}.{n & 0xFF}";
 ```
 A re-registering member (same `nodeIdHex`) keeps its previously assigned IP (`AddMemberLocked` only runs for new ids). Freed IPs are **not** recycled in this MVP — the counter is monotonic.
+
+**The v6 half is allocated beside it** (`AllocateV6`, the twin of `AllocateIp`): a /128 from the network's random UULA
+/48, sequential in the subnet's low-order 32 bits (the first joiner gets base+1, exhaustion throws), on its own counter
+`NextV6Host`. Every member gets one — a reused or persisted v4 assignment carries no v6 half yet, so the /128 is
+allocated (or lease-reused) at that registration. The short lease that survives a quick reconnect carries **both**
+halves (`(Ip, IpV6, Ts)`), and the /48 itself is minted once and persisted in `networks.json` (`ipv6Subnet` — the one
+read-back field, the `server-key.json` pattern; a pre-dual-stack file gets a fresh random /48 written at boot), so it
+never moves across a restart. Addresses are therefore **not portable across servers** — the same as v4 today
+([overlay addressing](../core/architecture.md#overlay-addressing)).
 
 ### Static IP lease persistence
 

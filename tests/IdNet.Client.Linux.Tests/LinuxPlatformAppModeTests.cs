@@ -661,10 +661,10 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
 
         private static string Subnets(IReadOnlyList<string>? s) => string.Join(",", s ?? []);
 
-        public void SetupFullTunnel(string iface, IReadOnlyList<string>? localSubnets) => Step(nameof(SetupFullTunnel), $"{iface} {Subnets(localSubnets)}");
+        public void SetupFullTunnel(string iface, IReadOnlyList<string>? localSubnets, string? subnetIpv6 = null) => Step(nameof(SetupFullTunnel), $"{iface} {Subnets(localSubnets)}{(subnetIpv6 is null ? "" : " " + subnetIpv6)}"); // spec #639: the session's /48 rides the recorded step when the server assigned one
         public void TeardownFullTunnel(IReadOnlyList<string>? localSubnets) => Step(nameof(TeardownFullTunnel), Subnets(localSubnets));
-        public void SetupLocalExitBase(string iface) => Step(nameof(SetupLocalExitBase), iface);
-        public void InstallGlobalTunnelDefault(IReadOnlyList<string>? localSubnets) => Step(nameof(InstallGlobalTunnelDefault), Subnets(localSubnets));
+        public void SetupLocalExitBase(string iface, string? subnetIpv6 = null) => Step(nameof(SetupLocalExitBase), $"{iface}{(subnetIpv6 is null ? "" : " " + subnetIpv6)}");
+        public void InstallGlobalTunnelDefault(IReadOnlyList<string>? localSubnets, string? subnetIpv6 = null) => Step(nameof(InstallGlobalTunnelDefault), $"{Subnets(localSubnets)}{(subnetIpv6 is null ? "" : " " + subnetIpv6)}");
         public void RemoveGlobalTunnelDefault(IReadOnlyList<string>? localSubnets) => Step(nameof(RemoveGlobalTunnelDefault), Subnets(localSubnets));
         public void AddTunnelRoute(IPAddress ip) => Step(nameof(AddTunnelRoute), ip.ToString());
         public void CleanupRouting() => Step(nameof(CleanupRouting));

@@ -61,7 +61,7 @@ internal static class TunnelApi
         // ---- exit-node gateway selection ---------------------------------------------------
         new("GET", "/api/gateways", (_, app) => Task.FromResult(ApiResponse.Ok(new
         {
-            gateways = app.Engine.AvailableGateways.Select(g => new { g.NodeIdHex, g.Name, g.OverlayIp, g.Version }),
+            gateways = app.Engine.AvailableGateways.Select(g => new { g.NodeIdHex, g.Name, g.OverlayIp, g.OverlayIpv6, g.Version }), // spec #639: the gateway's /128 overlay IPv6 rides the list (null omitted on a v4-only member)
             activeGateway = app.Engine.ActiveGatewayNodeId,
         }))),
         // #347: no /api/gateway/select — the exit target saves through /api/routing and applies at the next connect.

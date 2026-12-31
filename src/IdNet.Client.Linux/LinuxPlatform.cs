@@ -32,6 +32,9 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
     // LAN bypass CIDRs of the current session (plan local-exit-node): a live mode switch must install/remove them with the global rule.
     private IReadOnlyList<string>? _localSubnets;
 
+    // Spec #639: the current session's IPv6 overlay /48 — the live mode switch re-installs the v6 catch-all rule with the v4 one.
+    private string? _subnetIpv6;
+
     public string Name => "Linux";
 
     /// <summary>Spec #319: this process was started by systemd (or inside a container init that PID 1 started — the
@@ -51,7 +54,7 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
     /// for EPERM/EACCES, <c>sudo modprobe tun</c> for a missing module), so a blanket root suffix here only misleads.</summary>
     public ITun CreateTun() => new LinuxTun("idnet%d", diag: m => AppLog.Debug(m));
 
-    public void ConfigureInterface(string iface, IPAddress ip, string subnet) => NetConfig.ConfigureInterface(iface, ip, subnet);
+    public void ConfigureInterface(string iface, IPAddress ip, string subnet, IPAddress? ipv6 = null, string? subnetIpv6 = null) => NetConfig.ConfigureInterface(iface, ip, subnet, ipv6: ipv6, subnetIpv6: subnetIpv6); // spec #639: the /128 address + /48 route ride the same step (null against an old server)
 
     /// <summary>The TUN base (catch-all at prio 100), plus app mode on top when the allowlist is non-empty. Plan
     /// service-start-cleanup-drain #148: a killed run can leave the prio-100 slot holding more than the idempotent teardown's
@@ -61,16 +64,17 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
     public void SetupFullTunnel(TunnelRouting r)
     {
         _localSubnets = r.LocalSubnets;
+        _subnetIpv6 = r.SubnetIpv6; // spec #639: the live mode switch re-installs the v6 catch-all with the v4 one
         var appMode = BeginAppSession(r); // decided (and refused without an overlay IP) before anything is installed
         try
         {
-            Routing.SetupFullTunnel(r.Interface, r.LocalSubnets);
+            Routing.SetupFullTunnel(r.Interface, r.LocalSubnets, r.SubnetIpv6);
         }
         catch (Exception ex) when (ex.Message.Contains("File exists", StringComparison.Ordinal))
         {
             AppLog.Warn($"full-tunnel base install hit a leftover routing rule ({ex.Message}) — draining idnet's own routing leftovers and retrying once");
             Routing.CleanupRouting(); // best effort, never throws; drains only the command forms idnet owns
-            Routing.SetupFullTunnel(r.Interface, r.LocalSubnets); // converges; a second File exists propagates to the engine
+            Routing.SetupFullTunnel(r.Interface, r.LocalSubnets, r.SubnetIpv6); // converges; a second File exists propagates to the engine
         }
 
         if (appMode)
@@ -89,7 +93,15 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
 
     public string? ExitNodeUnsupported => null;
 
-    public void SetupExitNodeNat() => ExitNode.SetupNat();
+    public void SetupExitNodeNat()
+    {
+        // Spec #639: the exit role's v6 half refuses cleanly when the host has no v6 uplink — the named reason is
+        // the operator-visible fact (mesh v6 egress drops; the mesh and v4 egress stay up), so it rides a Warn line.
+        if (ExitNode.SetupNat() is { } reason)
+        {
+            AppLog.Warn($"exit-node: {reason}");
+        }
+    }
 
     /// <summary>The runner behind the exit-NAT teardown — tests record the iptables commands instead of spawning
     /// (house seam style, cf. <see cref="ServiceRunner"/>); null = production runner.</summary>
@@ -122,8 +134,9 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
     public void SetupLocalExitBase(TunnelRouting r)
     {
         _localSubnets = r.LocalSubnets;
+        _subnetIpv6 = r.SubnetIpv6; // spec #639: the v6 base rows follow the session, like the LAN bypass
         var appMode = BeginAppSession(r);
-        Routing.SetupLocalExitBase(r.Interface);
+        Routing.SetupLocalExitBase(r.Interface, r.SubnetIpv6);
         if (appMode)
         {
             StartAppMode(r);
@@ -132,7 +145,7 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
 
     // LAN bypass rules come with the catch-all — captured at setup time (see IClientPlatform docs). Never the app rule. In an app
     // session the LAN bypass stays on a TUN → LOCAL flip: the selected apps' LAN traffic would otherwise match the app rule.
-    public void InstallGlobalTunnelDefault() => Routing.InstallGlobalTunnelDefault(_localSubnets);
+    public void InstallGlobalTunnelDefault() => Routing.InstallGlobalTunnelDefault(_localSubnets, _subnetIpv6); // spec #639: the v6 catch-all flips with the v4 one
     public void RemoveGlobalTunnelDefault() => Routing.RemoveGlobalTunnelDefault(_appMode ? null : _localSubnets);
     public void AddDirectRoute(IPAddress ip) => NetConfig.AddDirectRoute(ip);
     public void AddTunnelRoute(IPAddress ip) => Routing.AddTunnelRoute(ip);

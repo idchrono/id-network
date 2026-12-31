@@ -4,7 +4,7 @@ title: OpenWrt client (idnet-client-openwrt)
 description: 'The OpenWrt router client on the shared Client.Core: the router joins the mesh as an ordinary member and full-tunnels its home LAN (MASQUERADE to its own overlay IP + a FORWARD leak guard for IPv4 and IPv6), operator dnsmasq upstreams (https-dns-proxy''s loopback ports included) → session resolver → WAN resolvers, procd/UCI service lifecycle, the shared embedded web UI on the UCI web_host bind, musl self-contained publish (aarch64-only) and the openwrt-arm64 release-manifest key.'
 tags: [client, openwrt, router, procd, uci, musl, gateway, leak-guard, dns]
 status: stable
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-30T01:49:32+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-31T06:10:24+05:00 }
 ---
 
 # Purpose
@@ -60,7 +60,11 @@ a persistent UCI zone that survives fw4 reloads, reboots and operator UCI edits,
 # The LAN gateway (`OpenWrtGateway`)
 
 The policy routing is **reused verbatim** from `IdNet.Core/Net/NetConfig.cs` — table 200, `ip rule` prio 96
-(LAN bypass) / 99 (fwmark escape → main) / 100 (catch-all → tunnel table). Policy routing applies to routed
+(LAN bypass) / 99 (fwmark escape → main) / 100 (catch-all → tunnel table). The reuse carries the **dual-stack
+halves** with it: `SetupFullTunnel` / `SetupLocalExitBase` / `InstallGlobalTunnelDefault` pass the session's /48
+(`TunnelRouting.SubnetIpv6`) and /128 (`OverlayIpv6`), so the router's own v6 address, the /48 route and the v6
+catch-all ride the same steps as their v4 twins — and against an older (v4-only) server every v6 step is skipped
+([overlay addressing](../core/architecture.md#overlay-addressing)). Policy routing applies to routed
 packets, so LAN→WAN forwarding already enters the TUN; `ip-full` (iproute2) is a dependency because busybox
 `ip` lacks full `ip rule` fwmark/table support. `OpenWrtGateway` adds only the local halves, via `iptables-nft`
 in **named idnet chains** that coexist with fw4's own table for **survival** only — fw4 flushes only its
@@ -296,7 +300,7 @@ channel, no hardcoded downloads root in packaging (the feed move applies to it l
   SHA-256-verifies and hands over to the binary's own `install-service "$@"` (flags after `sh -s --`). Re-running it
   is the supported update path. The server-rendered twin (`GET /downloads/install-openwrt.sh?base=…`,
   `InstallerScripts.RenderOpenWrt`) was removed with the server's downloads;
-  [packaging/openwrt/README.md](../../../packaging/openwrt/README.md) also documents the manual ipk path
+  [packaging/openwrt/README.md](../../packaging/openwrt/README.md) also documents the manual ipk path
 - **ipk packaging** (`packaging/openwrt/`) — manual `opkg install ./file.ipk` artifacts, **no opkg feed
   hosting**: the client Makefile depends `kmod-tun, ip-full, iptables-nft, kmod-nft-nat, ca-bundle` (the exact
   kmod closure resolved by opkg per target) plus `libstdcpp6, libgcc1`; the procd init is written by
@@ -327,9 +331,12 @@ loop (the file is cleared, so the leftovers probe and Network reset stop reporti
 
 # Known limitations / residual risks
 
-- **No IPv6 tunneling** — the mesh stays IPv4-only; the guard blocks forwarded v6 to WAN while armed
-  (link-local, multicast and configured v6 LAN prefixes pass; LAN-local v6 unaffected). The v6 half is skipped
-  when ip6tables is absent.
+- **LAN-device IPv6 stays out.** The mesh's own v6 half tunnels (the router's /128 overlay IPv6 + the network's /48
+  route ride the reused `NetConfig` base, and the FORWARD v6 guard carries the tunnel ACCEPT pair), but there is no
+  NAT66/DHCPv6 for the devices BEHIND the router: the LAN MASQUERADE and the prio-96 LAN bypass are both IPv4-only
+  (`IsV4` / `IsV6` filters over the LAN truth), so a LAN device's v6 is neither masqueraded nor bypassed. The guard
+  still blocks forwarded v6 to WAN while armed (link-local, multicast and configured v6 LAN prefixes pass;
+  LAN-local v6 unaffected). The v6 half is skipped when ip6tables is absent.
 - **dnsmasq restarts briefly drop LAN DNS** (UCI changes, network-change re-apply) — the accepted residual risk; the
   redirect proof re-issues fresh `.idnet` probes across its 2 s budget, but a restart window longer than that misses
   the proof — and a miss alone no longer degrades: the hysteresis keeps the redirect installed and retries the proof

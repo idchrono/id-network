@@ -22,6 +22,23 @@ public class MeshConnectivityTests
         return pkt;
     }
 
+    /// <summary>Spec #639: a minimal IPv6 header (version 6, no extension headers) from <paramref name="src"/> to
+    /// <paramref name="dst"/> carrying the payload — the v6 twin of <see cref="FakeIpv4"/>. The source is the sending
+    /// node's own overlay IPv6: receivers drop sources the sending peer may not use (InboundSourcePolicy's v6 branch).</summary>
+    private static byte[] FakeIpv6(IPAddress dst, string payload, IPAddress? src = null)
+    {
+        var pkt = new byte[40 + payload.Length];
+        pkt[0] = 0x60;
+        if (src is not null)
+        {
+            src.GetAddressBytes().CopyTo(pkt.AsSpan(8, 16));
+        }
+
+        dst.GetAddressBytes().CopyTo(pkt.AsSpan(24, 16));
+        System.Text.Encoding.UTF8.GetBytes(payload).CopyTo(pkt.AsSpan(40));
+        return pkt;
+    }
+
     /// <summary>Spec #617: the old hand-rolled sampling loop now rides the shared <see cref="Wait"/> helper —
     /// the magic-ms deadline becomes a <see cref="TimingBudget.Beat"/> ratio of the 20 ms sampling beat
     /// (plus the load floor, so the ceiling only ever widens).</summary>
@@ -129,6 +146,46 @@ public class MeshConnectivityTests
         Assert.True(receivedByB.ContainsKey("c-to-b"), "c-to-b missing");
         Assert.True(receivedByC.ContainsKey("a-to-c"), "a-to-c missing");
         Assert.True(receivedByC.ContainsKey("b-to-c"), "b-to-c missing");
+    }
+
+    /// <summary>Spec #639 AC 2: a v6 packet from member A to member B's overlay v6 traverses the session/relay and
+    /// arrives at B's TUN — delivered and decrypted. The envelope and session layers are family-agnostic (no wire
+    /// change): the packet rides the same relay path as the v4 traffic above, demuxed by the destination's version
+    /// nibble on both ends.</summary>
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Two_Nodes_Communicate_Over_V6_Via_Relay()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+
+        var (tunA, obsA) = LoopbackTun.CreatePair();
+        var (tunB, obsB) = LoopbackTun.CreatePair();
+
+        await using var a = fx.Node(tunA);
+        await using var b = fx.Node(tunB);
+
+        // Both nodes registered against the dual-stack server: each holds a /128 overlay IPv6 beside its v4 address.
+        await a.StartAsync(cts.Token);
+        await b.StartAsync(cts.Token);
+        await WaitUntilAsync(() => a.OverlayIpv6 is not null && b.OverlayIpv6 is not null && fx.RelayReady(a, b));
+
+        var receivedByB = new ConcurrentQueue<string>();
+        _ = obsB.RunAsync((pkt, len, _) => { receivedByB.Enqueue(System.Text.Encoding.UTF8.GetString(pkt[40..len])); return ValueTask.CompletedTask; }, cts.Token);
+
+        var before = fx.Server.UdpRelayedCount;
+        Assert.True(await MeshEgressTestSupport.WriteUntilAsync(
+            obsA, [FakeIpv6(b.OverlayIpv6!, "v6-relay-test", src: a.OverlayIpv6)],
+            () => receivedByB.Contains("v6-relay-test")));
+
+        // The marker arrived DEcrypted at B's TUN — and it crossed the relay like every v4 packet does.
+        Assert.True(fx.Server.UdpRelayedCount > before, "the v6 packet never crossed the server relay");
+
+        // …and the reply direction works over v6 too: B answers A's overlay v6.
+        var receivedByA = new ConcurrentQueue<string>();
+        _ = obsA.RunAsync((pkt, len, _) => { receivedByA.Enqueue(System.Text.Encoding.UTF8.GetString(pkt[40..len])); return ValueTask.CompletedTask; }, cts.Token);
+        Assert.True(await MeshEgressTestSupport.WriteUntilAsync(
+            obsB, [FakeIpv6(a.OverlayIpv6!, "v6-reply", src: b.OverlayIpv6)],
+            () => receivedByA.Contains("v6-reply")));
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
