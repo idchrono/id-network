@@ -267,7 +267,7 @@ public sealed class ClientDnsModesTests
         engine.DohProviderRoutesStatePath = TempFile();
         engine.LocalExitStatePath = TempFile();
         engine.ProviderHostResolver = host => { lock (lookups) { lookups.Add(host); } return host == "cloudflare-dns.com" ? [Ip("203.0.113.53")] : throw new Exception($"unexpected host lookup: {host}"); };
-        engine.DohClientFactory = (url, pins, diag) => new DohClient(url, TimeSpan.FromSeconds(2), 0, false, diag, new FakeProvider(), pinnedAddresses: pins);
+        engine.DohClientFactory = (url, pins, diag) => DohTestSupport.CreateWithHandler(url, TimeSpan.FromSeconds(2), 0, false, diag, new FakeProvider(), pinnedAddresses: pins);
         engine.SocketMarkEscapes = false; // the macOS/Windows shape: host routes — a plain entry gets one for its own address
         engine.DohRepinInterval = TimeSpan.FromMilliseconds(200);
         try
@@ -1558,7 +1558,7 @@ public sealed class ClientDnsModesTests
         engine.DohProviderRoutesStatePath = routesState;
         engine.LocalExitStatePath = TempFile(); // never the real client state dir
         engine.ProviderHostResolver = _ => [Ip("203.0.113.53")];
-        engine.DohClientFactory = (url, pins, diag) => new DohClient(url, TimeSpan.FromSeconds(2), 0, false, diag, provider, pinnedAddresses: pins);
+        engine.DohClientFactory = (url, pins, diag) => DohTestSupport.CreateWithHandler(url, TimeSpan.FromSeconds(2), 0, false, diag, provider, pinnedAddresses: pins);
         return engine;
     }
 
@@ -1570,7 +1570,7 @@ public sealed class ClientDnsModesTests
         engine.DohProviderRoutesStatePath = TempFile();
         engine.LocalExitStatePath = TempFile();
         engine.ProviderHostResolver = resolver;
-        engine.DohClientFactory = (url, pins, diag) => new DohClient(url, TimeSpan.FromSeconds(2), 0, false, diag, providers[url], pinnedAddresses: pins);
+        engine.DohClientFactory = (url, pins, diag) => DohTestSupport.CreateWithHandler(url, TimeSpan.FromSeconds(2), 0, false, diag, providers[url], pinnedAddresses: pins);
         engine.DohRepinInterval = repin ?? TimeSpan.FromHours(1);
         return engine;
     }

@@ -112,7 +112,7 @@ public class ConfigPathsTests
                 Assert.Equal(MacPlatform.RootConfigHome, Environment.GetEnvironmentVariable("XDG_CONFIG_HOME"));
                 Assert.Equal(Path.Combine(MacPlatform.RootConfigHome, "idnet"), ConfigPaths.Directory);
                 Assert.Equal(Path.Combine(MacPlatform.RootConfigHome, "idnet", "ctl.sock"), UnixInstanceChannel.DefaultSocketPath());
-                Assert.Equal(Path.Combine(MacPlatform.RootConfigHome, "idnet"), PfAnchor.DefaultTempDirectory());
+                Assert.Equal(Path.Combine(MacPlatform.RootConfigHome, "idnet"), PfAnchorTestSupport.DefaultTempDirectory());
             });
         }
         finally
