@@ -4,7 +4,7 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-29T03:25:00+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-31T04:53:00+05:00 }
 ---
 
 # Windows client (`idnet-client-win`) — architecture
@@ -242,7 +242,10 @@ join page's "Open in idnet app" button works; `-Remove` unregisters.
   two pins: `WINTUN_ZIP_SHA256` (the same value as build.ps1's) is checked **before unzip**, and `WINTUN_DLL_SHA256` (the
   extracted `bin/amd64/wintun.dll`) after the copy — a mismatch aborts naming both hashes and leaves no cached DLL. The
   cache is reused only while it matches the DLL pin; a stale or unverified copy is deleted and re-fetched (a `note:` on
-  stderr). Hashing uses `sha256sum`, else `shasum -a 256`; with neither on PATH the fetch **fails closed**. `scripts/build.sh`
+  stderr). In CI, `IDNET_WINTUN_CACHE_DIR` points the fetch at a host-persistent dir beside the checkout
+  (`$RUNNER_WORKSPACE/.cache/wintun`, pinned by both workflows) that outlives the runner's between-job wipe — the
+  entry is verified exactly like a fresh download, and a verified download seeds it, so a warm host fetches nothing
+  ([deploy-run](../guides/deploy-run.md)). Hashing uses `sha256sum`, else `shasum -a 256`; with neither on PATH the fetch **fails closed**. `scripts/build.sh`
   bounds the `curl` download's whole transfer with `--max-time 120` after the 30 s `--connect-timeout`, and bounds
   the `wget` fallback too:
   `--connect-timeout=30 --read-timeout=30 --tries=2` (the read timeout kills an open-then-stalled connection, the

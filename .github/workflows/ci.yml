@@ -138,6 +138,13 @@ jobs:
     runs-on: [self-hosted, linux, x64, idnet]
     timeout-minutes: 30
     steps:
+      # wintun.dll caches in a runner-owned, persistent directory beside the checkout (RUNNER_WORKSPACE — the
+      # checkout itself is wiped between jobs, the dir is not): the verified DLL in .cache/wintun survives the
+      # wipe, so a warm host's release-build gate fetches nothing. Job-level env can't reference the runner
+      # context, so pin it via GITHUB_ENV like web-ui-tests' npm cache pin.
+      - name: Pin the wintun cache to a runner-owned persistent directory
+        run: echo "IDNET_WINTUN_CACHE_DIR=${RUNNER_WORKSPACE}/.cache/wintun" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v7
 
       - uses: actions/setup-dotnet@v6

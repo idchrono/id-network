@@ -247,7 +247,22 @@ fetch_wintun() { # -> src/IdNet.Client.Windows/wintun.dll (amd64); cached — re
   local want_zip want_dll actual
   want_zip="$(lower "$WINTUN_ZIP_SHA256")"
   want_dll="$(lower "$WINTUN_DLL_SHA256")"
-  if [[ -f "$dll" ]]; then
+  # Host-persistent cache tier (#652): IDNET_WINTUN_CACHE_DIR (pinned by the workflows to
+  # ${RUNNER_WORKSPACE}/.cache/wintun) outlives the checkout the runner wipes between jobs, so a warm host's
+  # Windows pass fetches nothing. The entry is verified exactly like a fresh download — a mismatch is deleted,
+  # never reused — and a fresh verified download seeds it. Unset: the in-tree cache below, behavior unchanged.
+  if [[ -n "${IDNET_WINTUN_CACHE_DIR:-}" ]]; then
+    local cache_dll="$IDNET_WINTUN_CACHE_DIR/wintun.dll"
+    if [[ -f "$cache_dll" ]]; then
+      actual="$(sha256_of "$cache_dll")" || exit 1
+      if [[ "$actual" == "$want_dll" ]]; then
+        cp "$cache_dll" "$dll"
+        return 0
+      fi
+      echo "note: cached $cache_dll does not match the pinned SHA-256 (expected $want_dll, got $actual) — deleting it and re-fetching" >&2
+      rm -f "$cache_dll"
+    fi
+  elif [[ -f "$dll" ]]; then
     actual="$(sha256_of "$dll")" || exit 1
     [[ "$actual" == "$want_dll" ]] && return 0
     echo "note: cached $dll does not match the pinned SHA-256 (expected $want_dll, got $actual) — deleting it and re-fetching" >&2
@@ -278,6 +293,12 @@ fetch_wintun() { # -> src/IdNet.Client.Windows/wintun.dll (amd64); cached — re
   if [[ "$actual" != "$want_dll" ]]; then
     rm -f "$dll"
     echo "error: wintun.dll SHA-256 mismatch — expected $want_dll, got $actual; the pinned zip and WINTUN_DLL_SHA256 disagree, refusing to embed it" >&2; exit 1
+  fi
+  # Seed the host-persistent cache with the verified DLL (#652) — the next build on this host reuses it with
+  # no download. Only after the check above: an unverified DLL never reaches the cache.
+  if [[ -n "${IDNET_WINTUN_CACHE_DIR:-}" ]]; then
+    mkdir -p "$IDNET_WINTUN_CACHE_DIR"
+    cp "$dll" "$IDNET_WINTUN_CACHE_DIR/wintun.dll"
   fi
 }
 
