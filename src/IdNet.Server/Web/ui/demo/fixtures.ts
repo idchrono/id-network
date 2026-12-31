@@ -21,7 +21,7 @@ import type {
     TrafficDeviceRow,
     TempReport,
 } from "../src/types";
-import type { BindSettings, PublicIpSettings, SecurityStatus, TrustProxySettings } from "../src/api";
+import type { BindSettings, PublicIpSettings, SecurityStatus, TlsSettings, TrustProxySettings } from "../src/api";
 
 export interface DemoState {
     clients: ClientRow[];
@@ -33,6 +33,7 @@ export interface DemoState {
     bind: BindSettings; // GET/PUT /api/settings/bind — the restart-required variant under IDNET_UI_DEMO_BIND=restart, bindError under =failed
     trustProxy: TrustProxySettings; // GET/PUT /api/settings/trust-proxy — env-pinned under IDNET_UI_DEMO_TRUST=env
     publicIp: PublicIpSettings; // GET/PUT /api/settings/public-ip — PUT mutates it live and swaps s.address
+    tls: TlsSettings; // GET/PUT /api/settings/tls — the built-in TLS card (spec #640); IDNET_UI_DEMO_TLS picks on/off/expired
     logs: LogEntryRow[];
     temp: TempReport; // GET /api/temp — the Maintenance temporary-files card (spec #237 S4); POST /api/temp/clean zeroes it; the empty machine under IDNET_UI_DEMO_TEMP=none
     security: SecurityStatus; // the Security tab's whole state — the TOTP fixture routes below mutate it
@@ -233,11 +234,21 @@ export interface DemoOptions {
     serverUpdate?: "current" | "available" | "error" | "unavailable" | "updating"; // spec #461: the Server updates card's state (default "current")
     temp?: "full" | "none"; // spec #237 S4: "none" starts the clean machine — the Maintenance temp card has nothing to clean
     exit?: "on" | "pending" | "degraded"; // spec #334: the card's exit line — "on" approved + NAT installed (default); "pending" claim advertised, `server` record unapproved; "degraded" approved but the NAT setup failed
+    tls?: "on" | "off" | "expired"; // spec #640: the built-in TLS card — "on" serves https with a healthy cert (default "off"); "expired" seeds a past-expiry cert so the card's expiry warn renders
 }
 
 // What clearing the public-IP pin falls back to — the auto-detected address the demo starts with (source token from
 // PublicAddress.cs: pin | http | none — "http" is the IP-echo answer a running server with egress reports).
 export const DEMO_AUTO_ADDRESS: ServerAddress = { host: "mesh-control.example-company-infrastructure.net", source: "http" };
+
+// Spec #640: the built-in TLS card's demo world — the <data>/tls/ convention under the mock's disk path, and a
+// subject on the mock's domain. "on" seeds a healthy cert (180 days out); "expired" a cert that lapsed 2 days ago so
+// the card's expiry warn renders; "off" (the default) seeds no certificate. Timestamps ride the offset-from-start
+// convention, so the expiry reads the same on every start.
+export const DEMO_TLS_CERT = "/var/lib/idnet/tls/cert.pem";
+export const DEMO_TLS_KEY = "/var/lib/idnet/tls/key.pem";
+const DEMO_TLS_SUBJECT = "CN=mesh-control.example-company-infrastructure.net";
+const inDays = (days: number): string => new Date(T0 + days * 86_400_000).toISOString();
 
 
 export function createDemoState(opts: DemoOptions = {}): DemoState {
@@ -310,6 +321,15 @@ export function createDemoState(opts: DemoOptions = {}): DemoState {
                 ? { entries: ["172.17.0.0/16", "172.18.0.1"], source: "env" }
                 : { entries: ["10.77.0.0/24", "127.0.0.1"], source: "settings" },
         publicIp: { ip: null, source: "default" },
+        // spec #640: the built-in TLS card. Default "off" (the shipped posture — plain http); "on" serves https with a
+        // healthy cert; "expired" seeds a past-expiry cert so the card's expiry warn renders (the real server fails
+        // closed at the NEXT start over such a pair — the fixture shows the card's expired state for review).
+        tls:
+            opts.tls === "on"
+                ? { enabled: true, serving: true, certPath: DEMO_TLS_CERT, keyPath: DEMO_TLS_KEY, subject: DEMO_TLS_SUBJECT, notAfterUtc: inDays(180), restartRequired: false }
+                : opts.tls === "expired"
+                  ? { enabled: true, serving: true, certPath: DEMO_TLS_CERT, keyPath: DEMO_TLS_KEY, subject: DEMO_TLS_SUBJECT, notAfterUtc: inDays(-2), restartRequired: false }
+                  : { enabled: false, serving: false, certPath: DEMO_TLS_CERT, keyPath: DEMO_TLS_KEY, restartRequired: false },
         logs: opts.logs === "none" ? [] : makeLogs(),
         // spec #237 S4: the Maintenance temp card's debris classes — the two the server declares since spec #461 removed
         // release hosting. IDNET_UI_DEMO_TEMP=none starts the clean machine: an empty card with nothing to clean.

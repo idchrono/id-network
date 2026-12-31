@@ -55,7 +55,8 @@ src/IdNet.Server/                # -> idnet-server: coordination + relay + embed
   Maintenance/ TempFilesService.cs # the server's declared debris classes (backup .part, data-dir *.tmp) behind GET /api/temp + POST /api/temp/clean; DirectoryOverlap.cs — the rule between the data and backup dirs
   Updates/ ServerUpdateService.cs # the server's own self-update: check of the official feed for server-linux-*, verified download, SelfReplace, ordered shutdown into systemd's restart
   Metrics/       TrafficPersister.cs HostMetrics.cs HostMetricsReporter.cs   # 60 s ledger→traffic_monthly flushes + whole-host /proc sampling
-  Web/           WebServer.cs *Endpoints.cs DashboardEndpoint.cs ServerUpdateEndpoints.cs
+  Web/           WebServer.cs TlsSettings.cs *Endpoints.cs DashboardEndpoint.cs ServerUpdateEndpoints.cs
+                 # TlsSettings.cs: the built-in admin TLS — ResolvePaths over the <data>/tls/cert.pem+key.pem convention, Load (fail-closed startup validation), RunExpiryRecheck (the daily 14-day expiry Warn); the primary listener serves https on the existing bind+port when the pair loaded (guides/web-admin-public-exposure.md)
  ProxyTrust.cs EmbeddedUi.cs ApiResults.cs static/ (generated index/join.html + favicon.ico, served flat — /favicon.ico included) ui/ (npm workspace @idnet/server-ui — React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo, now covering the mock's whole state matrix and the public join routes; only page components — every primitive AND every style comes from @idnet/ui, no page stylesheet)
 src/IdNet.Storage/               # SQLite persistence behind the Core ILogStore seam: SqliteLogStore.cs MetricsStore.cs HostSampleStore.cs (WAL, shared <data|config>/idnet.db); referenced only by server/desktop hosts + tests — never Client.Core/Droid (no native libe_sqlite3 in the APK)
 src/IdNet.Client.Core/           # everything the desktop clients share

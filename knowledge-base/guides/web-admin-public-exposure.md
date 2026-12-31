@@ -1,10 +1,10 @@
 ---
 type: Guide
-title: Exposing the web admin publicly (Nginx Proxy Manager)
-description: The supported public-HTTPS path — Nginx Proxy Manager in front of the loopback admin (host-network or Docker bridge + hostloop DNAT), SSE settings, trusted-proxy headers, NPM hardening and a go-live checklist — plus the upgrade note for the removed built-in TLS.
-tags: [deployment, security, reverse-proxy, nginx, docker, firewall, guide]
+title: Exposing the web admin publicly (built-in TLS or Nginx Proxy Manager)
+description: The two supported public-HTTPS shapes — the built-in TLS (the admin serves https itself with the operator's own PEM certificate on the existing web port — fail-closed startup validation, manual renewal, the 14-day expiry Warn) and Nginx Proxy Manager in front of the loopback admin (host-network or Docker bridge + hostloop DNAT), SSE settings, trusted-proxy headers, NPM hardening and a go-live checklist — plus the upgrade note for the removed Let's Encrypt subsystem.
+tags: [deployment, security, reverse-proxy, nginx, tls, docker, firewall, guide]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T07:06:29+05:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T06:41:11+05:00 }
 ---
 
 # Purpose
@@ -15,34 +15,86 @@ which over loopback and `0.0.0.0` accepts only `::` on an IPv6 host or an addres
 embedded node's own overlay IP — anything else is refused with `400` and the store is left as it was; a saved
 non-loopback address that stops binding at boot falls back to `127.0.0.1` with one Error line and a `bind failed` notice on the
 card, so a proxy in front of loopback keeps working instead of the server exiting)
-and normally you reach it via `ssh -L` ([deploy-run](deploy-run.md)). This guide covers the one supported shape of
-publishing it to the internet over **HTTPS**: **Nginx Proxy Manager (NPM)** in front of the loopback endpoint —
-whether NPM runs on the host's network namespace or in a Docker bridge container — without losing per-client lockout or leaking
-credentials into logs and archives. Everything from
-[Server side: flags](#server-side-flags-to-set-before-creating-the-proxy-host) down is that path.
+and normally you reach it via `ssh -L` ([deploy-run](deploy-run.md)). This guide covers the two supported shapes of
+publishing it to the internet over **HTTPS**: the **built-in TLS** — the admin serves https itself with the operator's
+own PEM certificate on the existing web port, no proxy and no ACME
+([Built-in TLS](#built-in-tls-the-operatings-own-certificate)) — and **Nginx Proxy Manager (NPM)** in front of the
+loopback endpoint, whether NPM runs on the host's network namespace or in a Docker bridge container — without losing
+per-client lockout or leaking credentials into logs and archives. Everything from
+[Server side: flags](#server-side-flags-to-set-before-creating-the-proxy-host) down is the NPM path.
 
-Plain HTTP stays the protocol of the admin port itself — NPM (or any TLS terminator you run) terminates TLS in front
-of loopback; the token/TOTP story is in [security-and-limitations](../core/security-and-limitations.md) and the
-endpoint shapes in [web-api-contract](../server/web-api-contract.md).
+The admin port speaks plain HTTP until you choose one of the two — with the built-in TLS the same socket answers
+https, and with NPM (or any other TLS terminator you run) TLS is terminated in front of loopback; the token/TOTP story
+is in [security-and-limitations](../core/security-and-limitations.md) and the endpoint shapes in
+[web-api-contract](../server/web-api-contract.md).
 
-## Removing the built-in TLS
+## Upgrading from the removed Let's Encrypt path
 
-The server's **built-in Let's Encrypt** path is gone: the
+The server's **built-in Let's Encrypt** path is gone: its
 **TLS card on the Access page** and the `--tls-domain` / `--tls-email` / `--tls-ca-staging` deploy pins (env
-`IDNET_TLS_*`) no longer exist, and nothing binds the public :443/:80 any more. Upgrading a host that used it:
+`IDNET_TLS_*`) no longer exist, and nothing binds the public :443/:80 any more. (The Access page's **transport
+security** card today is the [built-in TLS](#built-in-tls-the-operatings-own-certificate) below — a different thing:
+your own certificate, no ACME.) Upgrading a host that used it:
 
 - **A unit still passing `--tls-*` exits 2** after the binary update (unknown option, usage echo) — the supported
   fix is one re-run of `idnet-server install-service --force`, which rewrites the unit from the current flags.
 - **An installed unit keeps `CAP_NET_BIND_SERVICE`** until that `--force` rewrite (a re-run without it keeps the
   existing unit as is). It is no longer needed: a freshly written unit carries `CAP_NET_ADMIN` only.
-- **`<data>/tls/` may be deleted** — nothing reads it any more, and backups never archived it. If you move to NPM you
-  may instead **reuse the PEM pair** (`cert.pem` + `key.pem`) behind the proxy; automatic renewal stopped with the
-  feature, so re-issue in NPM or keep renewing the certificate yourself.
+- **`<data>/tls/` is read again — it is the built-in TLS's default pair directory** (`cert.pem` + `key.pem`): keep the
+  pair and enable the [built-in TLS](#built-in-tls-the-operatings-own-certificate), reuse it behind NPM, or delete it —
+  backups never archived it, then as now. Automatic renewal stopped with the old subsystem and did not return: the
+  certificate is yours to renew by hand (the built-in path Warns daily inside the 14-day expiry window).
 - **(Historical, before)** a stored `https://<domain>/downloads/` public update source had to be repointed once
   NPM fronted the domain. The server announces no
   update source at all — clients update from GitHub Releases ([official update feed](../features/client-updates/official-update-feed.md)).
 
-NPM is now the only supported public-HTTPS path — continue below.
+Two paths are supported: the [built-in TLS](#built-in-tls-the-operatings-own-certificate) and NPM. NPM stays the path
+when you want ACME automation, HSTS or a dedicated :443/:80 front; the built-in TLS is the path when you run no proxy.
+The NPM path continues below.
+
+## Built-in TLS (the operator's own certificate)
+
+The admin can serve **HTTPS itself** — no ACME, no public :443/:80 — with the operator's own PEM certificate/key pair
+on the **existing web port and bind**: the primary listener answers `https://<host>:<web-port>` (the same socket
+`http://<host>:<web-port>` was; a plain-HTTP request to it fails at the transport — there is no plain-HTTP answer,
+never a silent fallback). The switch is
+the `tls.enabled` key in `<data>/settings.json` — **restart-applied** like `webHost` (a running Kestrel cannot swap its
+scheme live; the card reports `restartRequired` until the next start) — edited on the Access page's **transport
+security** card, which shows the serving status, the loaded certificate's subject + expiry and the resolved paths, and
+answers on [`GET/PUT /api/settings/tls`](../server/web-api-contract.md#get--put-apisettingstls--the-admins-https-built-in-tls).
+The paths are the `tls.certPath` / `tls.keyPath` keys, defaulting to the **`<data>/tls/cert.pem` +
+`<data>/tls/key.pem` convention** — the directory the removed subsystem left behind, so an existing pair may be
+reused as is.
+
+**When to use it vs the reverse proxy.** The built-in TLS is the shape for operators who run no proxy: the login and
+the join-link hand-over become confidential in transit with one toggle and no extra infrastructure. NPM (below) stays
+the shape when you want ACME automation, HSTS, a dedicated :443/:80 front, or the admin to keep answering plain HTTP
+on loopback behind a proxy. Both are supported; nothing about the proxy path changed. The join link and the admin
+origin follow the scheme natively — origin-based construction, so "Add device" hands out
+`https://<host>:<web-port>/join/<token>` with no trust-list entry — and the clients' join-fetch policy is
+TLS-or-local-network, so an https origin needs no client change.
+
+**Startup is fail-closed — the `security.json` pattern.** With the setting on, the pair is validated before anything
+serves: it must exist, parse as a PEM certificate/key pair and be unexpired. A failure is **one Error naming the
+class** (`tls: missing — …`, `tls: unparseable — …`, `tls: expired — …`, each carrying its recovery) and exit 1 — the
+admin never falls back to plain HTTP, so a systemd unit restart-loops until the pair is fixed. `tls.enabled` with the
+web ui off is one Warn and ignored (there is nothing to serve).
+
+**Expiry, renewal and recovery.** There is no auto-renewal: a daily recheck Warns once the certificate is inside the
+**14-day** window (and still while expired — the process may have started weeks earlier), and the card mirrors the
+same runway. Renewal is replacing the PEM pair on the host and restarting; **recovery when a certificate expires is
+host access — fix the file, restart** — the same posture as the `security.json` fail-closed recovery
+([security-and-limitations](../core/security-and-limitations.md)). An expired certificate makes the admin unreachable
+until fixed: the next start refuses the pair, and clients already refuse it.
+
+**What it does not cover.** No ACME and no public :443/:80 bind (the two reasons the old subsystem was removed — they
+stay out); no HSTS or redirects (not meaningful on a custom port); no self-signed auto-generation (a TOFU model
+without pinning is worse than the operator's own certificate). The **mesh listener stays plain HTTP** on purpose: its
+traffic rides the mesh's end-to-end encrypted sessions, so a second certificate surface would add nothing (the one
+shape where the primary's https covers the mesh endpoint is a wildcard bind + TLS — `WebServer.MainCovers`; the mesh
+surfaces still read http). The startup banner, the `ssh -L` hint and the beyond-loopback line follow the served
+scheme — the beyond-loopback line becomes an Info instead of a Warn, because the transport is encrypted. The `tls/`
+backup exclusion still holds: the cert/key never ride an archive.
 
 ## Server side: flags to set before creating the proxy host
 
@@ -362,13 +414,17 @@ stale block**: it proxies to a port nothing listens on any more.
   `EventSource` cannot set headers). If NPM access logs are enabled for this host, those URLs land in them:
   set `access_log off;` for the admin proxy host and delete the old logs
   ([NPM hardening](#npm-hardening-advanced-tab)).
-- With an empty trust-proxy list the join link is `http://<your domain>/join/<token>`: the host follows the `Host` header
+- With an empty trust-proxy list **and no TLS in play** the join link is `http://<your domain>/join/<token>`: the host follows the `Host` header
   NPM forwards, but the scheme is the raw `http` between NPM and the server. NPM's Force SSL redirects it to https,
   yet that first request — carrying the single-use token, i.e. the device's private key and the server public key
   (`serverPubHex`) it will trust — goes out in clear (an on-path attacker could read the key or swap the server key). Set the
-  trust list (checklist step 4) so the link is `https://` from the start.
+  trust list (checklist step 4) so the link is `https://` from the start; with the [built-in TLS](#built-in-tls-the-operatings-own-certificate)
+  the scheme is https natively and this caveat does not apply.
 - Sessions are RAM-only: every server restart drops them and the SPA re-shows the login gate — expected, not
   a proxy bug ([web-api-contract](../server/web-api-contract.md)).
 - The mesh listener (admin UI on the embedded server node's overlay IP) gets the same routes *and* the same
-  forwarded-header treatment when the trust list is set; it stays mesh-internal either way
+  forwarded-header treatment when the trust list is set; it stays mesh-internal either way — and it stays plain HTTP
+  even when the built-in TLS is enabled: its traffic rides the mesh's end-to-end encrypted sessions, so a second
+  certificate surface would add nothing (the one exception: a wildcard primary bind + TLS lets the primary cover the
+  mesh endpoint with https — `WebServer.MainCovers`; the mesh surfaces still read http)
   ([server.md](../server/server.md)).

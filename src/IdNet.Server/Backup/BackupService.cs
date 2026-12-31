@@ -62,9 +62,10 @@ public sealed record BackupResult(bool Completed, string? FileName, string? Erro
 /// server-key.json, the gateway key, dns.json, backups.json) minus the backup directory itself, stray *.tmp files, the
 /// root-level security.json (its base32 TOTP secret must not ride in downloadable archives — audit
 /// finding #4), the root-level idnet.db* SQLite store (a hot WAL database cannot be archived
-/// consistently; logs/metrics are not credentials), and the root-level <c>tls/</c> subtree (the removed
-/// built-in TLS feature's leftover ACME account key and certificate keys; a restore never re-imports
-/// stale private keys) and the root-level <c>bundle-extract/</c> payload cache (regenerable single-file
+/// consistently; logs/metrics are not credentials), and the root-level <c>tls/</c> subtree (the built-in TLS's
+/// live default cert/key directory — the operator's PEM pair that tls.certPath / tls.keyPath default to; a
+/// downloadable archive must never carry the live private key, and a restore never re-imports it) and the
+/// root-level <c>bundle-extract/</c> payload cache (regenerable single-file
 /// host cache — excluded so archives never carry ~100-150 MB per kept copy, #248). Consequence: restoring an archive brings the web
 /// admin up with 2FA OFF (re-enroll via the UI or --web-totp-reset) and empty logs/metrics. The stores
 /// persist atomically (tmp+rename), so a snapshot is always a set of complete files. The manifest
@@ -101,7 +102,7 @@ public class BackupService
     private const int DefaultIntervalHours = 24; // the reset value when a persisted intervalHours is out of range (#412)
     private const int DefaultKeep = 14; // the reset value when a persisted keep is out of range (#412)
     private const string SecurityJsonName = "security.json"; // holds the TOTP secret — never archived
-    private const string TlsDirName = "tls"; // the removed built-in TLS feature's leftover keys (ACME account key + cert key) — never archived
+    private const string TlsDirName = "tls"; // the built-in TLS's live default cert/key directory (the operator's PEM pair, tls.certPath / tls.keyPath's default) — never archived
     private const string BundleExtractDirName = "bundle-extract"; // single-file payload cache (DOTNET_BUNDLE_EXTRACT_BASE_DIR) — regenerable, never a credential, never worth archive bytes (#248)
 
     // Root-level file names that never get archived: security.json plus the live SQLite store (idnet.db
@@ -138,10 +139,11 @@ public class BackupService
         }
     }
 
-    // Root-level directory NAMES never archived, with their whole subtree: <data>/tls/ holds the removed built-in TLS
-    // feature's leftover keys — the ACME account key plus a private key per issued certificate. Archives are downloadable
-    // through the admin api, so shipping them would put stale private keys on the operator's laptop; the directory is left
-    // in place on upgraded hosts but a restored archive never re-imports it. Only the data-dir ROOT is matched (the
+    // Root-level directory NAMES never archived, with their whole subtree: <data>/tls/ is the built-in TLS's live
+    // default cert/key directory — the operator's PEM pair (cert.pem + key.pem, the convention tls.certPath /
+    // tls.keyPath default to). Archives are downloadable through the admin api, so shipping them would put the
+    // LIVE private key on the operator's laptop; the subtree stays out of every archive and a restored archive
+    // never re-imports it — the next start serves the pair already on the host. Only the data-dir ROOT is matched (the
     // security.json rule) — a nested dir of that name belongs to other data and stays in the archive. <data>/bundle-extract/ is
     // the single-file host's payload cache (the unit sets DOTNET_BUNDLE_EXTRACT_BASE_DIR there): ~100-150 MB of regenerable
     // extracted assemblies — never a credential, and gzipping it into every kept archive is a disk self-DoS on small hosts (#248).
@@ -844,7 +846,7 @@ public class BackupService
         };
 
         // True for an entry whose FIRST path segment under the data dir is an excluded root dir — so the dir itself AND
-        // everything below it drop out (tls/account-key, tls/key.pem, …). Only the root counts: Path.GetRelativePath of a
+        // everything below it drop out (tls/cert.pem, tls/key.pem, …). Only the root counts: Path.GetRelativePath of a
         // nested "sub/tls/x" starts with "sub", which is not one of ours.
         var inExcludedDir = (string p) =>
         {

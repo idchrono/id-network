@@ -47,6 +47,16 @@ export const AccessSecurityPending: Story = {
     name: "Access · two-factor setup pending",
     render: () => <AdminSurface demo={{ security: "pending" }}><AccessPage /></AdminSurface>,
 };
+// Spec #640 — the Access tab's built-in TLS card, each from the same fixtures `dev:demo` uses (DemoApiOptions.demo ==
+// the IDNET_UI_DEMO_TLS matrix), so the review sees the serving and expired-certificate states without a server.
+export const AccessTlsOn: Story = {
+    name: "Access · built-in TLS serving (https)",
+    render: () => <AdminSurface demo={{ tls: "on" }}><AccessPage /></AdminSurface>,
+};
+export const AccessTlsExpired: Story = {
+    name: "Access · built-in TLS certificate expired",
+    render: () => <AdminSurface demo={{ tls: "expired" }}><AccessPage /></AdminSurface>,
+};
 export const Maintenance: Story = { render: () => <AdminSurface><MaintenancePage /></AdminSurface> };
 
 // Spec #236 task 04 — the server-access card's special states, each from

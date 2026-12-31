@@ -35,11 +35,14 @@
 //   IDNET_UI_DEMO_SERVERUPDATE=updating     the install ran — the card polls /api/auth/status; the demo flips the build stamp
 //                                           DEMO_SEEDED_RESTART_MS after the card's first read and the page reloads into an
 //                                           up-to-date card (long enough for a look, and for both widths' captures)
+// Spec #640 adds the Access tab's built-in TLS card states (default: off — the shipped plain-http posture):
+//   IDNET_UI_DEMO_TLS=on             serving https with a healthy certificate (subject + a 180-day expiry)
+//   IDNET_UI_DEMO_TLS=expired       a certificate that lapsed 2 days ago — the card's expiry warn renders
 // All route groups are LIVE in the demo: PUTs mutate the state (bind re-computes restartRequired, a public-IP pin swaps
 // /api/server/address, a server update's check and run walk the card's states) so every save path is clickable.
 // The PUBLIC join page is served here too: /join/{token} (+ /status) — so all six mock surfaces render without a server.
 import type { Connect, Plugin } from "vite";
-import { createDemoState, dashboardFor, DEMO_AUTO_ADDRESS, DEMO_SERVER_OFFER, hex, type DemoOptions, type DemoState } from "./fixtures";
+import { createDemoState, dashboardFor, DEMO_AUTO_ADDRESS, DEMO_SERVER_OFFER, DEMO_TLS_CERT, DEMO_TLS_KEY, hex, type DemoOptions, type DemoState } from "./fixtures";
 import type { BackupConfig, LogEntryRow } from "../src/types";
 
 type Req = Connect.IncomingMessage;
@@ -119,7 +122,7 @@ function pagedLogs(q: URLSearchParams, logs: LogEntryRow[]): Reply {
 }
 
 // Fixed sub-paths; any other second segment is an id (client id, backup file name).
-const NAMED = new Set(["server/address", "server/mesh", "server/update", "backups/config", "settings/bind", "settings/trust-proxy", "settings/public-ip", "logs/download", "security/status", "security/totp", "temp/clean"]);
+const NAMED = new Set(["server/address", "server/mesh", "server/update", "backups/config", "settings/bind", "settings/trust-proxy", "settings/public-ip", "settings/tls", "logs/download", "security/status", "security/totp", "temp/clean"]);
 
 // The /api/settings/* validators — the same coarse mirrors the vitest fake runs: separate literals from garbage, keep the
 // endpoints' exact 400 wordings, and let the ProxyTrust phrasing name the offending entry.
@@ -312,6 +315,44 @@ export function route(s: DemoState, method: string, url: URL, b: Body): Reply {
             }
             return [200, s.publicIp];
         }
+        // spec #640: the built-in TLS card. PUT persists any subset of enabled/certPath/keyPath (204 — a running
+        // Kestrel cannot swap its scheme live, so restartRequired flips when the saved value stops matching the
+        // served one); the card re-GETs. The WHOLE body validates before a byte moves, like the real endpoint
+        // (SettingsEndpoints.cs): each field with its own 400 wording, an empty/non-object body naming the
+        // required shape; null/blank on a path clears it back to the <data>/tls/ convention the view reports.
+        case "GET settings/tls":
+            return [200, s.tls];
+        case "PUT settings/tls": {
+            if (typeof b !== "object" || b === null || Array.isArray(b))
+                return [400, { error: "a JSON body with 'enabled', 'certPath' and/or 'keyPath' is required" }];
+            let enabled: boolean | null = null;
+            let certPath: string | null = null;
+            let keyPath: string | null = null;
+            if ("enabled" in b) {
+                if (b.enabled !== null && typeof b.enabled !== "boolean")
+                    return [400, { error: "bad 'enabled' — expected true, false or null" }];
+                enabled = b.enabled === null ? false : (b.enabled as boolean);
+            }
+            if ("certPath" in b) {
+                if (b.certPath !== null && typeof b.certPath !== "string")
+                    return [400, { error: "bad 'certPath' — expected a file path or null" }];
+                certPath = typeof b.certPath === "string" && b.certPath.trim() !== "" ? b.certPath.trim() : DEMO_TLS_CERT;
+            }
+            if ("keyPath" in b) {
+                if (b.keyPath !== null && typeof b.keyPath !== "string")
+                    return [400, { error: "bad 'keyPath' — expected a file path or null" }];
+                keyPath = typeof b.keyPath === "string" && b.keyPath.trim() !== "" ? b.keyPath.trim() : DEMO_TLS_KEY;
+            }
+            if (enabled === null && certPath === null && keyPath === null)
+                return [400, { error: "a JSON body with 'enabled', 'certPath' and/or 'keyPath' is required" }];
+            s.tls = {
+                ...s.tls,
+                ...(enabled !== null ? { enabled, restartRequired: enabled !== s.tls.serving } : {}),
+                ...(certPath !== null ? { certPath } : {}),
+                ...(keyPath !== null ? { keyPath } : {}),
+            };
+            return [204, null];
+        }
         default:
             return [404, { error: `demo: no fixture for ${method} ${url.pathname}` }];
     }
@@ -347,6 +388,7 @@ export default function demoPlugin(): Plugin {
         trustProxy: envSwitch("IDNET_UI_DEMO_TRUST", ["settings", "env"] as const, "settings"),
         temp: envSwitch("IDNET_UI_DEMO_TEMP", ["full", "none"] as const, "full"),
         exit: envSwitch("IDNET_UI_DEMO_EXIT", ["on", "pending", "degraded"] as const, "on"),
+        tls: envSwitch("IDNET_UI_DEMO_TLS", ["on", "off", "expired"] as const, "off"),
         serverUpdate: envSwitch("IDNET_UI_DEMO_SERVERUPDATE", ["current", "available", "error", "unavailable", "updating"] as const, "current"),
     };
     const s = createDemoState(options);
