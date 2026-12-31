@@ -1041,12 +1041,13 @@ public sealed class ServerInstallService
         }
     }
 
-    /// <summary>Spec #461: the backup archives directly in <paramref name="backupDir"/> (<c>idnet-backup-*.tar.gz</c> and
-    /// the spec #638 sealed <c>….tar.gz.idnetenc</c>, not recursive, ordinal order) — the only files of an
-    /// operator-chosen external backup dir the root migration re-owns. Both shapes are keyed off the backup service's
-    /// own name constants, so the selection never drifts from the names the service writes (and adopts like them); a
-    /// future format extends this selection beside the backup service's adoption. A symbolic link is never listed (the
-    /// dir was writable by the old service user). None when the dir does not exist or cannot be listed.</summary>
+    /// <summary>Spec #461: the backup archives directly in <paramref name="backupDir"/> (the plaintext and
+    /// the spec #638 sealed shapes, not recursive, ordinal order) — the only files of an operator-chosen
+    /// external backup dir the root migration re-owns. The selection enumerates the backup service's shared
+    /// <see cref="BackupService.ArchiveSearchPatterns"/>, so it never drifts from the names the service
+    /// writes (and adopts like them) and a future shape extends that one source. A symbolic link is never
+    /// listed (the dir was writable by the old service user). None when the dir does not exist or cannot be
+    /// listed.</summary>
     internal static IReadOnlyList<string> BackupArchivesIn(string backupDir)
     {
         try
@@ -1056,8 +1057,8 @@ public sealed class ServerInstallService
                 return [];
             }
 
-            var archives = Directory.GetFiles(backupDir, $"{BackupService.DefaultFileNamePrefix}*.tar.gz", SearchOption.TopDirectoryOnly)
-                .Concat(Directory.GetFiles(backupDir, $"{BackupService.DefaultFileNamePrefix}*.tar.gz{EncryptedBackupArchive.FileSuffix}", SearchOption.TopDirectoryOnly)) // spec #655: sealed archives are re-owned like plaintext ones
+            var archives = BackupService.ArchiveSearchPatterns
+                .SelectMany(pattern => Directory.GetFiles(backupDir, pattern, SearchOption.TopDirectoryOnly)) // #678: the shared patterns — sealed archives are re-owned like plaintext ones
                 .Where(a => new FileInfo(a).LinkTarget is null)
                 .ToArray();
             Array.Sort(archives, StringComparer.Ordinal);
