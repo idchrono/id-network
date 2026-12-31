@@ -217,7 +217,7 @@ describe("backups page form", () => {
         expect(createBtn().textContent).toBe("creating…");
     });
 
-    it("the restore paragraph names the concrete host command", async () => {
+    it("the restore paragraph names the concrete host command and the sealed-archive decrypt step", async () => {
         const { fetchMock } = await renderAuthed();
         armBackups(fetchMock);
         await openTab("Maintenance");
@@ -226,6 +226,9 @@ describe("backups page form", () => {
         const intro = [...document.querySelectorAll("p")].find((p) => p.textContent?.includes("Restoring"));
         expect(intro).toBeDefined();
         expect(intro!.textContent).toContain("sudo idnet-server restore <archive>.tar.gz");
+        expect(intro!.textContent).toContain(".idnetenc"); // spec #656: the sealed archive needs the passphrase decrypt step before restore
+        expect(intro!.textContent).toContain("passphrase");
+        expect(intro!.textContent).toContain("decrypted");
     });
 
     // Spec #412 — the backup dir unavailable state: GET /api/backups carries directoryProblem (the operator text of a

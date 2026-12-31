@@ -4,7 +4,7 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (Overview · Logs · Access · Maintenance), the embedded mesh node as the mesh''s built-in internet exit (always-claimed gateway role, effective on approval), SQLite logging/metrics, data-dir backups and its own self-update from GitHub Releases (it hosts no client downloads).'
 tags: [server, coordination, registry, backups, mesh-node]
 status: stable
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T14:05:00+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-31T15:15:59+00:00 }
 ---
 
 # Coordination server (`CoordinationServer`)
@@ -219,7 +219,7 @@ replace path. The Backups form
 validates interval / keep / directory **inline before the PATCH** (same bounds, operator words — the number inputs'
 min/max don't fire outside a `<form>`), a 409 "a backup is already running" from **Create now** keeps the button
 disabled (a backup *is* running) until a `running:false` payload lands, and the page intro now **names the restore
-command** (`sudo idnet-server restore <archive>.tar.gz` on the host). The
+command** (`sudo idnet-server restore <archive>.tar.gz` on the host) and the sealed-archive decrypt step. The
 2FA section's (Access page) open setup panel carries its own **Generate new QR** (re-mints through the same setup call without
 cancelling out), a failed confirm adds a stale-QR hint under the QR beside the server's verbatim line, and a failed
 status GET offers **Retry**. (The Maintenance page's downloads section of that era — its update-source copy row —
@@ -690,10 +690,12 @@ unchanged form toasts **nothing to save** without a round trip. Endpoints
   400 before anything is applied. When enabled, every new run seals (the format above) under a passphrase that rides
   **only** the create request's `passphrase` field or the **`IDNET_BACKUP_PASSPHRASE`** env seam (`BackupService`
   reads it per run, so a restarted unit picks up a rotated value; the request's field wins when both are supplied) —
-  never persisted (the setting carries only enabled + iterations), never logged, never argv. With neither supplied
-  the run refuses **before any archive or `.part` is written** (`BackupPassphraseRequiredException` → `400` on
-  create; a scheduled run logs it like any other failed run, with the #278 backoff) — an archive is never silently
-  written unencrypted while the operator opted in. The download serves the sealed bytes (`application/octet-stream`
+  never persisted (the setting carries only enabled + iterations), never logged, never argv. Scheduled runs live on
+  the env seam — its persistent setup for the service (the drop-in / environment-file shapes, with their permission
+  caution) is in [deploy-run](../guides/deploy-run.md). With neither supplied the run refuses **before any archive
+  or `.part` is written** (`BackupPassphraseRequiredException` → `400` on create; a scheduled run logs it like any
+  other failed run, with the #278 backoff) — an archive is never silently written unencrypted while the operator
+  opted in. The download serves the sealed bytes (`application/octet-stream`
   by extension). **An encrypted archive is only as recoverable as its passphrase** — a lost passphrase makes it
   unrecoverable; there is no recovery path, by design.
 - **Directory availability.** The default `<data>/backups` is always available and still created on demand;
@@ -734,7 +736,9 @@ and the name's suffix tell the formats apart so restore tooling can too. **An en
 recoverable as its passphrase** — a lost passphrase makes it unrecoverable; there is no recovery path, by design.
 Restoring an *older*
 backup is supported (it is just a newer copy of an older state). The Backups page intro names the
-command (`sudo idnet-server restore <archive>.tar.gz` with the effect spelled out) — the UI still
+command (`sudo idnet-server restore <archive>.tar.gz` with the effect spelled out) and the
+sealed-archive decrypt step (a sealed `.tar.gz.idnetenc` must be decrypted with its passphrase first —
+restore consumes the plaintext `.tar.gz`; the `restore` help names the step too) — the UI still
 does not restore, it just stops leaving the operator guessing where restoring happens. See
 [deploy-run.md](../guides/deploy-run.md).
 

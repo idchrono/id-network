@@ -101,7 +101,8 @@ public sealed class RestoreCommand
         usage: idnet-server restore <archive.tar.gz> [--data DIR] [--unit NAME] [--dry-run]
         restores a web-UI backup on this host: stops the service, keeps <data>.pre-restore-<stamp>,
         extracts the archive, restores ownership and starts the service. The archive is a full
-        credential dump — handle it as a secret.
+        credential dump — handle it as a secret. A sealed archive (.tar.gz.idnetenc) must be
+        decrypted with its passphrase first — restore consumes the plaintext .tar.gz.
         """;
 
     /// <summary>Restores the archive. Returns 0 on success, 1 on refusal/failure, 2 on usage.</summary>

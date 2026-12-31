@@ -4,7 +4,8 @@ title: Testing the suite — load invariance, hang net, meaningfulness, seeded f
 description: 'How the ten per-product test projects stay honest under load and on time: xUnit v3 executables on the VSTest path, the uniform per-test hang net over the inner TimingBudget/Wait outcome waits, the load-invariance contract every timing-sensitive test carries (the storm''s thread-pool stall class, kernel UDP tail-drops, process-wide statics), the collection lanes and load harnesses that prove it, the meaningfulness rubric, the source guards, the test-support seams and their gate tests, the seeded fuzz harness over the wire-facing parsers, the documented flake classes and the gate-run attribution handling.'
 tags: [testing, xunit, load-invariance, flakiness, fuzzing, quality, guide]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-31T12:41:58+05:00 }---
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T22:39:48+05:00 }
+---
 
 # Testing the suite
 
@@ -259,14 +260,17 @@ from real traffic shapes, not synthetic ones.
 load floor); a target that outstays it is a hang-crash, with the suite's 120 s [hang net](#the-hang-net) as the
 outer backstop. A crash minimizes — ddmin-shaped remove/zero passes under a probe cap — and the failing test
 carries the minimized input; `Reproduce` re-runs it to prove the minimal byte string is a repro, not a maybe.
+`Sweep` and `Reproduce` both take an optional per-case budget override — unset, every wait rides the production
+`PerCaseBudget`, unchanged. The hang-shape self-test rides a short one (200 ms), so the end-to-end
+Sweep→Minimize→`Reproduce` pin costs 836 ms instead of a multi-second wait per hang probe.
 
 **The case-count knob.** The default is 64 cases per target — small enough that the whole sweep family stays well
-inside the suite gate (all 26 fuzz tests measured ~1 s at the default; the project's full run 1739/1739 in 1m49s
+inside the suite gate (all 27 fuzz tests measured ~1 s at the default; the project's full run 1750/1750 in 1m41s
 against the ~2 min/project gate). `IDNET_FUZZ_CASES` scales the per-target count for a deeper extended sweep,
 deliberately out of the default gate (3000 cases measured 5 s); unset or unparseable falls back to the default —
 a typo never crashes the suite.
 
-**The suite around it** (`WireParserFuzzTests`, 26 tests): the six per-target mutation sweeps; two round-trip
+**The suite around it** (`WireParserFuzzTests`, 27 tests): the six per-target mutation sweeps; two round-trip
 theories (envelope and control framing — encode → parse → re-encode byte-identical over random valid samples); a
 parser-totality theory over six crafted junk shapes through every entry point under its own contract at once — the
 never-throwing ones plus the handshake's `CryptographicFailure`-only `Respond`/`Complete`; the DNS
@@ -274,7 +278,9 @@ label-bounds test (crafted names — an over-length label, a 200-label bomb, an 
 cycle, a lying ancount — never explode allocation or outstay the parse deadline, and parsed names and answers stay
 bounded); and the self-tests that prove the guard guards: the planted-violation idiom (the [Source
 guards](#source-guards) pairing) in both shapes — a planted `InvalidOperationException` parser goes red, a planted
-hanging parser trips the hang branch — plus the shrink step (every crash minimizes to the 3-byte `DE AD 00` repro),
+hanging parser trips the hang branch — plus the shrink step in both crash shapes (the exception crash minimizes
+to the 3-byte `DE AD 00` repro, re-confirmed by `Reproduce`; the hang crash rides the budget seam through the
+full Sweep→Minimize→`Reproduce` chain, minimizing to its 1-byte trigger and re-hanging under the same budget),
 the vacuous-run refusals (a target without a committed seed, or without a check, is a setup error — the harness
 never runs vacuously) and the knob policy.
 
@@ -347,6 +353,7 @@ without attribution.
 | Ephemeral-port reserve→bind race | The OS-assigned port is taken between the TCP reservation and the UDP bind (or an `HttpListener` bind): "Address already in use" under parallel sockets. | Bounded re-reservation retry (a fresh port per collision, capped so a genuinely exhausted range cannot loop); the original error shape still surfaces after the bound. |
 | Kernel UDP tail-drop | Both directions share the server's one UDP socket buffer (~213 KB ≈ 130 datagrams); a loaded run starves the read loops and the kernel silently tail-drops the excess inside tolerance; open-loop pacing pushes into a ~3-frame buffer; a quiet-wall-clock drain misses late frames behind a lagging writer. The server's rekey admission budget (sized for the production 5-min cadence) refuses a deliberate fast-cadence rekey. | Closed-loop pacing riding the relayed counter; lag tolerance sized to the kernel buffer (worst-case pile-up < buffer); exhaustive drain (no wall-clock quiet assumption); the `floodGuard` fixture seam sizes the admission budget to the test's cadence (every assertion stands; the budget has its own dedicated tests). |
 | Post-outcome counter increment | The counter increments AFTER the observable outcome (the relay count after the loopback delivery; the frame counter after the send's await), so a one-shot read catches the stale pre-increment value. | Outcome-based wait for the counter's increment (`>=` the expected value), then the exact-value assertion; the baseline read scoped to before the first increment lands. |
+| Sync assert races a kicked async probe | A synchronous one-shot assert catches an async probe's post-outcome value fired by the immediately preceding call: the probe completes and moves the state before the synchronous read runs, so the assert reads the post-outcome value where it assumed the pre-outcome one. The inverse of the post-outcome counter increment — that class reads the stale pre-increment value after the outcome; this one reads the pre-outcome state the outcome has already passed. | Gate the async operation until the synchronous read runs — a controllable fake/handler holding the answer back on a signal the test releases — or drop the race and observe the transition outcome-based (wait for the post-outcome state, then assert). |
 | Wall-clock window assuming on-time pacing | A presence/keepalive window, a cadence window or a deadline ε assumes the product's pacing runs on time; a storm-starved loop misses a tick inside the window, or an honest stall outlasts the reaper/presence knob and the server legitimately evicts or stales the honest member. | Windows widened to the stall class with the defect catches kept (the reaper still sweeps, the ping-stop still evicts, the deadline still fires); a separate hard backstop (a longer wait/timeout) remains the regression detector, so a raised bound is a near-deadline sanity check, not the detector; a fixed wall-time assumption becomes a wait-for-outcome (the second row, the completed handshake). |
 | Product-side drop channel | The product honestly drops frames under storm (a transient data-link-down window that drops-and-counts by design, or contention-stalled delivery): the absolute no-loss claim fails with the control plane healthy to the end, and busy-loop repro is negative (storm-specific). | Reported with instrumentation evidence; NOT fixed test-side — no honest test-side hardening preserves an absolute claim against a product drop channel. The member stays attributed as pre-existing. |
 

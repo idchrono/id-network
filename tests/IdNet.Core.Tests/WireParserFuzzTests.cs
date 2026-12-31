@@ -281,6 +281,43 @@ public class WireParserFuzzTests
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void Harness_Sweep_Minimizes_A_Hang_To_A_Small_Reproducible_Byte_String()
+    {
+        // The hang-shape path end to end (spec #666): a planted hanging parser through the full
+        // Sweep→Minimize→Reproduce chain. The seam's short per-case budget keeps every hang probe fast (the
+        // default 4 s budget would make the pin cost seconds per probe); the detection branch, the shrink
+        // step and the repro re-check are the same code the production sweeps ride.
+        var hanging = new FuzzTarget("hanging",
+        [
+            new FuzzCheck("Parse", async input =>
+            {
+                if (input.Length > 0 && input[0] == 0xDE)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(30)).ConfigureAwait(false); // never within any budget
+                }
+            }, []),
+        ]);
+
+        // The seed's first byte 0xDF is one bit flip from the hang trigger 0xDE, so case 0's exhaustive
+        // BitFlip family carries exactly one hanging mutant — [0xDE, 0xAD] — and the sweep stays fast.
+        var budget = TimeSpan.FromMilliseconds(200); // the hang self-test's short budget: the 30 s hang is far beyond it
+        var result = FuzzHarness.Sweep(hanging, [new FuzzSeed("crafted", 7, [0xDF, 0xAD])], 1, budget);
+
+        Assert.False(result.Passed, "the harness stayed green over a planted hanging parser");
+        var failure = Assert.Single(result.Failures);
+        Assert.Equal("hanging", failure.Target);
+        Assert.Contains("hang", failure.Reason, StringComparison.Ordinal);
+
+        // The shrink step's output on the hang shape: smaller than the mutant — the 1-byte trigger — and
+        // still a hang under the same budget, which is what makes it a repro and not a maybe.
+        Assert.True(failure.Minimized.Length < failure.Input.Length,
+            $"the minimized input ({Convert.ToHexString(failure.Minimized)}) did not shrink from {Convert.ToHexString(failure.Input)}");
+        Assert.Equal(new byte[] { 0xDE }, failure.Minimized);
+        Assert.True(FuzzHarness.Reproduce(hanging, failure.Minimized, budget),
+            $"the minimized input {Convert.ToHexString(failure.Minimized)} no longer reproduces the hang");
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void Sweep_Refuses_To_Run_Vacuously_Over_An_Empty_Corpus()
     {
         // A target without a committed seed is a setup error — the harness never reports "survived" over nothing.
