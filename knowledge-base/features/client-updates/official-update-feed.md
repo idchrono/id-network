@@ -4,7 +4,7 @@ title: Official update feed (GitHub Releases)
 description: 'A release is built and published by GitHub Actions: pushing a version tag builds every release platform in one pass and publishes a GitHub Release whose signed manifest.json is the OFFICIAL UPDATE FEED — the ONLY update source: every client check and the server''s own self-update check fetch it and verify it against the built-in release key (UpdateFeeds.OfficialRoot + ReleasePublicKeyHex, the signature rule fail-closed; no announcement, no per-server key). This page also holds the manifest shape and the signature format (moved here from the retired downloads-endpoint page). The manifest carries absolute releases/download URLs (DownloadArtifact.Url); tools/IdNet.ReleaseManifest signs it in CI with the IDNET_RELEASE_SIGN_KEY secret; it lists the desktop/Android clients, the OpenWrt arm64 client and the Linux x64 server, and the static GitHub install scripts under install/ + INSTALL.md read it. The repository must stay public.'
 tags: [client, server, updates, releases, ci, github-actions, security]
 status: stable
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-29T03:25:00+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-31T04:53:00+05:00 }
 ---
 
 # Purpose
@@ -150,12 +150,17 @@ from `master` — the tagged commit must lie on `origin/master`'s first-parent c
 tag on `develop` or any other commit stops the run without publishing (there is no prerelease/dev channel).
 First-parent, not ancestry: the `develop` → `master` release PR makes every `develop` commit an ancestor of `master`,
 so a plain-ancestry check would publish a `develop` tag as stable.
-`ubuntu-latest` (every platform cross-compiles from Linux via `scripts/build.sh`), `permissions: contents: write`, a
-60-minute job ceiling. Steps: checkout (full history) + tag-shape guard → channel guard → setup-dotnet from the root
+The job runs on the repository's self-hosted `idnet` fleet (`[self-hosted, linux, x64, idnet]` — every platform
+cross-compiles from Linux via `scripts/build.sh`), `permissions: contents: write`, a
+60-minute job ceiling. Steps: the runner-env pins via `GITHUB_ENV` (`TMPDIR`, `NPM_CONFIG_CACHE`,
+`IDNET_WINTUN_CACHE_DIR=$RUNNER_WORKSPACE/.cache/wintun`, `GH_CACHE_DIR=$RUNNER_WORKSPACE/.cache/gh`) → checkout
+(full history) → the pinned gh CLI install (`scripts/ensure-gh.sh` — after checkout because the script lives in the
+repo; a bad install fails the run before any build) → tag-shape guard → channel guard → setup-dotnet from the root
 `global.json` + `dotnet workload install android` → `dotnet test IdNet.slnx -c Release` — the ten per-product
 test projects under `tests/` (`TMPDIR` pinned to the runner-owned temp dir) → setup-node 24 + `npm ci` + the two
 vitest suites → `scripts/tests/run-all.sh` (the hermetic
-script harnesses: the `build.sh --release` layout, the GitHub install bootstraps, `open-firewall.sh`) → the APK release
+script harnesses: the `build.sh --release` layout, the GitHub install bootstraps, `open-firewall.sh`, the gh CLI
+install (`scripts/ensure-gh.sh`)) → the APK release
 keystore decoded from the `IDNET_ANDROID_KEYSTORE_B64` secret (unset → `::error::`, the run fails) → ONE
 `./scripts/build.sh --release --version "$TAG" --android --sign-android --out release` pass (signer pinned by the
 committed `IDNET_ANDROID_CERT_SHA256`; empty → the step fails before building) → the keystore file deleted

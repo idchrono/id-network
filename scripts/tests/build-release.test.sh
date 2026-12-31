@@ -133,8 +133,10 @@ check "openwrt: the musl arm64 build carries its canonical per-arch name, not th
 check "openwrt: the stamp carries the openwrt-arm64 key" '[[ " $(cut -d" " -f2- "$OUT/.release-stamp") " == *" openwrt-arm64 "* ]]'
 
 # ---- wintun cases (spec #320): the Windows pass, offline — a `curl` stub serves $FAKE_ZIP_SRC (or junk bytes) ------
-# The cache lives at <sandbox>/src/IdNet.Client.Windows/wintun.dll (build.sh resolves REPO_ROOT from its own copy).
-# The pins are rewritten in the sandbox copy only, with sed — build.sh has no override hook by design.
+# Two cache tiers, one per run: with IDNET_WINTUN_CACHE_DIR set (the #652 host-persistent tier the workflows pin)
+# build.sh checks <that dir>/wintun.dll and seeds it after a verified download; unset, it checks the in-tree
+# <sandbox>/src/IdNet.Client.Windows/wintun.dll (build.sh resolves REPO_ROOT from its own copy). The pins are
+# rewritten in the sandbox copy only, with sed — build.sh has no override hook by design.
 
 hash_of() { # $1 = file -> lowercase hex SHA-256 (the test's own tool; the "no hash tool" case narrows only build.sh's PATH)
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
@@ -182,10 +184,13 @@ pin_hashes() { # $1 = case number, $2 = zip sha256, $3 = dll sha256 -> rewrite b
     && mv "$f.new" "$f"
 }
 
+WIN_ENV=()   # extra env for the Windows-pass runs (IDNET_WINTUN_CACHE_DIR=... for the #652 host-cache cases) — reset per case
+
 run_win() { # $1 = case number; Windows on; $RUN_PATH overrides PATH (default: stubs first, then the host PATH)
   local n="$1"; shift
   local W="$WORK/case$n"
   env PATH="${RUN_PATH:-$W/bin:$PATH}" FAKE_LOG="$W/log" FAKE_ZIP_SRC="${FAKE_ZIP_SRC:-}" \
+    ${WIN_ENV[@]+"${WIN_ENV[@]}"} \
     "$BASH" "$W/scripts/build.sh" --no-macos --no-openwrt --no-android -r linux-x64 --version 2026.11.15.000000 --out "$W/out" "$@" \
     > "$W/stdout" 2> "$W/stderr"
   RC=$?
@@ -240,6 +245,67 @@ elif have_python; then
   check "wintun: stale cache is re-fetched — the now-verified cache is reused without a download" '[ $RC -eq 0 ] && [ "$(grep -c "fake curl" "$W/log")" -eq 1 ]'
 else
   echo "SKIP  wintun: stale cache is re-fetched (python3 not found — needed to build the fake zip)"
+fi
+
+# ---- W3b (#652): the env-pinned cache tier — a stale entry is deleted and never reused, re-fetched exactly once, ----
+# the verified re-fetch seeds the cache dir, and the next run reuses it with no download.
+if ! have_unzip; then
+  echo "SKIP  wintun: stale env cache is re-fetched (unzip not found — needed to unpack the fake zip)"
+elif have_python; then
+  make_win_sandbox
+  W="$WORK/case$CASE"
+  make_fake_zip "$W"
+  pin_hashes "$CASE" "$(hash_of "$W/wintun.zip")" "$(hash_of "$W/amd64.dll")"
+  mkdir -p "$W/cache"
+  printf 'stale unverified wintun dll\n' > "$W/cache/wintun.dll"
+  WIN_ENV=(IDNET_WINTUN_CACHE_DIR="$W/cache")
+  FAKE_ZIP_SRC="$W/wintun.zip" run_win "$CASE"
+  check "wintun: stale env cache is deleted, never reused, and re-fetched exactly once" '[ $RC -eq 0 ] && grep -q "does not match the pinned SHA-256" "$W/stderr" && [ "$(grep -c "fake curl" "$W/log")" -eq 1 ] && cmp -s "$W/amd64.dll" "$W/src/IdNet.Client.Windows/wintun.dll"'
+  check "wintun: stale env cache is re-fetched — the verified re-fetch seeds the cache dir" '[ -f "$W/cache/wintun.dll" ] && cmp -s "$W/amd64.dll" "$W/cache/wintun.dll"'
+  FAKE_ZIP_SRC="$W/wintun.zip" run_win "$CASE"
+  check "wintun: stale env cache is re-fetched — the now-verified cache is reused without a download" '[ $RC -eq 0 ] && [ "$(grep -c "fake curl" "$W/log")" -eq 1 ]'
+  WIN_ENV=()
+else
+  echo "SKIP  wintun: stale env cache is re-fetched (python3 not found — needed to build the fake zip)"
+fi
+
+# ---- W7 (#652): IDNET_WINTUN_CACHE_DIR pointing at a populated, hash-matching cache -> zero downloads, cached DLL ----
+if ! have_unzip; then
+  echo "SKIP  wintun: populated env cache fetches nothing (unzip not found — needed to unpack the fake zip)"
+elif have_python; then
+  make_win_sandbox
+  W="$WORK/case$CASE"
+  make_fake_zip "$W"
+  pin_hashes "$CASE" "$(hash_of "$W/wintun.zip")" "$(hash_of "$W/amd64.dll")"
+  mkdir -p "$W/cache"
+  cp "$W/amd64.dll" "$W/cache/wintun.dll"
+  WIN_ENV=(IDNET_WINTUN_CACHE_DIR="$W/cache")
+  FAKE_ZIP_SRC="$W/wintun.zip" run_win "$CASE"
+  check "wintun: populated env cache — zero downloads (the fake-curl log carries no fetch)" '[ $RC -eq 0 ] && ! grep -q "fake curl" "$W/log"'
+  check "wintun: populated env cache — the cached, verified DLL is installed and the Windows client published" 'cmp -s "$W/amd64.dll" "$W/src/IdNet.Client.Windows/wintun.dll" && grep -q "fake publish idnet-client-win.exe rid=win-x64" "$W/log"'
+  WIN_ENV=()
+else
+  echo "SKIP  wintun: populated env cache fetches nothing (python3 not found — needed to build the fake zip)"
+fi
+
+# ---- W8 (#652): populate-then-reuse end to end — a fresh verified download seeds the (not-yet-existing) cache dir, ----
+# and a second build run in the same sandbox fetches nothing.
+if ! have_unzip; then
+  echo "SKIP  wintun: populate-then-reuse (unzip not found — needed to unpack the fake zip)"
+elif have_python; then
+  make_win_sandbox
+  W="$WORK/case$CASE"
+  make_fake_zip "$W"
+  pin_hashes "$CASE" "$(hash_of "$W/wintun.zip")" "$(hash_of "$W/amd64.dll")"
+  WIN_ENV=(IDNET_WINTUN_CACHE_DIR="$W/cache")   # the dir does not exist yet — build.sh creates it after the download
+  FAKE_ZIP_SRC="$W/wintun.zip" run_win "$CASE"
+  check "wintun: fresh verified download seeds the cache dir with the verified DLL" '[ $RC -eq 0 ] && [ "$(grep -c "fake curl" "$W/log")" -eq 1 ] && [ -f "$W/cache/wintun.dll" ] && cmp -s "$W/amd64.dll" "$W/cache/wintun.dll"'
+  FAKE_ZIP_SRC="$W/wintun.zip" run_win "$CASE"
+  check "wintun: populate-then-reuse — the second run fetches nothing" '[ $RC -eq 0 ] && [ "$(grep -c "fake curl" "$W/log")" -eq 1 ]'
+  check "wintun: populate-then-reuse — the second run still installs the verified DLL" 'cmp -s "$W/amd64.dll" "$W/src/IdNet.Client.Windows/wintun.dll"'
+  WIN_ENV=()
+else
+  echo "SKIP  wintun: populate-then-reuse (python3 not found — needed to build the fake zip)"
 fi
 
 # ---- W4: no sha256sum and no shasum on PATH -> the fetch fails closed --------------------------------------
