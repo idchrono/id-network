@@ -4,7 +4,7 @@ title: Deploy and run
 description: 'End-to-end deployment: server install (INSTALL.md one-liner or install-service by hand), the GitHub Actions release (the official update feed — the only update source; the one-time manifest-key and APK release keystore mint), VPS hardening, client join, verification, revocation, transport and log-level choice, backups, update/rollback (the server updates itself from the web UI), and the one-time move to GitHub-only updates.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T06:41:11+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-31T13:34:30+00:00 }
 ---
 
 # Deploy and run
@@ -614,8 +614,8 @@ client would never find a new build. The move is therefore **one ordered, one-ti
    The rewritten unit runs as **root** with `ReadWritePaths=` for the binary's directory, and `--force` re-owns the
    data dir (`chown -R root:root`) before writing it, so a host that ran as `idnet` keeps reading its 0600 state; a
    backup dir configured outside the data dir (the `directory` in `<data>/backups.json`) is re-owned too, but never
-   recursively — only the dir itself and the `idnet-backup-*.tar.gz` archives directly in it (the glob is the
-   plaintext shape — sealed `….tar.gz.idnetenc` archives in an external dir are not re-owned; a known follow-up gap)
+   recursively — only the dir itself and the backup archives directly in it (the plaintext `idnet-backup-*.tar.gz`
+   shape and the sealed `….tar.gz.idnetenc` shape)
    — so backups keep writing;
    a backup dir that contains the data dir (or a filesystem root) is skipped with a note ([install and update](../features/client-updates/install-service.md#server-install--update)). From then on the
    **Server updates** card installs new releases. An old deploy command's `--dl` / `--no-dl` / `--dl-dir` are
