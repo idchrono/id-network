@@ -51,7 +51,7 @@ After m1 authenticates, the server admits the client only when **all** of these 
 1. the m1 payload parses as a `register` frame whose `NodeIdHex` = fingerprint(proven static key) and `PubKeyHex` = that key (cross-checks — the handshake already proves the key);
 2. `Network` = `default` (the only hosted network);
 3. a `clients.json` record exists for that node id, is **not revoked**, and stores that public key;
-4. the m1's TAI64N is not more than 5 min ahead of the server clock, and is either newer than the last one accepted for that node (the floor, which then advances) or an **unseen** stamp strictly inside the floor's 5-minute past window — any stamp already accepted for that node is a replay and is refused. The replay table (floor + up to 64 accepted in-window stamps, pruned at `floor − window`) is in memory, checked and advanced atomically, and shared with [rekeys](#rekey-rekey-init--rekey-ok); after a server restart it starts empty (see [security-and-limitations.md](security-and-limitations.md#residual-risks-of-the-session-layer)).
+4. the m1's TAI64N is not more than 5 min ahead of the server clock, and is either newer than the last one accepted for that node (the floor, which then advances) or an **unseen** stamp strictly inside the floor's 5-minute past window — any stamp already accepted for that node is a replay and is refused. The replay table (floor + up to 64 accepted in-window stamps, pruned at `floor − window`) is checked and advanced atomically, and shared with [rekeys](#rekey-rekey-init--rekey-ok); the reference server persists it to `<data>/replay-floor.json`, so a restart does not empty it — a crash loses only the admissions since the last flush (see [security-and-limitations.md](security-and-limitations.md#residual-risks-of-the-session-layer)).
 
 **Silent failure.** Any failure before m2 — m1 does not authenticate, the record is unknown/revoked/mismatched, a replayed or stale stamp, a foreign network or identity, no first frame within the bound — closes the TCP connection **without writing a single byte**. The reason goes only to the server's log (`tcp: <remote> node=<id8> refused silently — <reason>` / `tcp: <remote> handshake failed (…) — closing silently`). There is no `rejected` message type any more (deleted: every refusal is pre-m2 and silent). A refusal closes immediately; only a connection that sends nothing waits for the first-frame bound.
 
@@ -129,7 +129,7 @@ client → server  {"t":"rekey-init","M1":"<base64 m1>"}    m1 payload = TAI64N 
 server → client  {"t":"rekey-ok","M2":"<base64 m2>"}      m2 payload = padLen ‖ pad 0..64 (no body)
 ```
 
-The inner m1/m2 use the same pattern, prologue and Elligator2 codec as the connection handshake, without the `[len]` prefix. The server answers only when m1 authenticates, proves the **session's own** static key (a rekey cannot switch identity), the session is still the member's current one, and the stamp is newer than the last accepted for that node — or is an **unseen** stamp strictly inside its 5-minute past window: any stamp already accepted for that node (by a registration or an earlier rekey) is a replay and is refused, a stamp at or older than the window edge stays refused, and an admitted in-window stamp never rewinds the floor (same replay table, in memory — empty after a server restart). A refused rekey is logged (`rekey refused — …`) and **closes the connection**; the client then reconnects with a full handshake.
+The inner m1/m2 use the same pattern, prologue and Elligator2 codec as the connection handshake, without the `[len]` prefix. The server answers only when m1 authenticates, proves the **session's own** static key (a rekey cannot switch identity), the session is still the member's current one, and the stamp is newer than the last accepted for that node — or is an **unseen** stamp strictly inside its 5-minute past window: any stamp already accepted for that node (by a registration or an earlier rekey) is a replay and is refused, a stamp at or older than the window edge stays refused, and an admitted in-window stamp never rewinds the floor (same replay table — the reference server persists it across restarts; a crash loses only the admissions since the last flush). A refused rekey is logged (`rekey refused — …`) and **closes the connection**; the client then reconnects with a full handshake.
 
 Key switch — lossless in both directions:
 
@@ -208,17 +208,19 @@ A node configured for the **tcp** transport carries every data-plane datagram (h
 6. **Server rules on a bound link.** A node has at most one link: a new accepted link replaces (closes) the previous one. Binding clears the member's observed UDP endpoint (nothing is re-broadcast — peers never learn endpoints), so relay to it never goes to a stale UDP address. Frames open under the bound session only (no trial); a `udp-*`-keyed frame does not open. Every received frame refreshes the member's liveness. A frame whose inner `srcId` ≠ the bound node is dropped (anti-spoof); `WhoAmI` (type 6) is ignored; every other type is re-sealed for `dstId` exactly like a UDP datagram. Delivery to ANY member (whether the frame came over UDP or a link) uses that member's link when one is bound, else UDP to its observed endpoint, else the frame is dropped. The server's per-link send queue is bounded (1024 frames) and drops the OLDEST frame when full, so one stalled consumer never blocks relay to others. Member removal (leave, eviction, revoke, shutdown) and the end of the session the link is bound to close it.
 7. **Node rules.** A tcp node never sends a UDP datagram (no `WhoAmI`; its data-plane frames all ride the link). It re-opens the link after every (re)registration with the new token and the new session's link keys; a link lost while the control channel stays up is re-dialled with the same token (reference backoff 1→2→4…30 s). While the link is down, outbound frames are dropped (handshake retries and keepalives heal the session). A rekey rekeys a live link in place.
 
-## Handshake (`Noise.cs`, protocol name `"IdNet-XK-1"`) — XK-like, initiator knows responder's static from the directory
+## Handshake (`Noise.cs`, protocol name `"IdNet-XK-2"`) — XK-like, initiator knows responder's static from the directory
 
 The end-to-end peer ↔ peer session, carried inside the relay envelope (unchanged by the session layer):
 
 ```
 m1 = eA(32) || AEAD_k1(sA_pub),  k1 = HKDF-SHA256(DH(eA,sR), salt="idnet-k1", info="", len=32)   // nonce 0, AAD = eA
 m2 = eB(32) || tag,              tag = AEAD_k2(AAD=transcript, plaintext="")                        // nonce 0
-k2 = HKDF-SHA256(es||ss||ee, salt="idnet-k2", info="", len=32), es=DH(eA,sR) ss=DH(sA,sR) ee=DH(eA,eB)
-transcript = SHA-256(ASCII("IdNet-XK-1") || eA || eB || sA_pub)
+transcript = SHA-256(ASCII("IdNet-XK-2") || eA || eB || sA_pub)   // computed before k2 — its info slot commits to it
+k2 = HKDF-SHA256(es||ss||ee, salt="idnet-k2", info=transcript, len=32), es=DH(eA,sR) ss=DH(sA,sR) ee=DH(eA,eB)
 transport keys: (ka,kb) = HKDF-SHA256(k2, 64) → initiator sends ka / receives kb; responder mirrors.
 ```
+
+The transcript is committed into the transport keys: every frame of the session is keyed by the handshake that made it. A peer that has not upgraded — the older `"IdNet-XK-1"` derivation, `info=""` — establishes no session and silently drops the reply until both sides upgrade (the upgraded side still answers the version-invariant m1; the reply is rejected as unverifiable); see [crypto-and-handshake.md](crypto-and-handshake.md) and the upgrade note in [deploy-run.md](../guides/deploy-run.md).
 
 ## Transport frames (`CipherState.cs`, body of type `3`)
 
@@ -226,7 +228,7 @@ transport keys: (ka,kb) = HKDF-SHA256(k2, 64) → initiator sends ka / receives 
 
 ## Golden test vectors (fixed inputs)
 
-Session-layer vectors: see [Session vectors](#session-vectors).
+Session-layer vectors: see [Session vectors](#session-vectors). Peer-handshake vectors — the v2 derivation (transcript, `k2`, the split keys, `m1`) byte-exact, with the v1 vectors of the same inputs kept as negative tests: `tests/IdNet.Core.Tests/Vectors/HandshakeVectors.cs`, pinned by `HandshakeVectorsTests`.
 
 ```
 privA       = 4141...41 (32x 0x41, clamped by X25519 internally)
@@ -238,7 +240,7 @@ WhoAmI frame, srcId=a0..af, dstId=00..0f:
 endpoint 203.0.113.9:7443 = 00 cb007109 1d13 → hex "00cb0071091d13"
 
 transcript(eA=00..1f, eB=01..20, sA=pubA)
-  = 8389838c8fd0e79c8b98e84a1a5967e873885c4c18b58b29aa9a121d28e9a93c
+  = 86cf7a2906ccb828c22a69a898e19a961fe3fc4d77c14e7445aedddc36650ad1
 
 CipherState(key=42x32, counter 0) seal("idnet") =
   0000000000000000 || ct||tag → "000000000000000030028a4e69bbfcd0992cfae27ebf35980c5bebea4e"

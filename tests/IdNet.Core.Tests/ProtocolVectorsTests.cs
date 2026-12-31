@@ -60,7 +60,7 @@ public class ProtocolVectorsTests
             eB[i] = (byte)(i + 1);
         }
 
-        Assert.Equal("8389838c8fd0e79c8b98e84a1a5967e873885c4c18b58b29aa9a121d28e9a93c",
+        Assert.Equal("86cf7a2906ccb828c22a69a898e19a961fe3fc4d77c14e7445aedddc36650ad1",
             Convert.ToHexString(Handshake.Transcript(eA, eB, Crypto.PublicKeyFromPrivate(PrivA))).ToLowerInvariant());
     }
 

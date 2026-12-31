@@ -34,7 +34,9 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     private readonly ConcurrentDictionary<IPEndPoint, UdpSession> _udpByEndpoint = new();
     private UdpSession[] _activeUdp = [];                   // copy-on-write under _gate, newest first — the trial order
     private readonly KeyPair _serverKey;                    // the server's static X25519 key (server-key.json): the Noise IK responder key every control session authenticates against (plan per-client-keys)
-    private readonly Dictionary<string, Tai64NReplayFloor> _lastHandshakeTs = new(); // nodeIdHex -> replay table of ACCEPTED m1 stamps (in memory, guarded by _gate): the floor (newest, advances only forward) plus the stamps accepted inside its 5-min past window — an m1 not newer is dropped silently unless its stamp lies inside that window (#269) and was never accepted before (#313)
+    private readonly Dictionary<string, Tai64NReplayFloor> _lastHandshakeTs = new(); // nodeIdHex -> replay table of ACCEPTED m1 stamps (in memory, guarded by _gate): the floor (newest, advances only forward) plus the stamps accepted inside its 5-min past window — an m1 not newer is dropped silently unless its stamp lies inside that window (#269) and was never accepted before (#313). Persisted (#637) through _replayFloor when the host wires one: loaded at construction, marked dirty per admission, flushed on a throttle
+    private readonly ReplayFloorStore? _replayFloor; // #637: the replay table on disk (<data>/replay-floor.json) — null in tests and any host that keeps the table in memory only
+    private Task? _replayFlushLoop; // #637: the throttle loop's task — DisposeAsync awaits it before the final flush, so the shutdown snapshot is the last word on disk
     private readonly TimeSpan _presenceTimeout; // members silent longer than this are evicted by the reaper
     private readonly TimeProvider _time; // (#433) the clock every elapsed-time decision reads — presence freshness (the reaper), lease age and the management plane's Online flag — on MONOTONIC timestamps; wall-clock values (the Tai64N sanity checks, the displayed LastSeenUtc) through GetUtcNow(). TimeProvider.System in production; a test swaps in a provider whose wall clock it can step — the seam #318 gave the client's control link, so a server clock step can neither mass-evict a pinging fleet nor freeze the reaper.
     private readonly TcpListener _tcp;
@@ -154,6 +156,11 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
 
     /// <summary>Rekeys answered since start (tests).</summary>
     internal long RekeyCount => Interlocked.Read(ref _rekeys);
+
+    /// <summary>Test seam (#637): the replay-floor flush throttle — how often the dirty stamps hit
+    /// <c>replay-floor.json</c> while the server runs (30 s in production). Set before <see cref="Start"/>; the
+    /// clean-shutdown flush in <see cref="DisposeAsync"/> rides regardless of it.</summary>
+    internal TimeSpan ReplayFlushInterval { get; set; } = ReplayFloorStore.DefaultFlushInterval;
 
     private long _rekeys;
 
@@ -406,7 +413,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// <param name="traffic">(plan sqlite-storage-and-server-dashboard task 07) Optional per-node byte ledger tapped from both relay paths next to the AccountExitTraffic call sites — its exit subset reconciles with the Devices column while its totals cover all relayed frames. null = tap disabled (every direct-construction test + any host without metrics wiring): one volatile-null check per frame, zero added work.</param>
     /// <param name="floodGuard">(plan server-admission-hardening #213) The admission budget for the coordination ports — new connections, handshakes, rekeys, UDP trial decryptions — plus the per-source throttle for the always-on connection log lines. The gates are unconditional (spec #236 deleted the off switch); null = production defaults (home-lab-generous rates). Read once at construction.</param>
     /// <param name="time">(spec #433) The clock every elapsed-time decision reads — presence freshness (the reaper), lease age and the management plane's Online flag — through its MONOTONIC timestamps (GetTimestamp / GetElapsedTime), with wall-clock values (the Tai64N sanity checks, the displayed LastSeenUtc) through GetUtcNow(). TimeProvider.System in production; a test swaps in a provider whose wall clock it can step (HeartbeatClockTests) — the seam #318 gave the client's control link, so a server clock step can neither mass-evict a pinging fleet nor freeze the reaper.</param>
-    public CoordinationServer(HostedNetwork network, KeyPair serverKey, int tcpPort, int udpPort, Func<string, ClientEntry?> clientLookup, Action<string, string>? persistAssignedIp = null, IReadOnlyList<(string NodeIdHex, string Ip)>? assignedIps = null, TimeSpan? presenceTimeout = null, Action<string>? diag = null, Action<IPEndPoint>? endpointObserved = null, Action<LogLevel, string>? log = null, TimeSpan? firstFrameTimeout = null, TrafficLedger? traffic = null, FloodGuardOptions? floodGuard = null, TimeProvider? time = null)
+    /// <param name="replayFloor">(spec #637) The persisted handshake replay floor (<c>&lt;data&gt;/replay-floor.json</c>): loaded here — before the control port accepts — and seeded into the replay tables, so a restart no longer reopens the replay window; admissions mark nodes dirty and a throttled loop (plus the clean-shutdown flush) writes them back. Self-heal: a corrupt file was already quarantined by <see cref="ReplayFloorStore.Open"/> and is Warned once through <paramref name="log"/>. null = the table stays in memory only (every pre-feature test + a host without the wiring).</param>
+    public CoordinationServer(HostedNetwork network, KeyPair serverKey, int tcpPort, int udpPort, Func<string, ClientEntry?> clientLookup, Action<string, string>? persistAssignedIp = null, IReadOnlyList<(string NodeIdHex, string Ip)>? assignedIps = null, TimeSpan? presenceTimeout = null, Action<string>? diag = null, Action<IPEndPoint>? endpointObserved = null, Action<LogLevel, string>? log = null, TimeSpan? firstFrameTimeout = null, TrafficLedger? traffic = null, FloodGuardOptions? floodGuard = null, TimeProvider? time = null, ReplayFloorStore? replayFloor = null)
     {
         if (!NetworkInfo.IsSafeLabel(network.Id))
         {
@@ -424,6 +432,16 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         _time = time ?? TimeProvider.System; // (#433) the monotonic-liveness seam — production keeps the system clock
         _flood = new FloodGuard(floodGuard ?? new FloodGuardOptions());
         _net = new Net(network);
+        _replayFloor = replayFloor;
+        if (_replayFloor is not null)
+        {
+            _replayFloor.Seed(_lastHandshakeTs); // #637: the persisted tables are the floor the first handshake consults — admission treats them exactly as the in-memory ones
+            if (_replayFloor.RecoveredFromCorruptFile)
+            {
+                Log(LogLevel.Warn, $"replay floor store '{_replayFloor.Path}' was unreadable or corrupt — quarantined to '{_replayFloor.Path}.corrupt', starting with an empty table"); // #637: one Warn naming the class, the self-heal stance — never a startup refusal
+            }
+        }
+
         if (assignedIps is not null)
         {
             foreach (var (_, ip) in assignedIps)
@@ -462,6 +480,42 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         {
             _ = StatsLoopAsync(_cts.Token); // periodic UDP visibility when diagnostics are on
         }
+
+        if (_replayFloor is not null)
+        {
+            _replayFlushLoop = ReplayFlushLoopAsync(_cts.Token); // #637: the dirty stamps ride to disk on the throttle — never per admission; tracked so DisposeAsync can await it
+        }
+    }
+
+    /// <summary>#637: the replay-floor flush loop — every <see cref="ReplayFlushInterval"/> (30 s default, a test
+    /// seam), one pass over the dirty marks. The write itself is the store's: the whole document from the live
+    /// tables, or nothing when no node is dirty.</summary>
+    private async Task ReplayFlushLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try { await Task.Delay(ReplayFlushInterval, ct).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
+            FlushReplayFloor();
+        }
+    }
+
+    /// <summary>One flush pass: serialize the dirty replay tables under the registry gate (they are not
+    /// thread-safe), then write the snapshot OUTSIDE it — a slow disk stalls neither admission nor the relay (the
+    /// #432 stance). No-op without a store — the in-memory-only posture every pre-feature host and test keeps.</summary>
+    private void FlushReplayFloor()
+    {
+        if (_replayFloor is null)
+        {
+            return;
+        }
+
+        string? snapshot;
+        lock (_gate)
+        {
+            snapshot = _replayFloor.SnapshotIfDirty(_lastHandshakeTs);
+        }
+
+        _replayFloor.WriteSnapshot(snapshot);
     }
 
     private async Task StatsLoopAsync(CancellationToken ct)
@@ -821,6 +875,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                         _lastHandshakeTs[keyNodeId] = new Tai64NReplayFloor(incoming.Timestamp); // the node's first accepted stamp; TryAdmit advanced an existing table (#269: the floor never rewinds; #313: an accepted stamp is never admitted again)
                     }
 
+                    _replayFloor?.MarkDirty(keyNodeId); // #637: the admission owes the next flush a write — the disk is never touched on the handshake path
+
                     recordApproved = _clientLookup(keyNodeId)!.ApprovedGateway; // #213: read the approval in the SAME lock that just validated the record
                 }
             }
@@ -1015,6 +1071,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                     {
                         _lastHandshakeTs[member.NodeIdHex] = new Tai64NReplayFloor(responder!.Timestamp); // the node's first accepted stamp; TryAdmit advanced an existing table (#269: the floor never rewinds; #313: an accepted stamp is never admitted again)
                     }
+
+                    _replayFloor?.MarkDirty(member.NodeIdHex); // #637: the rekey admission owes the next flush a write, exactly like the handshake's
 
                     udp = current;
                 }
@@ -1830,6 +1888,20 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     {
         await _cts.CancelAsync();
         _tcp.Stop();
+
+        // #637: await the throttle loop first — it exits promptly under cancellation (its delay throws, or the pass
+        // in flight finishes) — so the shutdown flush below is truly the LAST word on disk: no older tick snapshot
+        // can land after it. (Deliberately before the member closes below: flushing after them risks a hang that
+        // TimeoutStopSec's SIGKILL would turn into flushing nothing.)
+        if (_replayFlushLoop is { } flushLoop)
+        {
+            try { await flushLoop; } catch (Exception) { /* a flush failure must not strand the rest of the shutdown */ }
+        }
+
+        // #637: the clean shutdown flush. Admissions still in flight between this flush and the member closes below
+        // mark dirty too late: they ride the documented crash-window residual (lost to a later crash), exactly like
+        // an un-flushed tick — the window does not fully close at the exit.
+        FlushReplayFloor();
 
         // Close live control connections so nodes observe EOF immediately and reconnect elsewhere instead of waiting out a dead link.
         List<Member> members;

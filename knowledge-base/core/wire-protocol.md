@@ -50,6 +50,8 @@ The envelope and the session seal over it are **family-agnostic**: the `Data` bo
 | 6 | `WhoAmI` | node → server | empty | handled by the *server* only |
 | 7 | `WhoAmIResp` | server → node | observed endpoint (`EncodeEndpoint`) | ignored by the node (informational) |
 
+The `HsInit`/`HsReply`/`Data` bodies carry the two peers' own end-to-end XK-like session (protocol name `IdNet-XK-2`): its transport keys commit to the handshake transcript, so every `Data` frame is keyed by the handshake that made it — and a peer that has not upgraded establishes no session and silently drops the reply until both sides do: the upgraded side still answers the version-invariant m1, but the reply is rejected as unverifiable ([crypto-and-handshake.md](crypto-and-handshake.md)).
+
 ### Keepalive & stale-session recovery
 
 A periodic sweep (every `Options.KeepaliveInterval`, default **20 s**) keeps idle sessions (and the node's NAT binding toward the server) warm and heals dead sessions:
@@ -148,10 +150,11 @@ with zero bytes written, the same silent-refusal shape as a wrong key ([server.m
 proves its static key (the server-minted node key) to the server key it dialled; the server then requires, in order:
 a parseable `register` naming that key, `Network` = `default`, a `clients.json` record for fingerprint(key) that exists,
 is not revoked and stores that pubkey, and a TAI64N stamp newer than the last one accepted for that node (replay
-protection; in memory; an **unseen** stamp strictly inside the 5-minute past window is admitted without ever rewinding
+protection; the table persists across restarts; an **unseen** stamp strictly inside the 5-minute past window is admitted without ever rewinding
 the floor — any stamp already accepted for that node, at registration or rekey, is a replay and is refused; the
-remaining residuals are the one after a server restart, when the in-memory table starts empty, and an m1 the server
-never received (lost in transit), which an observer who recorded it can replay once inside the window —
+remaining residuals are an m1 the server never received (lost in transit), which an observer who recorded it can
+replay once inside the window, and — on a crash — the stamps accepted since the last flush, which the persisted
+table lost and an observer can replay once —
 [security-and-limitations.md](security-and-limitations.md#residual-risks-of-the-session-layer)).
 Any failure closes the connection without writing a byte — a prober learns nothing, not even
 that the port speaks idnet. The client maps "EOF right after m1" to one clear error ("the server did not accept the

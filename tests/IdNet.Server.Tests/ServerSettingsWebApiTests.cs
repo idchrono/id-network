@@ -341,6 +341,7 @@ public class ServerSettingsWebApiTests : IAsyncLifetime
         foreach (var (method, path) in new[]
                  {
                      (HttpMethod.Get, "/api/settings/bind"), (HttpMethod.Put, "/api/settings/bind"),
+                     (HttpMethod.Get, "/api/settings/tls"), (HttpMethod.Put, "/api/settings/tls"),
                      (HttpMethod.Get, "/api/settings/trust-proxy"), (HttpMethod.Put, "/api/settings/trust-proxy"),
                      (HttpMethod.Get, "/api/settings/public-ip"), (HttpMethod.Put, "/api/settings/public-ip"),
                  })
