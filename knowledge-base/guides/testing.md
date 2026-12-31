@@ -1,11 +1,10 @@
 ---
 type: Guide
-title: Testing the suite — load invariance, hang net, meaningfulness and gate-run attribution
-description: 'How the ten per-product test projects stay honest under load and on time: xUnit v3 executables on the VSTest path, the uniform per-test hang net over the inner TimingBudget/Wait outcome waits, the load-invariance contract every timing-sensitive test carries (the storm''s thread-pool stall class, kernel UDP tail-drops, process-wide statics), the collection lanes and load harnesses that prove it, the meaningfulness rubric, the source guards, the test-support seams and their gate tests, the documented flake classes and the gate-run attribution handling.'
-tags: [testing, xunit, load-invariance, flakiness, quality, guide]
+title: Testing the suite — load invariance, hang net, meaningfulness, seeded fuzz and gate-run attribution
+description: 'How the ten per-product test projects stay honest under load and on time: xUnit v3 executables on the VSTest path, the uniform per-test hang net over the inner TimingBudget/Wait outcome waits, the load-invariance contract every timing-sensitive test carries (the storm''s thread-pool stall class, kernel UDP tail-drops, process-wide statics), the collection lanes and load harnesses that prove it, the meaningfulness rubric, the source guards, the test-support seams and their gate tests, the seeded fuzz harness over the wire-facing parsers, the documented flake classes and the gate-run attribution handling.'
+tags: [testing, xunit, load-invariance, flakiness, fuzzing, quality, guide]
 status: stable
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T11:40:00+05:00 }
----
+generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-31T12:41:58+05:00 }---
 
 # Testing the suite
 
@@ -15,7 +14,8 @@ The .NET suite is ten per-product test projects under `tests/` — one per produ
 (`tests/Directory.Build.props`) and the shared test sources of [tests/Testing](../../tests/Testing/),
 Compile-linked into the projects that use them (plain sources, never a helper assembly). This guide is the
 suite's contract: the two timeout layers, the [meaningfulness rubric](../glossary.md) every test is judged
-against, the source guards that keep both from regressing, and the load-invariance contract — the expectation
+against, the source guards that keep both from regressing, the [seeded fuzz harness](#the-seeded-fuzz-harness)
+that fuzzes the wire-facing parsers, and the load-invariance contract — the expectation
 every timing-sensitive test carries under parallel load, the collection lanes that serialize the process-wide
 statics, the load harnesses that prove the contract under contention, the flake classes a transient failure is
 attributed to, and the gate-run attribution handling that keeps a future run from re-litigating a settled cause.
@@ -216,6 +216,68 @@ seams replaced is pinned in both directions by `TestProjectBoundaryGuard`: `IdNe
 `InternalsVisibleTo` set is exactly `{IdNet.Core.Tests}` — a re-grant, a new grant or a removal is a visible
 red test rather than a silent csproj edit.
 
+## The seeded fuzz harness
+
+The wire-facing parsers take untrusted bytes, so the suite carries a seeded, in-repo fuzz harness over them —
+`FuzzHarness` in [tests/Testing](../../tests/Testing/), Compile-linked together with its committed seed corpus
+and per-target contracts (`FuzzWireTargets`) into `IdNet.Core.Tests` on the shared-sources pattern. No libFuzzer,
+no new dependency: the seeded engine covers the input space a fuzzer would, and every failure stays an ordinary
+xUnit test.
+
+**Determinism first.** The committed seed plus the case index fully determine each mutant (a seeded `Random` —
+never wall-clock, never thread-id), so a failure reproduces exactly from the seed alone — no run log, no corpus
+file, no environment. `The_Sweep_Is_Deterministic_From_The_Committed_Seeds` pins it over the whole target set.
+
+**The engine.** One case rotates through five mutation strategies (`MutationKind`): bit flips, truncations,
+extensions, replacements and field swaps. Seeds up to 16 bytes get the exhaustive BitFlip and Truncate families
+— every bit position flipped, every truncation length 0..n — so the default budget covers the whole bit-flip
+and truncation space of a small seed; every other strategy, and every strategy over longer seeds, gets one
+seeded random mutant per case.
+
+**The contract per target.** Each entry point declares the exception set its contract permits; any other exception
+type — or an invariant the target's own assertions break (`FuzzInvariantViolation`: `Wire.TryParse` surfacing an
+undefined `UdpType`, the allocation-free `IpV4.TryFlow` allocating) — is a crash. The six targets
+(`FuzzWireTargets`):
+
+| Target | Entry points | Contract |
+|---|---|---|
+| wire | `Wire.TryParse` | never throws; never surfaces an undefined `UdpType` |
+| control-framing | `ControlFraming.ReadAsync` / `.Deserialize` | `InvalidDataException` (the bad-length refusal) only; `Deserialize` never throws |
+| data-link-framing | `DataLinkFraming.ReadAsync` / `.ReadOpeningAsync` / `.WriteAsync` | `InvalidDataException` on read, `ArgumentOutOfRangeException` on the write length gate; `ReadOpeningAsync` never throws |
+| ipv4 | `UdpOverIpv4.TryParse` / `IpV4.TryFlow` | never throw; `TryFlow` stays allocation-free |
+| dns | `DnsWire.TryParseQuery` / `.TryParseResponse` | never throw — a malformed datagram is a false return |
+| handshake | `Handshake.Respond` / `.Complete` | `CryptographicFailure` only (the forged-input contract) |
+
+The seeds are valid samples drawn from the existing goldens and vectors and the product's own builders — the
+handshake from `HandshakeVectors`' house golden identity, the control frames from the message shapes
+`ControlFrameGoldenTests` pins, the wire, DNS and UDP packets from `Wire.Encode`, `DnsWire.Build*` and
+`UdpOverIpv4.Build` — while the data-link frames and the IPv4 flow packets are built by the test-side helpers in
+`FuzzWireTargets`, which replicate those wire shapes rather than call a product builder — so every sweep starts
+from real traffic shapes, not synthetic ones.
+
+**Hangs and minimization.** Every case rides a `TimingBudget`-shaped per-case budget (100 poll beats plus the
+load floor); a target that outstays it is a hang-crash, with the suite's 120 s [hang net](#the-hang-net) as the
+outer backstop. A crash minimizes — ddmin-shaped remove/zero passes under a probe cap — and the failing test
+carries the minimized input; `Reproduce` re-runs it to prove the minimal byte string is a repro, not a maybe.
+
+**The case-count knob.** The default is 64 cases per target — small enough that the whole sweep family stays well
+inside the suite gate (all 26 fuzz tests measured ~1 s at the default; the project's full run 1739/1739 in 1m49s
+against the ~2 min/project gate). `IDNET_FUZZ_CASES` scales the per-target count for a deeper extended sweep,
+deliberately out of the default gate (3000 cases measured 5 s); unset or unparseable falls back to the default —
+a typo never crashes the suite.
+
+**The suite around it** (`WireParserFuzzTests`, 26 tests): the six per-target mutation sweeps; two round-trip
+theories (envelope and control framing — encode → parse → re-encode byte-identical over random valid samples); a
+parser-totality theory over six crafted junk shapes through every entry point under its own contract at once — the
+never-throwing ones plus the handshake's `CryptographicFailure`-only `Respond`/`Complete`; the DNS
+label-bounds test (crafted names — an over-length label, a 200-label bomb, an embedded NUL, a compression-pointer
+cycle, a lying ancount — never explode allocation or outstay the parse deadline, and parsed names and answers stay
+bounded); and the self-tests that prove the guard guards: the planted-violation idiom (the [Source
+guards](#source-guards) pairing) in both shapes — a planted `InvalidOperationException` parser goes red, a planted
+hanging parser trips the hang branch — plus the shrink step (every crash minimizes to the 3-byte `DE AD 00` repro),
+the vacuous-run refusals (a target without a committed seed, or without a check, is a setup error — the harness
+never runs vacuously) and the knob policy.
+
 ## The load harnesses
 
 Two harnesses prove the contract under contention; neither is hermetic and neither is part of `run-all.sh` —
@@ -293,6 +355,7 @@ without attribution.
 ```bash
 dotnet test tests/IdNet.Core.Tests -c Release   # one project
 dotnet test IdNet.slnx -c Release               # the whole suite
+IDNET_FUZZ_CASES=3000 dotnet test tests/IdNet.Core.Tests --filter WireParserFuzzTests   # the extended fuzz sweep (out of the gate)
 bash scripts/tests/load-verify.sh               # the timing families under busy-loop load
 bash scripts/tests/storm-verify.sh              # the whole project under storm load (busy-loop burners + full-suite parallelism)
 ```
