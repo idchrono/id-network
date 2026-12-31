@@ -20,6 +20,7 @@ public sealed class DirectEndpointRoutes : IDisposable
     private readonly IClientPlatform _platform;
     private readonly string _statePath;
     private readonly Action<string> _diag;
+    private readonly RouteInstallDispatcher _installs; // #645: the dedicated route-install thread — the blocking platform adds never ride the reporting (pool) thread
 
     private readonly object _gate = new();
     private readonly Dictionary<string, HashSet<IPAddress>> _byPeer = new(); // attribution: WHICH peer asked for each route
@@ -31,14 +32,21 @@ public sealed class DirectEndpointRoutes : IDisposable
         _platform = platform;
         _statePath = statePath;
         _diag = diag;
+        _installs = new RouteInstallDispatcher("idnet-lan-direct-routes", TimeSpan.FromMilliseconds(RouteInstallDispatcher.DefaultCoalesceMilliseconds),
+            e => _diag($"a route-install pass failed: {e.Message}"));
     }
 
     /// <summary>What is installed right now (tests, status).</summary>
     public IReadOnlyList<IPAddress> Applied { get { lock (_gate) { return [.. _applied]; } } }
 
     /// <summary>The node reports one peer's ACTIVE direct endpoints (on-link candidates / pin) — an empty list means the
-    /// peer is gone or moved off-link. Idempotent: an unchanged set touches nothing; a changed one converges the union.</summary>
+    /// peer is gone or moved off-link. Idempotent: an unchanged set touches nothing; a changed one converges the union.
+    /// #645: the convergence runs on this owner's dedicated route-install thread and this call waits for it — the
+    /// blocking platform adds never occupy the reporting thread.</summary>
     public void SetEndpoints(string nodeIdHex, IReadOnlyList<IPAddress> endpoints)
+        => _installs.Run(() => SetEndpointsLocked(nodeIdHex, endpoints));
+
+    private void SetEndpointsLocked(string nodeIdHex, IReadOnlyList<IPAddress> endpoints)
     {
         lock (_gate)
         {
@@ -66,8 +74,11 @@ public sealed class DirectEndpointRoutes : IDisposable
         }
     }
 
-    /// <summary>Retry the pending adds (route setup may have completed after a first report arrived too early).</summary>
-    public void Apply()
+    /// <summary>Retry the pending adds (route setup may have completed after a first report arrived too early).
+    /// #645: runs on the dedicated route-install thread; this call waits for it.</summary>
+    public void Apply() => _installs.Run(ApplyConverge);
+
+    private void ApplyConverge()
     {
         lock (_gate)
         {
@@ -204,6 +215,8 @@ public sealed class DirectEndpointRoutes : IDisposable
     /// <summary>Session end: remove every route this owner installed (best effort) and drop the state file.</summary>
     public void Dispose()
     {
+        _installs.Stop(); // #645: the dedicated install thread ends after the queue drains — before the teardown below, so an in-flight pass finishes and no later pass re-adds
+
         lock (_gate)
         {
             if (_disposed)

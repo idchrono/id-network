@@ -18,13 +18,44 @@ public sealed class LocalExitRouterTests : IDisposable
     private static readonly IPAddress RuIp = IPAddress.Parse("198.51.100.7");   // example.ru → local rule
     private static readonly IPAddress MailIp = IPAddress.Parse("203.0.113.42");  // mail.example.com → real-node rule
 
-    /// <summary>Records every kernel-touching call; can be told to fail adds for chosen IPs (once, or always).</summary>
+    /// <summary>Records every kernel-touching call; can be told to fail adds for chosen IPs (once, or always).
+    /// #645: the router's installs run on its DEDICATED route-install thread — the call list is locked so the test
+    /// thread can poll it while a pass runs, and the add paths count the installs that ran on a pool thread (the
+    /// starvation flood test's pin: zero — every install rides the dedicated thread).</summary>
     private sealed class FakePlatform : IClientPlatform
     {
-        public readonly List<string> Calls = [];
+        private readonly object _callsGate = new();
+        private readonly List<string> _calls = [];
+        private int _poolThreadInstalls;
         public HashSet<IPAddress>? FailAddsFor; // ips whose Add* throws while set — removed after one attempt (the retry path)
 
-        private void Log(string what, IPAddress? ip = null) => Calls.Add(ip is null ? what : $"{what} {ip}");
+        /// <summary>#645 starvation test: every add attempt waits on this gate first (held) — the in-flight window
+        /// the test posts its pool probe into, then releases. Null = installs run straight through.</summary>
+        public ManualResetEventSlim? InstallGate;
+
+        /// <summary>Add attempts started (Interlocked — parked ones included): "an install is genuinely in flight".</summary>
+        public int InstallAttempts;
+
+        /// <summary>Every recorded call, in order — a fresh snapshot per read, safe to enumerate off the install thread.</summary>
+        public List<string> Calls { get { lock (_callsGate) { return [.. _calls]; } } }
+
+        /// <summary>How many install attempts ran on a THREAD-POOL thread — #645's pin: zero.</summary>
+        public int PoolThreadInstalls => Volatile.Read(ref _poolThreadInstalls);
+
+        private void Log(string what, IPAddress? ip = null)
+        {
+            var entry = ip is null ? what : $"{what} {ip}";
+            lock (_callsGate) { _calls.Add(entry); }
+        }
+
+        /// <summary>Every add path rides through here: counts the attempt, pins the thread it ran on (#645), and
+        /// parks on the test's gate while the starvation test holds the install in flight.</summary>
+        private void NoteInstall()
+        {
+            Interlocked.Increment(ref InstallAttempts);
+            if (Thread.CurrentThread.IsThreadPoolThread) { Interlocked.Increment(ref _poolThreadInstalls); }
+            InstallGate?.Wait();
+        }
 
         public string Name => "fake";
         public ITun CreateTun() => throw new NotSupportedException(); // this test never connects a tunnel — only the routing surface matters
@@ -54,13 +85,13 @@ public sealed class LocalExitRouterTests : IDisposable
             throw new Exception($"simulated kernel failure for {ip}");
         }
 
-        public void AddDirectRoute(IPAddress destination) { if (ShouldFail(destination, "add-direct")) { return; } Log("add-direct", destination); }
-        public void AddTunnelRoute(IPAddress destination) { if (ShouldFail(destination, "add-tunnel")) { return; } Log("add-tunnel", destination); }
+        public void AddDirectRoute(IPAddress destination) { NoteInstall(); if (ShouldFail(destination, "add-direct")) { return; } Log("add-direct", destination); }
+        public void AddTunnelRoute(IPAddress destination) { NoteInstall(); if (ShouldFail(destination, "add-tunnel")) { return; } Log("add-tunnel", destination); }
         public void RemoveDirectRoute(IPAddress destination) => Log("remove-direct", destination); // best effort by contract — never throws here either
         public void RemoveTunnelRoute(IPAddress destination) => Log("remove-tunnel", destination);
-        public void AddTunnelPrefixRoute(string cidr) => Calls.Add($"add-tunnel-prefix {cidr}");   // issue #622: the ip-row prefix rule — recorded like the /32 sets
-        public void RemoveTunnelPrefixRoute(string cidr) => Calls.Add($"remove-tunnel-prefix {cidr}");
-        public void AddCarveAllow(IPAddress destination) => Log("add-carve", destination);   // spec #373: the guard allow rides with the direct route — recorded to pin the pairing
+        public void AddTunnelPrefixRoute(string cidr) { NoteInstall(); lock (_callsGate) { _calls.Add($"add-tunnel-prefix {cidr}"); } }   // issue #622: the ip-row prefix rule — recorded like the /32 sets
+        public void RemoveTunnelPrefixRoute(string cidr) { lock (_callsGate) { _calls.Add($"remove-tunnel-prefix {cidr}"); } }
+        public void AddCarveAllow(IPAddress destination) { NoteInstall(); Log("add-carve", destination); }   // spec #373: the guard allow rides with the direct route — recorded to pin the pairing
         public void RemoveCarveAllow(IPAddress destination) => Log("remove-carve", destination);
         public void CleanupRouting() { }
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) { Log("install-self-update"); return Task.FromResult<string?>(null); } // plan client-auto-update: present for the interface — this test never installs anything
@@ -276,7 +307,7 @@ public sealed class LocalExitRouterTests : IDisposable
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
-    public void A_Failed_Add_Stays_Out_Of_Applied_And_Retries_On_The_Next_Change()
+    public async Task A_Failed_Add_Stays_Out_Of_Applied_And_Retries_On_The_Next_Change()
     {
         var p = new FakePlatform();
         using var map = new IpDomainMap();
@@ -289,21 +320,21 @@ public sealed class LocalExitRouterTests : IDisposable
         r.Apply();
         Assert.DoesNotContain("add-tunnel 203.0.113.42", p.Calls); // ...so it is NOT counted as applied...
         Assert.Single(diags);                                      // ...and the refusal was diagnosed, not swallowed silently
-        map.Record("mail.example.com", [MailIp], 60);              // the next observation change re-derives and retries
+        map.Record("mail.example.com", [MailIp], 60);              // the next observation change re-derives and retries — via the dedicated thread's coalesced pass (#645)
 
-        Assert.Contains("add-tunnel 203.0.113.42", p.Calls);       // ...and this time it lands (the failure was one-shot)
+        await Wait.UntilAsync(() => p.Calls.Contains("add-tunnel 203.0.113.42"), TimingBudget.Beat(500)); // ...and this time it lands (the failure was one-shot)
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
-    public void An_Expired_Mapping_Removes_Its_Route_Again()
+    public async Task An_Expired_Mapping_Removes_Its_Route_Again()
     {
         var p = new FakePlatform();
         using var map = new IpDomainMap(minTtlSeconds: 1, maxTtlSeconds: 2); // a one-second floor so the test can age entries out fast
 
         using var r = new LocalExitRouter(p, () => Policy(Gateway.Local, ("^mail\\.", "gw-mail")), map, () => null, _ => { }, _statePath, initialLocalMode: true, connectDefault: Gateway.Local, graceSeconds: 0);
         // ^ grace 0: this test pins the no-grace behavior — spec #373's grace window has its own tests below
-        map.Record("mail.example.com", [MailIp], 1); // clamped to the one-second floor → carved into the tunnel...
-        Assert.Contains("add-tunnel 203.0.113.42", p.Calls);
+        map.Record("mail.example.com", [MailIp], 1); // clamped to the one-second floor → carved into the tunnel (via the Changed signal → the dedicated thread's coalesced pass, #645)…
+        await Wait.UntilAsync(() => p.Calls.Contains("add-tunnel 203.0.113.42"), TimingBudget.Beat(500));
 
         Thread.Sleep(1_150); // ...until its only name expires — a dead mapping must not keep steering traffic
         r.Apply();           // re-derive: no live mapping → the route goes away again
@@ -311,17 +342,17 @@ public sealed class LocalExitRouterTests : IDisposable
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
-    public void The_Changed_Event_Drives_Apply_Without_A_Call()
+    public async Task The_Changed_Event_Drives_Apply_Without_A_Call()
     {
+        // No explicit Apply at all: the router subscribes to the map in its constructor, so a resolver answer is enough.
         var p = new FakePlatform();
         using var map = new IpDomainMap();
 
-        // No explicit Apply at all: the router subscribes to the map in its constructor, so a resolver answer is enough.
         using var r = new LocalExitRouter(p, () => Policy(Gateway.Local, ("^mail\\.", "gw-mail")), map, () => null, _ => { }, _statePath, initialLocalMode: true, connectDefault: Gateway.Local);
         Assert.Empty(p.Calls); // nothing observed yet — the kernel must stay untouched
 
-        map.Record("mail.example.com", [MailIp], 60); // fires Changed synchronously on this thread → Apply runs inline
-        Assert.Contains("add-tunnel 203.0.113.42", p.Calls);
+        map.Record("mail.example.com", [MailIp], 60); // fires Changed → the router SIGNALS its dedicated install thread (#645) — the pass runs THERE, coalesced within the window; never inline on the answer's thread
+        await Wait.UntilAsync(() => p.Calls.Contains("add-tunnel 203.0.113.42"), TimingBudget.Beat(500)); // the coalesced pass landed the route
     }
 
     // ---- spec #373: the carve-out allow + the grace window --------------------------------------------------
@@ -344,7 +375,7 @@ public sealed class LocalExitRouterTests : IDisposable
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
-    public void AppliedDirect_Exposes_The_Live_Direct_Set_Including_Grace_Retained_Departures()
+    public async Task AppliedDirect_Exposes_The_Live_Direct_Set_Including_Grace_Retained_Departures()
     {
         // Spec #373: the leak guard's arm/refresh re-syncs the platform's carve-out surface from the router's applied
         // DIRECT set — so that set must be readable, must include grace-retained departures (they are kernel state
@@ -355,7 +386,8 @@ public sealed class LocalExitRouterTests : IDisposable
         using var r = new LocalExitRouter(p, () => Policy("gw-1", ("example\\.ru$", Gateway.Local)), map, () => null, _ => { }, _statePath, initialLocalMode: false, graceSeconds: 60);
         Assert.Empty(r.AppliedDirect); // nothing applied yet
 
-        map.Record("example.ru", [RuIp], 1); // → direct carve-out with its allow (Changed fires inline)…
+        map.Record("example.ru", [RuIp], 1); // → direct carve-out with its allow (Changed fires → the router signals; the dedicated thread's coalesced pass installs it, #645)…
+        await Wait.UntilAsync(() => r.AppliedDirect.Contains(RuIp), TimingBudget.Beat(500));
         Assert.Equal([RuIp], r.AppliedDirect); // …and the applied set carries exactly that destination
 
         Thread.Sleep(1_150); // the mapping expires (one-second floor)…
@@ -371,15 +403,15 @@ public sealed class LocalExitRouterTests : IDisposable
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
-    public void An_Expired_Carve_Out_Outlives_Its_Mapping_For_The_Grace_Window()
+    public async Task An_Expired_Carve_Out_Outlives_Its_Mapping_For_The_Grace_Window()
     {
         var p = new FakePlatform();
         using var map = new IpDomainMap(minTtlSeconds: 1, maxTtlSeconds: 2);
 
         using var r = new LocalExitRouter(p, () => Policy("gw-1", ("example\\.ru$", Gateway.Local)), map, () => null, _ => { }, _statePath, initialLocalMode: false, graceSeconds: 60);
-        map.Record("example.ru", [RuIp], 1); // → direct carve-out with its allow (Changed fires inline)…
-        Assert.Contains("add-direct 198.51.100.7", p.Calls);
-        Assert.Contains("add-carve 198.51.100.7", p.Calls);
+        map.Record("example.ru", [RuIp], 1); // → direct carve-out with its allow (Changed fires → the router signals; the dedicated thread's coalesced pass installs it, #645)…
+        await Wait.UntilAsync(() => p.Calls.Contains("add-direct 198.51.100.7"), TimingBudget.Beat(500));
+        Assert.Contains("add-carve 198.51.100.7", p.Calls); // the allow rides FIRST — by the time the route landed it is in the list too
 
         Thread.Sleep(1_150); // the mapping expires (one-second floor)...
         r.Apply();           // ...and the router re-derives WITHIN the grace window...
@@ -446,28 +478,28 @@ public sealed class LocalExitRouterTests : IDisposable
         using var map = new IpDomainMap(minTtlSeconds: 1, maxTtlSeconds: 2);
 
         using var r = new LocalExitRouter(p, () => Policy("gw-1", ("example\\.ru$", Gateway.Local)), map, () => null, _ => { }, _statePath, initialLocalMode: false, graceSeconds: 2);
-        map.Record("example.ru", [RuIp], 1); // installed via the Changed event…
-        Assert.Contains("add-direct 198.51.100.7", p.Calls);
+        map.Record("example.ru", [RuIp], 1); // installed via the Changed signal → the dedicated thread's coalesced pass (#645)…
+        await Wait.UntilAsync(() => p.Calls.Contains("add-direct 198.51.100.7"), TimingBudget.Beat(500));
         Thread.Sleep(1_150); // …the mapping's TTL runs out…
         r.Apply();           // …and the sweep's Changed (here: this explicit apply) registers the departure — route stays, deadline = now + 2s
         Assert.DoesNotContain("remove-direct", string.Join("\n", p.Calls));
 
-        await Wait.UntilAsync(() => p.Calls.Contains("remove-direct 198.51.100.7"), TimingBudget.Beat(130)); // NO further map event — wait for the router's own timer to fire the removal at the deadline (the old 2.6 s sleep)
+        await Wait.UntilAsync(() => p.Calls.Contains("remove-direct 198.51.100.7"), TimingBudget.Beat(130)); // NO further map event — wait for the router's own timer to SIGNAL the install thread, which fires the removal at the deadline (#645; the old 2.6 s sleep)
         Assert.Contains("remove-direct 198.51.100.7", p.Calls);
         Assert.Contains("remove-carve 198.51.100.7", p.Calls);
         Assert.False(r.HasDirectRoute(RuIp));
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
-    public void With_No_Grace_An_Expired_Carve_Out_Goes_In_The_Same_Pass()
+    public async Task With_No_Grace_An_Expired_Carve_Out_Goes_In_The_Same_Pass()
     {
         var p = new FakePlatform();
         using var map = new IpDomainMap(minTtlSeconds: 1, maxTtlSeconds: 2);
 
         using var r = new LocalExitRouter(p, () => Policy("gw-1", ("example\\.ru$", Gateway.Local)), map, () => null, _ => { }, _statePath, initialLocalMode: false, graceSeconds: 0);
-        map.Record("example.ru", [RuIp], 1); // installed via the Changed event…
-        Assert.Contains("add-direct 198.51.100.7", p.Calls);
-        Assert.Contains("add-carve 198.51.100.7", p.Calls);
+        map.Record("example.ru", [RuIp], 1); // installed via the Changed signal → the dedicated thread's coalesced pass (#645)…
+        await Wait.UntilAsync(() => p.Calls.Contains("add-direct 198.51.100.7"), TimingBudget.Beat(500));
+        Assert.Contains("add-carve 198.51.100.7", p.Calls); // the allow rides first — it is in the list by now
 
         Thread.Sleep(1_150); // the mapping died...
         r.Apply();           // ...with grace 0 the route AND its allow come down in this same pass — no window at all
@@ -478,7 +510,7 @@ public sealed class LocalExitRouterTests : IDisposable
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
-    public void Teardown_And_Cleanup_Remove_Carve_Allows_With_The_Routes()
+    public async Task Teardown_And_Cleanup_Remove_Carve_Allows_With_The_Routes()
     {
         // session end: the allow is session-scoped — it goes with its route...
         var p = new FakePlatform();
@@ -494,7 +526,8 @@ public sealed class LocalExitRouterTests : IDisposable
         var g = new FakePlatform();
         using var map2 = new IpDomainMap(minTtlSeconds: 1, maxTtlSeconds: 2);
         var r2 = new LocalExitRouter(g, () => Policy("gw-1", ("example\\.ru$", Gateway.Local)), map2, () => null, _ => { }, _statePath, initialLocalMode: false, graceSeconds: 60);
-        map2.Record("example.ru", [RuIp], 1); // installed via the Changed event…
+        map2.Record("example.ru", [RuIp], 1); // installed via the Changed signal → the dedicated thread's coalesced pass (#645)…
+        await Wait.UntilAsync(() => g.Calls.Contains("add-direct 198.51.100.7"), TimingBudget.Beat(500));
         Thread.Sleep(1_150);                  // ...the mapping died…
         r2.Apply();                           // ...the route is retained under grace…
         Assert.Contains("add-direct 198.51.100.7", g.Calls);
@@ -508,7 +541,8 @@ public sealed class LocalExitRouterTests : IDisposable
         using (var map3 = new IpDomainMap())
         {
             var r3 = new LocalExitRouter(live, () => Policy("gw-1", ("example\\.ru$", Gateway.Local)), map3, () => null, _ => { }, _statePath, initialLocalMode: false);
-            map3.Record("example.ru", [RuIp], 60); // installs the route + allow via the Changed event AND writes the state file — then this process "dies" (no Dispose)
+            map3.Record("example.ru", [RuIp], 60); // installs the route + allow via the Changed signal → the dedicated thread's coalesced pass (#645) AND writes the state file — then this process "dies" (no Dispose)
+            await Wait.UntilAsync(() => live.Calls.Contains("add-direct 198.51.100.7") && File.Exists(_statePath), TimingBudget.Beat(500)); // the pass mirrors the state file AFTER the adds — both must be there before the "death"
         }
 
         var recovery = new FakePlatform(); // a separate `cleanup-routing` invocation with no live session at all
@@ -538,7 +572,7 @@ public sealed class LocalExitRouterTests : IDisposable
         var callsAtTeardown = p.Calls.Count;
         Assert.False(File.Exists(_statePath)); // teardown took the route + allow down and cleared the mirror
 
-        r.Apply(); // the racing callback finally getting the gate Dispose released — a post-dispose no-op
+        r.Apply(); // a post-dispose Apply — the install thread is stopped, the item is dropped: a no-op (#645 keeps the post-dispose contract)
         Assert.Equal(callsAtTeardown, p.Calls.Count); // nothing re-added — and no remove-noise either
         Assert.False(File.Exists(_statePath));        // the state file stays gone
         Assert.False(r.HasDirectRoute(RuIp));
@@ -831,6 +865,122 @@ public sealed class LocalExitRouterTests : IDisposable
 
         Assert.False(File.Exists(_statePath));           // ...and still clears the garbage so it cannot confuse a later run
     }
+
+    // ---- #645: the dedicated route-install thread + coalescing (thread-pool starvation) ------------------------------------
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Pool_Starvation_With_An_Observed_Dns_Flood_Keeps_The_Pool_Answering_And_Installs_Off_It()
+    {
+        // #645 AC1: under simulated thread-pool starvation (#619's drain-test seam — wall-to-wall blocked work)
+        // combined with a flood of observed DNS answers, the pool stays responsive and NO route-install work runs
+        // on a pool thread. The pre-#645 shape ran Apply inline on the answer's thread: under churn that piled
+        // blocking `ip rule` installs (the field's 10-20 s drain hangs) onto pool threads until the pool starved
+        // and the process froze. Here every answer only SIGNALS the router's dedicated install thread — the
+        // installs run there, and the pool answers a latency probe while they are in flight.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90)); // headroom for full-suite starvation; every wait below is condition-bounded
+        var p = new FakePlatform { InstallGate = new ManualResetEventSlim(false) }; // every add parks until the test releases it — the in-flight window
+        using var map = new IpDomainMap();
+        using var r = new LocalExitRouter(p, () => Policy(Gateway.Local, ("^flood", "gw-mail")), map, () => null, _ => { }, _statePath, initialLocalMode: true, connectDefault: Gateway.Local);
+
+        // Load the pool wall-to-wall (#619's drain test): a core-scaled backlog of blocked tasks — every worker
+        // gets one and the backlog keeps the pool mustering all of them.
+        using var poolGate = new ManualResetEventSlim(false);
+        var blockers = Enumerable.Range(0, Environment.ProcessorCount * 4).Select(_ => Task.Run(() => poolGate.Wait())).ToArray();
+        await Task.Delay(500, cts.Token); // let the pool muster its workers onto the blockers
+
+        // The flood: the answer-handler shape — Record on pool threads (queued behind the blockers, exactly like
+        // #619's burst whose handlers wait for workers), each firing Changed.
+        const int burst = 100;
+        var flood = Enumerable.Range(0, burst)
+            .Select(i => Task.Run(() => map.Record($"flood{i}.example", [IPAddress.Parse($"203.0.113.{i + 1}")], 60), cts.Token))
+            .ToArray();
+
+        // Release the blockers: the flood tasks run. Each Record only signals now — no install work on any of them.
+        poolGate.Set();
+        await Task.WhenAll(flood).WaitAsync(TimeSpan.FromSeconds(30), cts.Token);
+
+        // The coalescing window opens on the first signal; the dedicated thread picks the burst up and its first
+        // install parks on the held gate — wait until an install is genuinely in flight.
+        await Wait.UntilAsync(() => Volatile.Read(ref p.InstallAttempts) > 0, TimingBudget.Beat(500), cts.Token);
+
+        // The pool answers a latency probe WHILE the installs are in flight on the dedicated thread: a starved
+        // pool (the pre-#645 shape's installs piled onto workers) does not.
+        var probe = Task.Run(() => 42, cts.Token);
+        Assert.Equal(42, await probe.WaitAsync(TimeSpan.FromSeconds(5), cts.Token));
+
+        // Let the in-flight installs finish and the burst converge.
+        p.InstallGate.Set();
+        await Wait.UntilAsync(() => p.Count("add-tunnel") == burst, TimingBudget.Beat(500), cts.Token);
+
+        // (a) No install ever ran on a pool thread — every add rode the router's dedicated thread.
+        Assert.Equal(0, p.PoolThreadInstalls);
+        // (b) The flood coalesced: a bounded number of install passes, not one per answer.
+        Assert.True(r.ApplyPassCount <= 3, $"the {burst}-answer flood ran {r.ApplyPassCount} install passes — coalescing must bound them");
+        // (c) The diff converged exactly: every observed IP installed once (AC3 — idempotent over the coalesced fires).
+        for (var i = 1; i <= burst; i++)
+        {
+            Assert.Equal(1, p.Calls.Count(c => c == $"add-tunnel 203.0.113.{i}"));
+        }
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task ABurst_Of_Map_Changes_Coalesces_Into_Bounded_Install_Passes()
+    {
+        // #645 AC2: a burst of rapid IpDomainMap.Changed fires (DNS churn) results in bounded route-install work —
+        // coalesced, not one blocking install pass per answer. The pass is a diff over the live set, so the
+        // coalesced pass loses nothing: every observed IP still converges — exactly once each (AC3).
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var p = new FakePlatform();
+        using var map = new IpDomainMap();
+        using var r = new LocalExitRouter(p, () => Policy(Gateway.Local, ("^churn", "gw-mail")), map, () => null, _ => { }, _statePath, initialLocalMode: true, connectDefault: Gateway.Local);
+
+        const int burst = 50;
+        for (var i = 0; i < burst; i++)
+        {
+            map.Record($"churn{i}.example", [IPAddress.Parse($"203.0.113.{i + 1}")], 60); // each fires Changed → Signal
+        }
+
+        await Wait.UntilAsync(() => p.Count("add-tunnel") == burst, TimingBudget.Beat(500), cts.Token);
+        Assert.True(r.ApplyPassCount <= 2, $"the {burst}-answer burst ran {r.ApplyPassCount} install passes — coalescing must bound them to about one per window");
+        for (var i = 1; i <= burst; i++)
+        {
+            Assert.Equal(1, p.Calls.Count(c => c == $"add-tunnel 203.0.113.{i}")); // exactly once each — nothing duplicated, nothing lost
+        }
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void Install_Thread_Ends_With_Dispose_And_Never_Before_It()
+    {
+        // #645: the dedicated route-install thread ends when the router is disposed — and only then. A session
+        // per connect means a thread that outlived Dispose would leak one per reconnect (the #619 F2 failure
+        // shape for the DNS-gate thread); Stop drains the queue and joins, so the thread is gone by the time
+        // Dispose returns. Mirrors #619's Dns_Gate_Thread_Ends_With_Shutdown for the new dispatcher.
+        var p = new FakePlatform();
+        using var map = new IpDomainMap();
+        map.Record("mail.example.com", [MailIp], 60);
+        var r = new LocalExitRouter(p, () => Policy(Gateway.Local, ("^mail\\.", "gw-mail")), map, () => null, _ => { }, _statePath, initialLocalMode: true, connectDefault: Gateway.Local);
+        try
+        {
+            r.Apply(); // the first item starts the thread; it runs the pass, then waits for the next — alive
+            Assert.True(InstallThread(r)?.IsAlive == true, "the route-install thread should be alive after an Apply");
+            r.Dispose(); // Stop drains + joins — the thread ends before Dispose returns
+            Assert.True(InstallThread(r)?.IsAlive == false, "the route-install thread should have ended with Dispose");
+        }
+        finally
+        {
+            r.Dispose(); // idempotent — a safety net if an assertion above threw before the explicit Dispose
+        }
+    }
+
+    /// <summary>The router's dedicated route-install thread (#645), reached by reflection — the same observability
+    /// #619's DnsGateThreadStarted uses for the DNS-gate thread. Null before the first item starts it; the ended
+    /// Thread object stays reachable so IsAlive reads false after Dispose.</summary>
+    private static Thread? InstallThread(LocalExitRouter r) =>
+        (Thread?)typeof(RouteInstallDispatcher)
+            .GetField("_thread", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(typeof(LocalExitRouter)
+                .GetField("_installs", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                .GetValue(r));
 
 }
 
