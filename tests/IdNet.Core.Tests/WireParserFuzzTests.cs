@@ -261,8 +261,12 @@ public class WireParserFuzzTests
     public void Harness_Goes_Red_On_A_Planted_Hanging_Parser()
     {
         // The second planted-violation shape: a parser that never returns on a crafted input — the harness's
-        // hang branch (a crash beyond the per-case budget) must report it, proving the hang bound guards too.
-        // The short budget keeps the proof fast; the branch is the same code the sweeps ride.
+        // hang branch must report it, proving the hang bound guards too. The short budget keeps the proof fast;
+        // the branch is the same code the sweeps ride. #719: the short budget is storm-safe because the hang
+        // classification is outcome-based — a probe the storm's pool starvation queued (never started within the
+        // budget) gets the stall-class grace before a stall may read as a hang, so the "parser answers" probe
+        // below cannot be misread. The defect was the harness's classification, not a product parser (the
+        // storm-stalled-continuation class; no parser defect was found, so no parser regression test pins one).
         var hanging = new FuzzTarget("hanging",
         [
             new FuzzCheck("Parse", async input =>
@@ -286,7 +290,11 @@ public class WireParserFuzzTests
         // The hang-shape path end to end (spec #666): a planted hanging parser through the full
         // Sweep→Minimize→Reproduce chain. The seam's short per-case budget keeps every hang probe fast (the
         // default 4 s budget would make the pin cost seconds per probe); the detection branch, the shrink
-        // step and the repro re-check are the same code the production sweeps ride.
+        // step and the repro re-check are the same code the production sweeps ride. #719: under the full-suite
+        // storm this member's 200 ms budget misread the shrink step's instant-answer probes (queued behind the
+        // pool's stalled load, never started) as hangs and shrank the repro to an empty byte string — the
+        // classification is now outcome-based (a never-started probe gets the stall-class grace), so the short
+        // budget stays the fast-pin seam and the stall margin rides the harness, not the call site.
         var hanging = new FuzzTarget("hanging",
         [
             new FuzzCheck("Parse", async input =>
