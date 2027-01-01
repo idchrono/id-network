@@ -4,12 +4,12 @@ title: Node agent (MeshNode)
 description: Core mesh engine (MeshNode) owning TUN, encrypted sessions, packet forwarding over the relay-first data plane (with the LAN-direct lane for same-subnet peers), control-heartbeat RTT and active exit-peer RTT probing.
 tags: [core, engine, mesh]
 status: stable
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T18:33:49+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2027-01-01T00:05:17+05:00 }
 ---
 
 # Node agent (`MeshNode`)
 
-Runs on every device in the mesh: owns the TUN interface, establishes encrypted sessions to peers, moves packets between the kernel stack and UDP, and sends every data-plane frame through the coordination server's relay — clients never talk to each other's addresses. Engine: `src/IdNet.Core/Mesh/MeshNode.cs` — a façade over single-responsibility collaborators (see [Structure](#structure)); on Linux and macOS driven by the shared client `Engine` (`src/IdNet.Client.Core/Tunnel/Engine.cs` — itself a façade over the collaborators `EngineContext` (the shared state) / `DnsGate` (the DNS plumbing) / `ConnectionSupervisor` (the auto-reconnect loop) / `TeardownCoordinator` (the teardown pair) / `SessionPump` (the post-install lifecycle) / `RouteTracePass` (the read-only projections); headless via `--config FILE`) inside **`idnet-client-linux`** / **`idnet-client-mac`**, and on Android by the `VpnService` (see [android-client.md](../clients/android-client.md)).
+Runs on every device in the mesh: owns the TUN interface, establishes encrypted sessions to peers, moves packets between the kernel stack and UDP, and sends every data-plane frame through the coordination server's relay — clients never talk to each other's addresses. Engine: `src/IdNet.Core/Mesh/MeshNode.cs` — a façade over single-responsibility collaborators (see [Structure](#structure)); on Linux and macOS driven by the shared client `Engine` (`src/IdNet.Client.Core/Tunnel/Engine.cs` — itself a façade over the collaborators `EngineContext` (the shared state) / `DnsGate` (the DNS plumbing) / `ConnectionSupervisor` (the auto-reconnect loop) / `TeardownCoordinator` (the teardown pair) / `SessionPump` (the post-install lifecycle) / `RouteTracePass` (the read-only projections) — its size is final: `ConnectCore` stays on the façade, the keep-list the accepted end-state ([desktop-client](../clients/desktop-client.md#the-engine-façade--settled-end-state)); headless via `--config FILE`) inside **`idnet-client-linux`** / **`idnet-client-mac`**, and on Android by the `VpnService` (see [android-client.md](../clients/android-client.md)).
 
 ## Structure
 

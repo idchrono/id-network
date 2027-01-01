@@ -750,6 +750,21 @@ public sealed class Engine
         return ConnectCore(p, epoch, null); // user connect: no loop owner — only the epoch guards the swap
     }
 
+    // #669: the façade end-state is SETTLED — ConnectCore stays on the façade; the keep-list is the accepted
+    // end-state, not a pending extraction. A fifth collaborator carrying this method would need ~13 delegate seams
+    // on the façade — the live ExitRouting policy read, the ProviderHostResolver and DirectRoutesStatePath test-seam
+    // reads, DnsForwarderExempt, ForwardUpdateAnnouncement, the five node-event forwarders (ForwardPresence,
+    // ForwardLinkLost, ForwardLinkRestored, ForwardControlLinkReconnecting, ForwardControlLinkReconnectFailed —
+    // exact-delegate subscribe/unsubscribe identity around the #414 connect-race loser path below), FireStateChanged,
+    // the SessionStarted event fire and the _pump.PumpAsync hook — plus the IClientPlatform ctor param and the
+    // EngineContext: 15 ctor args, past the established collaborator ceiling (SessionPump 12, TeardownCoordinator 10)
+    // and over the minimal-seam budget #641 set when it ruled the same extraction out (~15 seams on HIGH-base #414
+    // swap code): "if the wiring grows beyond the minimal-seam budget, stop and keep the keep-list." Extraction would
+    // not reach the ~800 target anyway — the golden-pinned public surface (~290), the reflection-pinned DNS-gate-thread
+    // infra (~90), the nested session types (~107) and the records/events/seam wiring (~230) keep this file over — so
+    // the keep-list is needed regardless. EngineDnsGate.cs (850 lines, ~6% over the ~800 soft target) is accepted
+    // as-is with this decision.
+
     /// <param name="stopEpoch">#414: the stop epoch this build's caller captured — the swap refuses it once a Disconnect/Shutdown bumped <c>_ctx.StopEpoch</c> while the build was resolving.</param>
     /// <param name="reconnectOwner">#414: the armed loop's <c>_ctx.ReconCts</c> when this is a reconnect attempt — the swap refuses it once the loop was disarmed or replaced, so a stopped loop never installs its session.</param>
     private string? ConnectCore(ConnectParams p, int stopEpoch, CancellationTokenSource? reconnectOwner)
