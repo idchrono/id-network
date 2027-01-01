@@ -262,12 +262,15 @@ public class AutoUpdatePathTests
         var baseline = LogBaseline();
         await fx.SeedOfferAsync(server.BaseUrl, bogus);
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        // Issue #628: the pipeline wait rides a 20 s outcome budget (Beat(1000) + the load floor = 22 s, inside this
-        // test's own 30 s cts) — the unattended run (offer lands → download from the stub → hash → Error) is pure
-        // thread-pool work, and a loaded run's contention held it past the shared 5 s default (7 s ceiling) once; the
-        // budget only bounds how long a real regression takes to surface, and the cts still caps the whole test.
-        await ControlClient.WaitUntilAsync(() => fx.App.Updates.State == UpdateService.Status.Error, cts.Token, 20_000); // the unattended run noticed and settled into Error…
+        // Issue #693: the pipeline wait's ceiling now carries the storm's stall class. The unattended run (offer
+        // lands → download from the stub → hash → Error) is pure thread-pool work, and #661's gate — two concurrent
+        // full-suite runs on one host — held it past the 22 s ceiling #628 set (Beat(1000) + the load floor), green
+        // in isolation: the window spans stalled continuations, so the budget carries StallClass with margin
+        // (the 20 s of beats + StallClass 26 s + floor 2 s = 48 s) and the cts outlives every wait below it
+        // (60 s, under the 120 s hang net). The budget only bounds how long a real regression takes to surface,
+        // and the wait stays outcome-based.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await Wait.UntilAsync(() => fx.App.Updates.State == UpdateService.Status.Error, TimingBudget.BeatWithStall(1000), cts.Token); // the unattended run noticed and settled into Error…
 
         Assert.Contains("mismatch", fx.App.Updates.Error); // …with the actionable reason (expected vs got + manual fallback)
         var lines = NewLogLines(baseline);
