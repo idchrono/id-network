@@ -360,6 +360,7 @@ internal static class RoutingApi
         };
         if (app.Routing.Default is { } def) { state["default"] = def; } // "auto" is the ABSENCE of the key — a null member would emit a literal null
         state["appBlockReason"] = app.Engine.Platform.AppBlockUnsupported; // plan refuse-app-block-on-linux #285: why an app→block row is refused HERE (null = accepted) — the SPA disables the action with this hint, the appExitNodesReason pattern on the table's own surface
+        state["appRowsInertReason"] = app.AppRowsInertReason(); // issue #662: why an app→node row steers nothing of the app's OWN traffic under the "this device" target on a platform without app mode (null = not applicable) — read-only like appBlockReason (never a PUT key), the Traffic page renders it as its hint line
         state["transport"] = RoutingSettings.TransportName(app.Routing.Transport); // plan tcp-data-transport: "udp" | "tcp" for the next connect — a pre-feature file reads as udp
         state["leakGuard"] = app.Routing.LeakGuard; // issue #490: the opt-in — GET always carries it (false until enabled; the SPA's switch reads it)
         // #352: the dnsMode/dnsProviders/systemDns keys are gone — DNS egress is fixed (forwarding through this device's

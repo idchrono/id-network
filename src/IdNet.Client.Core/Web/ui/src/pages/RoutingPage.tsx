@@ -33,6 +33,7 @@ function TrafficPolicyStrip() {
 
 export default function RoutingPage({ hidden }: { hidden: boolean }) {
   const inertHint = useStore((x) => routingInertHint(x.st.platform));
+  const appInertHint = useStore((x) => x.appRowsInertReason); // issue #662: the server's read-only posture reason — verbatim, nothing when null
   // Plan exit-node-role honesty (#181): under the exit ROLE the whole page is informational — one disabled <fieldset>
   // natively disables every control inside (the table — rows stay VISIBLE, nothing is applied), and the banner names
   // --exit-node, the restart-to-leave path and any recorded NAT degradation. No child edits, no page CSS.
@@ -47,6 +48,7 @@ export default function RoutingPage({ hidden }: { hidden: boolean }) {
         <fieldset id="routing-role-gate" className="role-gate" disabled={exitRole} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
           <Stack gap="md">
             {inertHint && <p id="routing-inert" className="dim hint">{inertHint}</p>}
+            {appInertHint && <p id="routing-app-inert" className="dim hint">{appInertHint}</p>}
             <Section>
               <TrafficRulesPanel />
             </Section>

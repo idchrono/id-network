@@ -1024,6 +1024,53 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal(JsonValueKind.Null, (await split.GetJsonAsync("/api/routing")).GetProperty("appBlockReason").ValueKind);
     }
 
+    // ---- /api/routing: the inert app rows under "this device" (issue #662) ------------------------------------------
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Routing_Answers_The_App_Rows_Inert_Reason_Only_For_The_This_Device_Posture()
+    {
+        // Issue #662: the read-only posture key — present ⟺ the platform refuses "this device" for app groups, the
+        // effective target is this device and an ENABLED `app → gateway` row stands; every other posture answers null.
+        const string Sentence = "under the \"this device\" target on app-nodes, an app → node row steers only traffic a domain or ip rule already routes into the tunnel — the app's own connections leave direct until app mode is verified";
+        await using var gated = new PlatformWeb(new AppNodesPlatform(null, MacLocalReason));
+
+        // The posture itself: default "this device" + an enabled app row → the sentence, verbatim (the platform named
+        // through the seam's Name — the wording stays honest if the gate widens).
+        Assert.Equal(HttpStatusCode.OK, (await gated.PutRoutingAsync("""{"rules":[{"id":"d1","kind":"ip","match":"192.168.1.0/24","action":"local"},{"id":"a1","kind":"app","match":"ru.keepcoder.Telegram","action":"gateway","nodeId":"node-a"}],"default":"local"}""")).StatusCode);
+        Assert.Equal(Sentence, (await gated.GetJsonAsync("/api/routing")).GetProperty("appRowsInertReason").GetString());
+
+        // Default auto (a present-null clears) or a node id → null, the app row still stored …
+        Assert.Equal(HttpStatusCode.OK, (await gated.PutRoutingAsync("""{"default":null}""")).StatusCode);
+        Assert.Equal(JsonValueKind.Null, (await gated.GetJsonAsync("/api/routing")).GetProperty("appRowsInertReason").ValueKind);
+        Assert.Equal(HttpStatusCode.OK, (await gated.PutRoutingAsync("""{"default":"node-b"}""")).StatusCode);
+        Assert.Equal(JsonValueKind.Null, (await gated.GetJsonAsync("/api/routing")).GetProperty("appRowsInertReason").ValueKind);
+
+        // … and back to "this device" the sentence stands again — every GET answers the CURRENT posture.
+        Assert.Equal(HttpStatusCode.OK, (await gated.PutRoutingAsync("""{"default":"local"}""")).StatusCode);
+        Assert.Equal(Sentence, (await gated.GetJsonAsync("/api/routing")).GetProperty("appRowsInertReason").GetString());
+
+        // No ENABLED app row → null: the row switched off, and no app row at all (a disabled row is no row).
+        Assert.Equal(HttpStatusCode.OK, (await gated.PutRoutingAsync("""{"rules":[{"id":"a1","kind":"app","match":"ru.keepcoder.Telegram","action":"gateway","nodeId":"node-a","enabled":false}],"default":"local"}""")).StatusCode);
+        Assert.Equal(JsonValueKind.Null, (await gated.GetJsonAsync("/api/routing")).GetProperty("appRowsInertReason").ValueKind);
+        Assert.Equal(HttpStatusCode.OK, (await gated.PutRoutingAsync("""{"rules":[{"id":"d1","kind":"ip","match":"192.168.1.0/24","action":"local"}],"default":"local"}""")).StatusCode);
+        Assert.Equal(JsonValueKind.Null, (await gated.GetJsonAsync("/api/routing")).GetProperty("appRowsInertReason").ValueKind);
+
+        // The key is READ-ONLY like appBlockReason: a PUT bearing it changes nothing — the answer stays the computed
+        // posture, never the sent text (the editor never sends it; the save law and the text round trip are untouched).
+        Assert.Equal(HttpStatusCode.OK, (await gated.PutRoutingAsync("""{"rules":[{"id":"a1","kind":"app","match":"ru.keepcoder.Telegram","action":"gateway","nodeId":"node-a"}],"default":"local","appRowsInertReason":"garbage"}""")).StatusCode);
+        Assert.Equal(Sentence, (await gated.GetJsonAsync("/api/routing")).GetProperty("appRowsInertReason").GetString());
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Routing_Answers_Null_When_The_Platform_Honours_This_Device_For_App_Rows()
+    {
+        // The gate's mirror: a platform WITHOUT AppLocalUnsupported (the interface default) answers null even under the
+        // very posture the gated host above carries — the reason is the platform's, not the table's alone.
+        await using var open = new PlatformWeb(new AppNodesPlatform(null));
+        Assert.Equal(HttpStatusCode.OK, (await open.PutRoutingAsync("""{"rules":[{"id":"a1","kind":"app","match":"firefox","action":"gateway","nodeId":"node-a"}],"default":"local"}""")).StatusCode);
+        Assert.Equal(JsonValueKind.Null, (await open.GetJsonAsync("/api/routing")).GetProperty("appRowsInertReason").ValueKind);
+    }
+
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Routing_App_Path_Ids_Are_Normalized_Like_Links_And_Targets()
     {

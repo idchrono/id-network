@@ -222,6 +222,17 @@ internal sealed class SessionPump
                             AppLog.Info($"local subnet bypass: {string.Join(", ", ls)}");
                         }
 
+                        // Issue #662: the LOCAL base on a platform without app mode — the apps' OWN connections never
+                        // reach the tunnel (per-app pinning fires only inside the mesh walk, and nothing routes an app's
+                        // flows into this base), so an enabled `app → gateway` row steers nothing of the app's traffic.
+                        // ONE Warn naming the posture at the session start — the same sentence GET /api/routing answers
+                        // as `appRowsInertReason`. No line under any other posture: app mode, a node target, the
+                        // unsupported fallback above or no enabled app rows at all.
+                        if (wantLocalBase && _platform.AppLocalUnsupported is not null && Engine.HasEnabledAppGatewayRow(_getExitRouting()))
+                        {
+                            AppLog.Warn(Engine.AppRowsInertSentence(_platform.Name));
+                        }
+
                         // Plan dns-two-mode-unification (decision 7): the DoH provider routes — created BEFORE the local-exit
                         // router so its exclusion set is live from its first apply. Dns-forwarding needs host routes only where the
                         // socket cannot escape by itself (macOS/Windows); Linux needs none (SO_MARK). Installed here — after

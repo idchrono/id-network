@@ -119,7 +119,13 @@ A platform that can do only part of the order applies that part:
   (target "this device" → LOCAL base, auto/node → TUN base with direct `/32` carve-outs for `local` rules) and the per-flow
   hook pins the flows that DO enter the utun. Consequences until app mode is enabled: under target "this device" only
   traffic routed into the tunnel (node-rule destinations) can be pinned, and on the TUN base a `local` rule's carve-out
-  route still takes a node app's flow to that destination direct. Observed on a macOS 26.6.2 host:
+  route still takes a node app's flow to that destination direct. The consequence is SURFACED, not silent (the
+  `appBlockReason` pattern): under the "this device" target with at least one ENABLED `app → gateway` row,
+  `GET /api/routing` answers the read-only `appRowsInertReason` with the platform's sentence (`Engine.AppRowsInertSentence`
+  — the apps' own connections leave direct until app mode is verified; the effective target is the session's FROZEN
+  `ConnectTarget`, the #347 reading), the Traffic page shows it as its `#routing-app-inert` hint line, and a LOCAL-base
+  connect logs exactly ONE `AppLog.Warn` carrying the same sentence — no line under any other posture (app mode, a node
+  target, the unsupported fallback, no enabled app row). Observed on a macOS 26.6.2 host:
   a `local`-gateway rule's match injects an `en0` host route for
   the resolved IP, so an assigned app's flow to that destination leaves direct at the routing level — the utun never sees it
   and the app's node is never consulted. App edits reach new flows live (the resolver reads
@@ -304,7 +310,10 @@ exit-node one. The exit-node data path is not touched.
   back to full tunnel`. `LocalExitRouter` is created when `RulesApply` holds and the platform supports per-destination
   routing, with `missingDefault: null` (auto) and the frozen target as its `connectDefault`, so its own decision agrees
   with `wantLocalBase` — a policy hot reload moves the ROWS, never the default slot. An app-mode session ignores
-  `wantLocalBase`: TUN base always, router with `noCarveOuts` (see App mode above).
+  `wantLocalBase`: TUN base always, router with `noCarveOuts` (see App mode above). On a platform whose
+  `AppLocalUnsupported` is set (macOS today), a LOCAL-base start with at least one enabled `app → gateway` row logs
+  exactly ONE Warn — the inert-app-rows sentence, the same one `GET /api/routing` answers as `appRowsInertReason`; no
+  line under any other posture.
 - **The target saves; there is no runtime selection.** The target SAVES through
   `PUT /api/routing { default }` — the table `Default` slot, save-time laws included ([routing settings](routing-settings.md))
   — and applies at the NEXT connect on every platform; no runtime live-select HTTP route exists. A live session keeps its frozen target while the save rides the
@@ -596,8 +605,9 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
 # Interface
 
 - **Web API.** `GET /api/routing` returns `rules: [{ id, kind, match, action, nodeId?, enabled }]` (the whole table,
-  disabled rows included), `default` (OMITTED while auto), `transport`, plus
-  nothing else — and NO DNS slots (`dnsMode` / `dnsProviders` / `systemDns` are not returned: DNS egress is fixed),
+  disabled rows included), `default` (OMITTED while auto), `transport`, `leakGuard`, and the two read-only reason keys
+  `appBlockReason` / `appRowsInertReason` (always present, `null` = not applicable; never PUT keys —
+  the block gate's and the inert-app-rows posture's) — and NO DNS slots (`dnsMode` / `dnsProviders` / `systemDns` are not returned: DNS egress is fixed),
   nor an `observeDns` slot (observation rides domain-row presence); the `exitNodes` / `internetFilter` / `localSubnets` /
   section-switch slots are not returned. `PUT` per-key tri-state:
   - `rules`: a present array replaces the whole table (`[]` clears, absent / null keeps); every row shape-check, the
@@ -666,7 +676,12 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
     compared as a SET of matches, so a reorder among them moves no carve-out and stays silent) — flow-row edits
     hot-swap live.
 - **Web UI — Routing page** (bare `#/routing` — one page, no sub-tabs): the legacy hash segments (`rules`, `apps`,
-  `capture`, `dns` — `RETIRED_ROUTING_SUBS`) still parse and land on the rules table (no dead Back step), and the one inert state this page has — a host without per-destination routing (`platform.localExit === false`) — states its reason ONCE in a page-level `#routing-inert` banner at the top of the page.
+  `capture`, `dns` — `RETIRED_ROUTING_SUBS`) still parse and land on the rules table (no dead Back step), and the
+  page carries TWO page-level dim hint lines at the top: the `#routing-inert` banner — the one inert state this
+  page has, a host without per-destination routing (`platform.localExit === false`), states its reason ONCE there
+  — and the `#routing-app-inert` line, rendering `GET /api/routing`'s read-only `appRowsInertReason` verbatim
+  when present (the inert-app-rows posture under "this device" on a platform without app mode) and nothing when
+  null/absent; neither has page CSS of its own, and the save never sends the read-only key back.
   - **Traffic rules** (`TrafficRulesPanel`): the ONE table. ONE bar `#traffic-rules-bar` — h2 "Traffic rules" with the
     on-save badge, `#discard-traffic-rules` (confirmed; shown while dirty) and `#save-traffic-rules` (enabled while the
     draft differs from saved) — then the toolbar (`GridToolbar.rules-toolbar`): the **table|text toggle**
@@ -744,7 +759,10 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
   `local` (LOCAL base), a `LocalExitUnsupported` platform + `local` + a tunnel app (`AppsOnlyVpn`, the per-app log line,
   no fallback warning) and + only "this device" apps (the plain full-tunnel base with the fallback warning), exit-node
   sessions ignore apps/domains (no rule hooks, `local` refused), live session app routes against a mid-session stored
-  change, the flow hook handed over only for rule-applying sessions on an `IAppFlowGateways` host, the connect note.
+  change, the flow hook handed over only for rule-applying sessions on an `IAppFlowGateways` host, the connect note, the
+  inert-app-rows reason reading the session's FROZEN target, and the LOCAL-base connect Warn firing exactly once on a
+  platform without app mode with an enabled app row (no line under app mode, a node target, the unsupported fallback or
+  no app rows).
 - `AppFlowGatewayPickTests` / `AppFlowFragmentAffinityTests`: an app node beats a matching rule and the selection, an
   offline id leaves them in charge, the same packets without a hook
   follow the tail order, DNS and ICMP never reach the hook; fragments follow their first fragment's verdict — peer and
@@ -770,7 +788,9 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
   persisting nothing) and omits `default` while auto; `rules` replace / keep / clear, `default` tri-state, each 400, a bad
   row leaves the table unwritten, a PUT naming `exitNodes` / `internetFilter` / `localSubnets` / a section switch is
   refused BY NAME, the platform flags (`appLocal` / `appLocalReason` / `appPaths`), `app` block/local and path ids refused,
-  normalized ids stored; the slot capability + the live overflow (`platform.appExitNodeSlots`, top-level `appSlotOverflow`;
+  normalized ids stored, the read-only `appRowsInertReason` key answering the posture sentence only under the "this
+  device" target on a platform without app mode with an enabled app row (`null` everywhere else, and a PUT bearing the
+  key changing nothing); the slot capability + the live overflow (`platform.appExitNodeSlots`, top-level `appSlotOverflow`;
   both OMITTED while the host answers null); `POST /api/routing/check` errors + verdict goldens.
 - macOS (fixtures + on-host facts), all off-macOS: `MacSocketOwnerTests` (PCB-list parser over **sanitized real macOS 26.6.2 dumps** committed under `tests/IdNet.Client.Mac.Tests/Fixtures/` — recorded unprivileged, kernel lengths / kinds / counts / ports verbatim, addresses and pids synthetic with classes and equalities kept; layout-derived `PcbBlob`s stay for malformed / truncated / unknown-kind cases and for the delegated `so_e_pid` ≠ `so_last_pid` entry, which an unprivileged setter cannot put into a real dump (a root re-record stands as a manual check) —, 50 ms reuse, `AppIdForExecutable`),
   `BinaryPlistTests`, `MacAppInventoryTests`, `MacPlatformTests` (capabilities, `NormalizeAppId` / `RealPath`, `AppFor`
@@ -804,7 +824,8 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
   `rules-slot-capacity.test.tsx` (the slot ceiling's two moments at the panel: the advisory band's wording, the
   never-gate law (Save stays enabled, the 16-node table saves), the text-mode presence, the no-mechanism hosts never show
   it, the runtime overflow banner + the per-row markers on exactly the slotless rows),
-  `hash-a11y.test.tsx` (labels and the legacy `#/routing/<sub>` bookmarks), `apply-semantics.test.tsx`, `store.test.ts`, `utils.test.ts` (also `capacityVerdict` — the count law, the `local` sentinel, the null ceiling); `glossary-sweep.test.tsx` (the canonical wordings, legacy forms pinned absent), `connection-hierarchy.test.tsx` (picker in the bar, profiles above the card, the closed Advanced fold), `routing-inert-banner.test.tsx` (one banner + page order, Android hosts only), `unsaved-guard.test.tsx` (every routing draft + `beforeunload`), `add-app-cap.test.tsx` (200-candidate render cap), `responsive-conventions.test.tsx` (the rule row's shared tracks + the flex-wrap phone fold pinned in style.css).
+  `hash-a11y.test.tsx` (labels and the legacy `#/routing/<sub>` bookmarks), `apply-semantics.test.tsx`, `store.test.ts`, `utils.test.ts` (also `capacityVerdict` — the count law, the `local` sentinel, the null ceiling); `glossary-sweep.test.tsx` (the canonical wordings, legacy forms pinned absent), `connection-hierarchy.test.tsx` (picker in the bar, profiles above the card, the closed Advanced fold), `routing-inert-banner.test.tsx` (one banner + page order, Android hosts only), `routing-app-inert.test.tsx` (the `#routing-app-inert` line verbatim / null / absent, the `#routing-inert`
+  banner untouched, the save never sends the read-only key), `unsaved-guard.test.tsx` (every routing draft + `beforeunload`), `add-app-cap.test.tsx` (200-candidate render cap), `responsive-conventions.test.tsx` (the rule row's shared tracks + the flex-wrap phone fold pinned in style.css).
 - Still manual: on a real Linux cgroup v2 host the apps picked through an `app` row's browser show their node's exit IP, "this device" apps
   the host's own IP while still reaching the mesh, open connections stay on their old node after a
   gateway change, large UDP datagrams of a pinned app arrive, `ip rule` / iptables / ip6tables are clean after disconnect

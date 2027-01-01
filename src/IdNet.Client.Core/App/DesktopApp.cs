@@ -689,6 +689,31 @@ public sealed class DesktopApp
     private bool UnmatchedGoesDirectWithoutPerDestinationRouting() =>
         Engine.Platform.LocalExitUnsupported is not null && Routing.Default == Gateway.Local;
 
+    /// <summary>Issue #662: the read-only reason GET /api/routing answers as <c>appRowsInertReason</c> (the
+    /// <c>appBlockReason</c> pattern — never a PUT key, the editor never sends it): present ⟺ this platform cannot run
+    /// app groups under "this device" (<see cref="IClientPlatform.AppLocalUnsupported"/> set — macOS until its relay is
+    /// verified), the EFFECTIVE target is this device and the compiled table carries at least one ENABLED
+    /// <c>app → gateway</c> row. The effective target reads the #347 frozen slot — idle → the stored
+    /// <see cref="RoutingSettings.Default"/>, a live session → <see cref="Engine.ConnectTarget"/> (the same reading
+    /// <see cref="LeakGuardQualifies"/> uses) — so a saved Default moving mid-session does not move the reason. Null =
+    /// not applicable; the Traffic page renders nothing then.</summary>
+    public string? AppRowsInertReason()
+    {
+        var platform = Engine.Platform;
+        if (platform.AppLocalUnsupported is null)
+        {
+            return null; // the platform honours "this device" for app groups (or has no app list): nothing inert to say
+        }
+
+        var target = Engine.State is TunnelState.Idle ? Routing.Default : Engine.ConnectTarget;
+        if (target != Gateway.Local)
+        {
+            return null; // the effective target is auto / a node / block: the app rows steer as stored
+        }
+
+        return Engine.HasEnabledAppGatewayRow(Routing.Policy) ? Engine.AppRowsInertSentence(platform.Name) : null;
+    }
+
     // ---- leak guard (plan leak-guard-desktop) ---------------------------------------------------------------------
     // The OS-persistent block on the host's internet egress while the tunnel is the intended path: armed at the Connect
     // press, refreshed at every session start (the TUN interface and DoH pins materialize there), removed only by an

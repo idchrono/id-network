@@ -268,7 +268,11 @@ now. Full mechanics: [full tunnel — macOS owner lookup and the local relay](..
   until the shipped termination design passes its manual
   acceptance on a macOS 26 host. Meanwhile the UI shows "this device" disabled with
   that reason, `PUT /api/routing` refuses a `local` app assignment, and the engine never starts app mode, so sessions use the
-  usual LOCAL / TUN bases. Once enabled, `Reflect` hands each direct-verdict packet to `MacLocalRelay.Handle`, which
+  usual LOCAL / TUN bases. The posture is surfaced, not silent: under the "this device" target with at least one enabled
+  `app → gateway` row, `GET /api/routing` answers the read-only `appRowsInertReason` (the platform's sentence — the
+  Traffic page shows it as its `#routing-app-inert` hint line) and a LOCAL-base connect logs exactly one Warn carrying
+  it — the apps' own connections leave direct until app mode is verified
+  ([full tunnel — per platform](../features/exit-routing/full-tunnel.md#per-platform)). Once enabled, `Reflect` hands each direct-verdict packet to `MacLocalRelay.Handle`, which
   **terminates it in userspace** (nothing is ever written back into the utun; the relay's own injected replies are the only
   writes into the session's TUN):
   - **TCP** flows end in a `LocalTcpFlow`: the app leg is answered locally (own SYN-ACK with a random ISN), the server leg
@@ -338,6 +342,8 @@ differences are in the payloads, not the shape:
 - `GET /api/state` carries `platform: {name:"macOS", exitNode:true, localExit:true, apps:true, appExitNodes:true,
   appLocal:false, appLocalReason:"this device for app groups on macOS is awaiting verification on macOS 26", appPaths:true, …}`
 - `GET /api/apps` answers the `.app` inventory (`{label, package}` with `package` = bundle id)
+- `GET /api/routing` carries the read-only `appRowsInertReason` — under the "this device" target with an enabled
+  `app → gateway` row, the posture sentence (the same one a LOCAL-base connect Warns); `null` elsewhere; never a PUT key
 - `PUT /api/routing` refuses a `local` app assignment (`“this device” is not available on macOS for app rules — …`) and stores a
   path app id as its real path (`app “/x” does not exist on this Mac` otherwise)
 
