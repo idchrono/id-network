@@ -4,12 +4,12 @@ title: System-DNS redirection (IDNETDNS nat chain)
 description: Named iptables nat chain redirecting the host's own DNS to the local resolver, with mark + overlay loop avoidance.
 tags: [core, linux, dns, iptables]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-28T05:21:34+05:00 }
+generated: { by: agent/deepseek-flash, at: 2027-01-01T21:06:25+05:00 }
 ---
 
 # Purpose
 
-Make the machine use its local resolver (`127.0.0.1:<port>`) for DNS without any resolv.conf surgery — robust against NetworkManager / systemd-resolved churn. Installed for EVERY `dns-forwarding` session — DNS egress is FIXED, so every non-exit session IS one and the redirect is **always armed** (it used to be the mode's opt-in); NEVER for an exit-node session or a `system`-state session — their resolver is forced zone-only and the host keeps its own DNS untouched. Removed on disconnect and by crash recovery (`cleanup-routing`). The resolver has no UDP upstreams at all and forwards nothing to :53 unless a PLAIN entry points
+Make the machine use its local resolver (`127.0.0.1:<port>`) for DNS without any resolv.conf surgery — robust against NetworkManager / systemd-resolved churn. Installed for EVERY `dns-forwarding` session — DNS egress is FIXED, so every non-exit session IS one and the redirect is **always armed**; NEVER for an exit-node session or a `system`-state session — their resolver is forced zone-only and the host keeps its own DNS untouched. Removed on disconnect and by crash recovery (`cleanup-routing`). The resolver has no UDP upstreams at all and forwards nothing to :53 unless a PLAIN entry points
 at a loopback resolver — and even then the marked-socket escape (SO_MARK 0x4944) sends those dials out the physical
 interface, never back into this chain ([client DNS egress](client-dns-modes.md)); so no upstream/stub-escape rule exists.
 

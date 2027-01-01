@@ -1399,7 +1399,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
     /// recovery actions also fire when the service reports STOPPED with a nonzero exit code instead of crashing. The
     /// update restart's (1066, specific 1) self-stop IS such a non-crash failure — with the flag off (the SCM default)
     /// the restart/5000 actions are inert and the replaced binary stays stopped (live 2026-10-18 verification,
-    /// knowledge-base/features/client-updates/windows-service-self-update-restart-followup.md).</summary>
+    /// knowledge-base/clients/windows-client.md#service-mode-localssystem).</summary>
     internal static string RecoveryFailureFlagArguments(string serviceName) => $"failureflag {serviceName} 1";
 
     /// <summary>plan windows-service-self-update-restart: unconditionally re-runs the installer's exact recovery

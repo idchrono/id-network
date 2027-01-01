@@ -1,18 +1,17 @@
 ---
 type: Guide
 title: Change risk assessment
-description: 'How to classify a planned or staged change before editing a symbol or committing a diff — risk area from the component map, blast radius by text search, test protection, git churn — and the pre-edit / pre-commit rituals this replaces in the removed GitNexus workflow.'
+description: 'How to classify a planned or staged change before editing a symbol or committing a diff — risk area from the component map, blast radius by text search, test protection, git churn — and the pre-edit / pre-commit rituals.'
 tags: [process, quality, guide]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-28T05:21:34+05:00 }
+generated: { by: agent/deepseek-flash, at: 2027-01-01T21:06:25+05:00 }
 ---
 
 # Change risk assessment
 
-A stand-in for the graph analysis GitNexus used to provide. Risk here is not a vibe: it is a
-classification an agent states out loud before editing a symbol and before committing a diff, built
-from four factors a plain checkout can measure — the component map in this knowledge base, ripgrep,
-the test suite and `git log`. No index, no MCP, nothing to go stale.
+Risk here is not a vibe: it is a classification an agent states out loud before editing a symbol and
+before committing a diff, built from four factors a plain checkout can measure — the component map in
+this knowledge base, ripgrep, the test suite and `git log`. No index, no MCP, nothing to go stale.
 
 ## The four factors
 
@@ -76,10 +75,10 @@ proceed). HIGH does not block work — it makes the next person able to say no.
 
 ## Rituals
 
-**Pre-edit** (replaces `impact`): classify the target symbol — area, callers via the two greps,
+**Pre-edit**: classify the target symbol — area, callers via the two greps,
 protection, churn — and state the level. Never edit a HIGH target blind.
 
-**Pre-commit** (replaces `detect-changes`): read the full diff, run factor 2 for each changed
+**Pre-commit**: read the full diff, run factor 2 for each changed
 *public or shared* symbol, re-judge protection for the net effect, and run the full suite
 (`dotnet test IdNet.slnx -c Release`) — the commit skill already mandates the suite; this
 adds the radius sweep. A HIGH result goes into the commit body and the PR description as a named
@@ -95,4 +94,4 @@ risk, not buried.
   believing the radius.
 - When the radius genuinely cannot be pinned this way (wide interface fan-out), say so and treat the
   change as HIGH — optionally reach for an LSP-based find-usages (e.g. Serena + csharp-ls) as a
-  *local, optional* aid; nothing in this repo may mandate a code graph again.
+  *local, optional* aid; nothing in this repo may mandate a code graph.

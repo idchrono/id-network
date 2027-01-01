@@ -1,10 +1,10 @@
 ---
 type: Usage
 title: Accessing mesh peers (SSH/RDP)
-description: 'How members reach each other directly — DNS names, overlay IPs (incl. the server''s own admin UI on its overlay IP), split vs full-tunnel behavior. Every port to every peer is open: the sender-side allow/block rule layer and the port-forward relay are gone.'
+description: 'How members reach each other directly — DNS names, overlay IPs (incl. the server''s own admin UI on its overlay IP), split vs full-tunnel behavior. Every port to every peer is open.'
 tags: [usage, ssh, dns]
 status: stable
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T06:41:11+05:00 }
+generated: { by: agent/deepseek-flash, at: 2027-01-01T21:06:25+05:00 }
 ---
 
 # Accessing mesh peers
@@ -16,12 +16,11 @@ Every member of the network gets an overlay IP (`100.64.x.y`) and answers under 
 the single hosted network is `default`. From any connected member you can therefore `ssh user@office-pc.default.idnet`,
 run RDP to a peer's overlay IP, or talk arbitrary TCP/UDP — every frame rides the server relay underneath (see
 [node-agent.md](../core/node-agent.md)). No router port forwarding, no firewall holes: the encrypted mesh session carries it.
-**Every port to every peer is open** — the sender-side allow/block rule layer and the port-forward relay that once added
-mesh → LAN/loopback exposure were removed end-to-end;
+**Every port to every peer is open** — there is no sender-side allow/block rule layer and no port-forward relay;
 there is nothing to configure, and reachability between members is unconditional. Revocation is the only member-level
 gate: a revoked device stops working entirely ([security-and-limitations.md](../core/security-and-limitations.md)).
-This reaches mesh members only — a physical LAN device *behind* a connected member is out of scope (the port-forward
-relay that used to bridge it is gone). Receivers can trust the overlay source: the **inbound source-IP
+This reaches mesh members only — a physical LAN device *behind* a connected member is out of scope (there is no
+port-forward relay). Receivers can trust the overlay source: the **inbound source-IP
 anti-spoofing** policy ensures every decrypted packet carries only the source its sender is entitled to
 ([security-and-limitations.md](../core/security-and-limitations.md)), so receiver-side services keyed on the overlay IP
 cannot be fooled by a member claiming another's address.
@@ -29,9 +28,8 @@ cannot be fooled by a member claiming another's address.
 ## The server's own admin UI on the mesh
 
 The **server is itself a member** of its base network — via its always-on embedded mesh node (device `server`, no
-flag to disable it; it is the server's ONE mesh member — renamed from `exit-node`, with the exit role on
-that same identity — it always advertises the gateway claim and is the mesh's **built-in internet exit** once
-approved in Devices). It holds an overlay IP and
+flag to disable it; it is the server's ONE mesh member and carries the exit role on that identity — it always
+advertises the gateway claim and is the mesh's **built-in internet exit** once approved in Devices). It holds an overlay IP and
 serves the **full admin UI there**: any connected member can open `http://<server-ip>:8787` (the same web port as on
 loopback; the mesh listener stays plain HTTP even when the server's built-in TLS is enabled — its traffic rides the
 mesh's end-to-end encrypted sessions). The token gate is identical to loopback: being inside the network buys reachability,
@@ -39,13 +37,12 @@ not authorization; every request still needs the admin code ([server.md](../serv
 in the UI removes this access path while the server's own loopback UI keeps
 working either way.
 
-> **Upgrading — operator cleanup, with the reversal.** An updated server simply starts registering as
-> `server` and ignores the old identity file. What the update does NOT do is clean up: revoke the now-stale
-> `exit-node` device record in the web UI and remove `<data>/exit-node-key.json` if present. The server
-> is the built-in exit again, so **do not** flush
-> the `IDNET`/`IDFWD` chains as cleanup — the current node's setup converges on those same chains at every start (and
-> a running server would simply rebuild them) — and forwarding is wanted again: the installer owns
-> `/etc/sysctl.d/90-idnet-server.conf`. A leftover client-style `/etc/sysctl.d/90-idnet.conf` from the exit era is
+> **Inert leftover files.** The server registers as `server`; a stale `exit-node` device record and
+> `<data>/exit-node-key.json` are ignored and may be removed. The server
+> is the built-in exit, so **do not** flush
+> the `IDNET`/`IDFWD` chains as cleanup — the node's setup converges on those same chains at every start (and
+> a running server would simply rebuild them) — and forwarding is wanted: the installer owns
+> `/etc/sysctl.d/90-idnet-server.conf`. A leftover client-style `/etc/sysctl.d/90-idnet.conf` is
 > inert and may be removed. Approve the `server` device in Devices to make the exit effective; leave it unapproved
 > for a coordination-only server.
 
@@ -81,32 +78,14 @@ directly).
   (green while a direct path is possible, grey once either side declared the tcp transport — the tooltip then reads
   "direct needs UDP on both sides"; the green tooltip adds "direct path active" while traffic really bypasses
   the server). The overlay ip cell IS the copy control (click copies it). The page carries **no
-  row actions and no rule cards**: the Access rules and Port forwards cards and the row's block/unblock toggle are
-  gone, and the view id is `devices` now — an old `#/firewall`
+  row actions and no rule cards**: there is no Access rules card, Port forwards card or row block/unblock toggle;
+  the view id is `devices`, and a `#/firewall`
   bookmark lands on it through `store.ts` `LEGACY_PAGES`.
 - **CLI**: `idnet-client-linux peers [--web-port N] [--web-host IP] [--web-token T | $IDNET_WEB_TOKEN]` (`idnet-client-mac peers` on macOS — same
   command, shared code) — reads the running instance's web API
   (default port 8788; a generated token is never printed — it lives 0600 in `<config dir>/web-token`, which every
   one-shot command (`peers`, `doctor`, `status`, `connect`, `disconnect`) reads after flag/env; see
   [desktop client — Command-line surface](../clients/desktop-client.md#command-line-surface)).
-
-## Per-peer access rules and port forwards — gone
-
-The two client rule layers are gone end to end — Web UI cards, the `/api/access-rules` and `/api/port-forwards`
-areas (both answer the host's unknown-route answer), the `access-rules` and `port-forwards` CLI commands (unknown
-commands now), the file-backed stores (`AccessRuleStore` / `PortForwardStore`) and the engine enforcement
-(`PeerAccessPolicy` in `MeshNode`, the `PortForwarder` relay) — so every port and every packet between members is
-unconditionally available: allow-all with no configurable exceptions. What survives: the router's block-row refusal
-(the Traffic table's `block` rows — a routing decision, not a member gate; the old internet filter is those rows).
-
-- **Orphaned files stay.** A client started with old `access-rules.json` / `port-forwards.json` on disk applies
-  nothing and starts no relay — the files are never read, never deleted and never cleaned up;
-  remove them by hand if you want them off the disk.
-- **Old bookmarks land.** The Devices view id renamed `firewall` → `devices` (`#/devices`); the retired `#/firewall`
-  still parses onto it (`LEGACY_PAGES`), like the retired Profiles and DNS ids.
-- **The stats surface left too.** `DropAccessBlocked` is gone from `TrafficStats`, the drops shape of `/api/stats`
-  carries no `accessBlocked` (a journal file written by an older build reads the missing member as 0), and the
-  peer-path doctor's counters no longer list an `access-blocked` line.
 
 ## The LAN-direct lane
 
@@ -126,8 +105,8 @@ it). You see the relation as the **LAN** badge in the Devices list; `idnet-clien
   `routing.json`), where a direct path is impossible by design — the direct copy is UDP-only. Each node declares its
   transport at registration (the directory echoes it to every peer), so the badge says what direct *can* do, not merely
   what subnet the peer is on; the declared value updates when a member reconnects on the other transport. The doctor's
-  path words are unchanged (`lan` / `lan, direct` stay path facts — a tcp side never grows them); whether own
-  `direct = off` should also grey the badge was deliberately left out (that state stays a reachability
+  path words stay (`lan` / `lan, direct` are path facts — a tcp side never grows them); own
+  `direct = off` deliberately does not grey the badge (that state stays a reachability
   fact).
 
 ## Troubleshooting "I can't reach my peer"
@@ -152,7 +131,7 @@ it). You see the relation as the **LAN** badge in the Devices list; `idnet-clien
 
 ## What this is NOT
 
-- Not scoped access: there is no per-peer rule layer any more — every member reaches every other
+- Not scoped access: there is no per-peer rule layer — every member reaches every other
   member on every port, by design. Revocation is the only member-level
   gate: it removes a device, it does not scope what the remaining devices may talk to. Server-enforced ACLs are future
   work (see [security-and-limitations.md](../core/security-and-limitations.md)).
