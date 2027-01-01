@@ -2,6 +2,10 @@
 
 Workflow skills (`commit`, `find-a-way`, `implement`, `knowledge-base`, `review`, `sweep`, `to-pull-request`, `to-spec`, `why`) come from the **`id-skills`** set (`github.com/idchrono/id-skills`), which the harness loads from its skills config; this repo deliberately carries no copy of them under `.agents/skills/`. The skills read the project facts they need from this file.
 
+# Infrastructure
+
+The full infrastructure description — the repository map, the toolchain pins, the build, the style/pre-commit gates, the test suite, the web-UI tooling, the CI and release pipelines, the official update feed and the runtime deployment shape — lives in [`knowledge-base/guides/infrastructure.md`](knowledge-base/guides/infrastructure.md). **Read it before touching any of that infrastructure and follow its "Rules for an agent" section** — it binds on top of this file. The points it adds beyond the sections below: never rename, skip or weaken a CI job or the `verify` aggregator (the ruleset matches `verify` by name); the repository stays public (the update feed has no fallback source); secrets ride GitHub Actions secrets only — the one committed pin is `IDNET_ANDROID_CERT_SHA256` in `release.yml` and must stay non-empty; a workflow needs its own pinned, sha256-checked copy of any CLI tool (the self-hosted fleet image guarantees nothing on PATH).
+
 # Code style
 
 Style is defined in `.editorconfig`: spaces only (no tabs), 4-space indent for C#, braces required on single-line `if`/`while`/`for` bodies (`IDE0011 = error`). The pre-commit hook at `.githooks/pre-commit` runs two separate `dotnet format` passes — `dotnet format IdNet.slnx whitespace` and then `dotnet format IdNet.slnx style` — and re-stages the files it fixed. A commit with a partially staged `.cs` or build/style file is refused — stage the whole file or move the unstaged part aside (never with `git stash`). Enable it per clone with `git config core.hooksPath .githooks`.
