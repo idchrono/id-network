@@ -4,7 +4,7 @@ title: Testing the suite — load invariance, hang net, meaningfulness, seeded f
 description: 'How the ten per-product test projects stay honest under load and on time: xUnit v3 executables on the VSTest path, the uniform per-test hang net over the inner TimingBudget/Wait outcome waits, the load-invariance contract every timing-sensitive test carries (the storm''s thread-pool stall class, kernel UDP tail-drops, process-wide statics), the collection lanes and load harnesses that prove it, the meaningfulness rubric, the source guards, the test-support seams and their gate tests, the seeded fuzz harness over the wire-facing parsers, the documented flake classes and the gate-run attribution handling.'
 tags: [testing, xunit, load-invariance, flakiness, fuzzing, quality, guide]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2027-01-01T21:06:25+05:00 }
+generated: { by: agent/deepseek-flash, at: 2027-01-01T21:27:18+05:00 }
 ---
 
 # Testing the suite
@@ -86,11 +86,15 @@ waits for a produced value; the condition is the outcome ("the relay is ready", 
 budget only bounds how long a real defect may take to surface. The two slack numbers stay apart on purpose:
 raising `LoadFloor` is not unconditionally safe — a `SettleAsync` window that a product/test TTL bounds from
 above breaks once the floor pushes the window past that TTL — so `StallClass` rides only the budgets that span
-stalled continuations, today the redial pacing family: `RedialGap(rung)`, the ceiling a wall-clock gap between
-two failed redial attempts carries (the rung × the 1 s step + the stall class + the floor), and
-`RedialSeries(attempts)`, the span of a series of failed attempts — the sum of those gaps, each wait carrying
-the shape of `RedialGap`, so the wait outlasts every gap it lets through. A timing flake is fixed at its cause
-(a call-site budget, a liveness knob, a collection lane), never by raising the floor.
+stalled continuations. Today they are the redial pacing family — `RedialGap(rung)`, the ceiling a wall-clock
+gap between two failed redial attempts carries (the rung × the 1 s step + the stall class + the floor), and
+`RedialSeries(attempts)`, the span of a series of failed attempts: the sum of those gaps, each wait carrying
+the shape of `RedialGap`, so the wait outlasts every gap it lets through — and the general shape
+`BeatWithStall(beats)`: beats × the 20 ms sampling beat + the stall class + the floor, the ceiling a wall-clock
+window spanning stalled thread-pool continuations carries, its beat part `Beat`'s generic fallback (the product
+work the window waits for), the stall class the slack a full-suite storm imposes on the continuations bracketing
+it. A timing flake is fixed at its cause (a call-site budget, a liveness knob, a collection lane), never by
+raising the floor.
 
 A budget's margin carries the storm's measured stall class, and a test's cancellation token outlasts every wait
 below it — a loaded box must not cancel a test mid-chain. The wait stays outcome-based in all of it: a fixed
@@ -355,7 +359,7 @@ end state — the end state is load-invariance, the gate green without attributi
 
 | Class | How it presents | Fix shape |
 |---|---|---|
-| Storm-stalled thread-pool continuation | The product timer/continuation a wait polls (rekey ok, close wait, register-timeout conversion, redial ladder, heartbeat/cadence loop, drain continuation) stalls in the 16–26 s class and holds the outcome past a tight budget; the cts fires mid-chain and the failure reads as a timeout/OCE, not the assertion. A per-attempt window narrower than the storm's delivery latency consumes the outcome in the NEXT attempt (index mismatch) and silently drops it. | Budgets carry the stall class with margin; the cts outlasts every wait; waits stay outcome-based; per-attempt windows wider than the delivery-latency class; a marker accepted from ANY attempt (a marker surfacing IS the claim). Sequential work whose server-side span would sum storm-stalled latencies runs concurrently (`Task.WhenAll`). |
+| Storm-stalled thread-pool continuation | The product timer/continuation a wait polls (rekey ok, close wait, register-timeout conversion, redial ladder, heartbeat/cadence loop, drain continuation, an unattended multi-stage pipeline of pure thread-pool stages) stalls in the 16–26 s class and holds the outcome past a tight budget; the cts fires mid-chain and the failure reads as a timeout/OCE, not the assertion. A one-shot output read catches a pre-delivery state because the storm stalled the delivery continuation between two output lines — the failure reads as the missing line, not a timeout. A per-attempt window narrower than the storm's delivery latency consumes the outcome in the NEXT attempt (index mismatch) and silently drops it. | Budgets carry the stall class with margin; the cts outlasts every wait; waits stay outcome-based; per-attempt windows wider than the delivery-latency class; a marker accepted from ANY attempt (a marker surfacing IS the claim). Sequential work whose server-side span would sum storm-stalled latencies runs concurrently (`Task.WhenAll`). |
 | Process-wide statics across parallel classes | Foreign lines leak into an AppLog-ring diff window or the stderr mirror; the 500-line ring rolls a line out before the wait's first poll; a concurrent `ConfigPaths` override swap races a state-file read (`DirectoryNotFoundException`); an unobserved-task spin ends on a foreign fault. | The `engine-shared` lane serializes every class touching the static; T0 `AppLog.Last()` capture OR'd into the ring diff; marker-filtered spin; stderr-mirror filter; search scoped to a baseline taken AT the event. |
 | Ephemeral-port reserve→bind race | The OS-assigned port is taken between the TCP reservation and the UDP bind (or an `HttpListener` bind): "Address already in use" under parallel sockets. | Bounded re-reservation retry (a fresh port per collision, capped so a genuinely exhausted range cannot loop); the original error shape still surfaces after the bound. |
 | Kernel UDP tail-drop | Both directions share the server's one UDP socket buffer (~213 KB ≈ 130 datagrams); a loaded run starves the read loops and the kernel silently tail-drops the excess inside tolerance; open-loop pacing pushes into a ~3-frame buffer; a quiet-wall-clock drain misses late frames behind a lagging writer. The server's rekey admission budget (sized for the production 5-min cadence) refuses a deliberate fast-cadence rekey. | Closed-loop pacing riding the relayed counter; lag tolerance sized to the kernel buffer (worst-case pile-up < buffer); exhaustive drain (no wall-clock quiet assumption); the `floodGuard` fixture seam sizes the admission budget to the test's cadence (every assertion stands; the budget has its own dedicated tests). |
