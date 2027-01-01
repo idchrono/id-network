@@ -1,10 +1,10 @@
 ---
 type: Component
-title: macOS network-service DNS override (system DNS redirection; the pf rdr is retired)
-description: 'The macOS form of system-DNS redirection: the session resolver holds loopback :53 (127.0.0.1, else 127.0.0.2–127.0.0.9) and the ACTIVE network service''s DNS server list is pointed at it through networksetup for the session — snapshot first to dns-override.json, restored on teardown, on a failed install and by cleanup-routing — and the install is proven by fresh .idnet probe names resolved through the system resolver (re-issued within the 2 s budget). The pf rdr anchor that once did this is retired; only an older build''s leftover is flushed.'
+title: macOS network-service DNS override (system-DNS redirection)
+description: 'The macOS form of system-DNS redirection: the session resolver holds loopback :53 (127.0.0.1, else 127.0.0.2–127.0.0.9) and the active network service''s DNS server list is pointed at it through networksetup for the session — snapshot first to dns-override.json, restored on teardown, on a failed install and by cleanup-routing — and the install is proven by fresh .idnet probe names resolved through the system resolver (re-issued within the 2 s budget). cleanup-routing flushes any leftover pf anchor.'
 tags: [core, macos, dns, net]
 status: stable
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T14:05:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2027-01-01T21:06:25+05:00 }
 ---
 
 # Purpose
@@ -12,22 +12,22 @@ generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T14:05:00+05:00 }
 Make a macOS machine's ordinary name lookups reach the session resolver, so `domain` rows see real traffic. macOS
 fronts every lookup with **mDNSResponder**, which resolves through the DNS servers of the **active network service** (and
 sends those queries to those servers, not to loopback). The client therefore points that service's DNS server list at this host's resolver for the length of the session — the
-same shape Windows shipped long ago ([win-dns-override](win-dns-override.md)) and the one proven live on the reporting
-host: with the active service's DNS set to `127.0.0.1`, observation went live — `forwardedQueries` and `mappedNames`
-moved, the observation ring filled with real names, and a saved `domain` row answered `row #N → gateway <node>`.
+same shape as Windows ([win-dns-override](win-dns-override.md)): with the active service's DNS set to `127.0.0.1`,
+observation is live — `forwardedQueries` and `mappedNames` move, the observation ring fills with real names, and a saved
+`domain` row answers `row #N → gateway <node>`.
 
 A network service's DNS server list carries **no per-server port** — every app asks `<server>:53` — so a redirecting
 session's resolver must hold loopback **:53** ([MacResolverBind](#the-bind-ladder-macresolverbind)). The override is
 installed while a forwarding session runs ([`dns-forwarding`](client-dns-modes.md) —
-every non-exit session, so the install is always armed; `SetupDnsRedirect` / `SetupDnsRedirectWithPlainEscape`, which
-now do the same thing on macOS); it is restored on
+every non-exit session, so the install is always armed; `SetupDnsRedirect` / `SetupDnsRedirectWithPlainEscape` do the
+same thing on macOS); it is restored on
 disconnect, on a failed apply, and by `cleanup-routing` after a crash, from a state file written before anything changed.
 
-**The pf form it replaced is retired.** A loaded `rdr` is not evidence of observation, and on macOS 26
+**Observation does not depend on any pf `rdr`.** A loaded `rdr` is not evidence of observation, and on macOS 26
 it can never be: a child anchor loaded under `com.apple/*` is stored and read back but never
 evaluated (`pfctl -s Anchors` does not even list it), and an **attached** `rdr` that does translate a direct loopback
-query still misses mDNSResponder, which queries its own upstreams. `PfDnsRedirect` no longer runs on the observation
-path; the anchor it used to load is only flushed as upgrade debris.
+query still misses mDNSResponder, which queries its own upstreams. `PfDnsRedirect` is not on the observation path; it
+only flushes a leftover anchor.
 
 # The service override (`MacDnsOverride`)
 
@@ -115,7 +115,7 @@ that matters — the OS's own resolver. `DnsGate.EnsureLocalDns` sees `IClientPl
   `the system DNS redirection is not proven: system DNS does not reach the session resolver (…)`.
 
 `DnsGate.ProveLoopbackRedirect` (the dial of the OS stub at `127.0.0.53:53`) stays in the tree behind its
-`LoopbackProbeSender` seam — no production adapter takes that path today (the seam drives it in tests, and a future macOS
+`LoopbackProbeSender` seam — no production adapter takes that path (the seam drives it in tests, and a future macOS
 adapter that still translated in the kernel would); the real macOS adapter is decided by `DnsRedirectUsesSystemResolver`
 before it.
 
@@ -132,38 +132,14 @@ override exists), and `MacPlatform.DetectSystemDns` keeps it truthful afterwards
 - without a record, the live `scutil --dns` answer is filtered of the override's own `127.0.0.1`..`127.0.0.9` markers
   (`IsDnsOverrideMarker`).
 
-# The retired pf form (history)
-
-The retired form ran the macOS observation redirect as a pf `rdr`, loaded
-into the runtime anchor `com.apple/000.idnet-dns` instead of editing `/etc/pf.conf`, with the plain-escape pair
-for a mixed forwarder list:
-
-```
-# idnet dns redirect begin — managed by the idnet client; do not edit between markers
-# (the next line appeared only when the forwarder list carried a plain entry)
-no rdr on lo0 inet proto { udp, tcp } from any port 53500:53515 to 127.0.0.0/8 port 53
-rdr pass on lo0 inet proto { udp, tcp } to 127.0.0.0/8 port 53 -> 127.0.0.1 port <localPort>
-# idnet dns redirect end
-```
-
-and `PfDnsRedirect.Install`/`InstallWith` proved the pf layer in order (pf reports `Status: Enabled` after at most one
-`-E`; the live main ruleset's `pfctl -s rules` attaches both stock `com.apple/*` anchor points,
-`MissingAppleAnchorPoints`; the `-s rules`/`-s nat` read-back carries the `rdr` signatures) before loading it, with
-the loopback self-test as the fourth layer. Those members still exist and are still pinned by
-`tests/IdNet.Core.Tests/PfDnsRedirectTests.cs` (the block shapes, the proof order, each failing layer), but **nothing on the
-macOS observation path calls them**: `MacPlatform.SetupDnsRedirect` is the service override. `PfDnsRedirect.Remove()` is
-its only production caller now, from `MacPlatform.CleanupRouting`, and `EnsurePfEnabled` is still shared by the leak
-guard and exit-NAT roles.
-
 # Removal and pf debris
 
 - **Disconnect** (the engine's teardown — `TeardownCoordinator.TeardownAsync` → the DNS gate's `RemoveSessionDns` → `MacPlatform.TeardownDnsRedirect`): `MacDnsOverride.Remove(DnsOverrideStatePath)` —
   every recorded service restored by name, cache flushed, `dns-override.json` deleted.
-- **`cleanup-routing`** (`MacPlatform.CleanupRouting`): the older host-state drain, then `PfDnsRedirect.Remove()` — which
-  flushes `com.apple/000.idnet-dns` (`pfctl -a com.apple/000.idnet-dns -F all`) so an older build's anchor does not outlive
-  the upgrade, and strips an **older** marker block out of `/etc/pf.conf` (every other rule byte-for-byte, reloading the
-  file only when the strip changed it) — then `MacDnsOverride.Remove` restores a killed session's servers from the state
-  file.
+- **`cleanup-routing`** (`MacPlatform.CleanupRouting`): the host-state drain, then `PfDnsRedirect.Remove()` — which
+  flushes a leftover `com.apple/000.idnet-dns` anchor (`pfctl -a com.apple/000.idnet-dns -F all`), and strips a
+  leftover marker block out of `/etc/pf.conf` (every other rule byte-for-byte, reloading the file only when the strip
+  changed it) — then `MacDnsOverride.Remove` restores a killed session's servers from the state file.
 - The current path writes no `/etc/resolver` file, does not touch `resolv.conf`, and writes no `/etc/pf.conf` rule.
 
 # Interface
@@ -192,7 +168,7 @@ read throwing, re-apply (same service / new service / offline), restore by name 
 "no pf command is ever produced" pin. `MacResolverBindTests` pins the ladder order, plain-loopback first, a held loopback
 moving to the next alias, a non-default port riding every attempt, and all nine held throwing the named reason with
 nothing changed. `MacPlatformTests` covers the platform glue: the shared state path across install/teardown, a network-change
-re-apply firing before the host callback, `cleanup-routing` restoring a crashed override and flushing the legacy anchor,
+re-apply firing before the host callback, `cleanup-routing` restoring a crashed override and flushing a leftover anchor,
 and the recorded-servers substitution in `DetectSystemDns` (our marker always dropped, a torn file as "nothing recorded").
 The engine half is in `ClientDnsModesTests`: a system-override session binding the ladder's pick and pointing the override
 at exactly it, a probe the resolver counts as proven on the first try (a fresh `idnet-probe-<16 hex>.idnet` name, never

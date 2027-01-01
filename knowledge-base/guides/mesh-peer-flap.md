@@ -1,10 +1,10 @@
 ---
 type: Guide
 title: Mesh peer join/leave flapping — identify and remedy
-description: 'A mesh peer that logs `[mesh] - <name> left` / `[mesh] + <name> joined` every ~60 s is re-registering from its own side: the peer''s control link goes silent or dies, and the server''s presence reaper (45 s) and the client''s dead-link check (60 s) shape the cycle. Peer-side power-management steps, the build floor, the deciding log lines and what to capture if the flap persists.'
+description: 'A mesh peer that logs `[mesh] - <name> left` / `[mesh] + <name> joined` every ~60 s is re-registering from its own side: the peer''s control link goes silent or dies, and the server''s presence reaper (45 s) and the client''s dead-link check (60 s) shape the cycle. Peer-side power-management steps, the required client build, the deciding log lines and what to capture if the flap persists.'
 tags: [mesh, operations, troubleshooting, guide]
 status: stable
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T16:20:07+05:00 }
+generated: { by: agent/deepseek-flash, at: 2027-01-01T21:06:25+05:00 }
 ---
 
 # Mesh peer join/leave flapping
@@ -16,12 +16,12 @@ reconcile that prunes a sessionless peer the snapshot does not carry, a member t
 re-registration of that peer** — the peer's own link flaps, not the mesh's routing. The deciding log lines and the
 window-search workflow are the [incident log analysis](incident-log-analysis.md) guide; this page is the remedy.
 
-## Mechanism space on current builds
+## Mechanisms
 
 The server evicts a member (`PeerLeft` broadcast + control-socket close) from exactly three places: the control read
 loop's end (the peer's socket closed or reset), the **presence reaper** (a member silent longer than the 45 s presence
 timeout, swept every 15 s), and revocation (logged separately, never self-healing). A peer that comes back within
-seconds is being torn down by the first two, and on current builds both are shaped by the peer's own silence or link
+seconds is being torn down by the first two, and both are shaped by the peer's own silence or link
 death — the trigger is the peer's side:
 
 - **Peer-side silence (device sleep / power management).** The peer's client stops sending `ControlPing`s — the OS
@@ -45,11 +45,11 @@ mechanics (capped 1→300 s backoff, monotonic clocks) are [node-agent — Heart
 
 ## Build floor
 
-Every client must run a **current build** — one whose control heartbeat pings on the unconditional cadence above. A
-build whose heartbeat fires only during silence lets any fast-flapping member's broadcast storm starve the quiet
+Every client must run a build whose control heartbeat pings on the unconditional cadence above. A client whose
+heartbeat fires only during silence lets any fast-flapping member's broadcast storm starve the quiet
 members' pings, and the presence reaper then cycles every quiet member every ~60 s **in lockstep** (every member EXCEPT
-the one flapping faster than the cadence). Upgrade before troubleshooting anything else; the lockstep-across-all-members
-signature is the tell of such a build, and the [incident log analysis](incident-log-analysis.md) caveat names it.
+the one flapping faster than the cadence). Upgrade such a client before troubleshooting anything else; the lockstep-across-all-members
+signature is the tell, and the [incident log analysis](incident-log-analysis.md) caveat names it.
 
 ## Operator steps on the flapping peer
 
@@ -81,12 +81,12 @@ on the server admin Logs page (debug level) — and read the deciding lines:
 
 ## If the flap persists after the remedies
 
-The mechanism space above is exhaustive for current builds — what remains is a specific device or network fault. Capture,
+The mechanism space above is exhaustive — what remains is a specific device or network fault. Capture,
 over a window that shows the flap:
 
 - the server admin Logs at **debug** for the peer's node id (its `presence:` and `tcp: … closed` lines with UTC times),
 - the peer's own client log for the same window (its `control link lost …` reason and any `hang watchdog` line),
-- whether ANY other member flaps in the same window — lockstep ⇒ re-check the build floor.
+- whether ANY other member flaps in the same window — lockstep ⇒ re-check the client build.
 
 Re-run the deciding procedure against the captured window. A flap that survives unrestricted battery, a current build
 and a stable network is a device-specific fault (a failing Wi-Fi adapter, a vendor kernel killer) — the captured window

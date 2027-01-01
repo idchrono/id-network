@@ -5,16 +5,14 @@ description: The house rules for anything that writes or logs a credential — o
 tags: [security, secrets, file-modes, redaction]
 status: stable
 
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-31T06:37:46+05:00 }
+generated: { by: agent/deepseek-flash, at: 2027-01-01T21:06:25+05:00 }
 ---
 
 # Purpose
 
-Every credential the product persists or logs follows the same rules, so "is this file safe?" has one answer.
-Before the rules existed as ~15 hand-rolled copies of
-"write, then chmod" — each with its own gap (a world-readable window between write and chmod, a tmp file adopted at
-its planted mode, `IsLinux()||IsMacOS()` silently skipping Android/BSD, dirs created at the umask default). Now there
-is one writer and one set of contract statements, and the gaps are closed with tests at every site.
+Every credential the product persists or logs follows the same rules, so "is this file safe?" has one answer:
+one writer and one set of contract statements, with tests at every site covering the write→chmod window, a planted
+temp file's mode, Android/BSD platform coverage and the directory mode.
 
 # The one writer
 
@@ -26,8 +24,7 @@ ServiceFiles.EnsureDirectory(dir, UnixFileMode.UserRead | UserWrite | UserExecut
 ```
 
 `WriteSecretFile` (`src/IdNet.Core/Install/ServiceFiles.cs`) gives **every write its own temp** — `<path>.<12-hex>.tmp`,
-a random per-write suffix (the old writer's fixed `<path>.tmp`, deleted before use, belonged to whoever got
-there first) — created with `FileMode.CreateNew` + `UnixFileMode 0600` under `!OperatingSystem.IsWindows()`, so a
+a random per-write suffix — created with `FileMode.CreateNew` + `UnixFileMode 0600` under `!OperatingSystem.IsWindows()`, so a
 file planted at the name makes the write fail rather than be adopted at its mode. The content (UTF-8, no BOM) is
 written and `Flush(flushToDisk: true)` runs **before the close**, so the temp is durable before the rename;
 `File.Move(..., overwrite: true)` then publishes it — the final path either does not exist or is already 0600, a
@@ -40,7 +37,7 @@ stale (the server's `data-tmp` class after a 5-minute floor, the client's `setti
 debris floor). `ServerKeyStore.Persist` (`server-key.json`) delegates to `WriteSecretFile` with the same bytes (the camelCase row +
 trailing newline). Windows has no POSIX mode to set, so the writer leaves its files there and the **Windows ACL layer
 closes the gap instead** (see below). `!IsWindows()` — not `IsLinux()||IsMacOS()` — is the required guard shape: it
-also covers Android and BSD, which the legacy guards skipped.
+also covers Android and BSD.
 
 **Users** (all through the same writer): server `<data>/web-token`, `server-key.json`, `clients.json`,
 `networks.json`, `security.json`, `backups.json`, `replay-floor.json` (the handshake replay table — replay
@@ -55,7 +52,6 @@ any local user could hand the running client an `idnet://` URL.
 
 A secret file under `C:\Program Files\idnet` is born with the directory's inherited `BUILTIN\Users:R` ACE — POSIX
 modes do not exist there, so the 0600 story has no Windows side.
-restores the invariant the retired PowerShell installer enforced with `icacls` but the C# port lost:
 `WindowsSecretAcl.Apply` (`src/IdNet.Client.Core/App/WindowsSecretAcl.cs`) sets a protected DACL
 (`D:P(A;;FA;;;SY)(A;;FA;;;BA)` — FullAccess for SYSTEM and BUILTIN\Administrators only, inherited ACEs stripped) on
 `web-token.txt` and `service-args.json` **after every write**, because the atomic tmp+rename publishes with the ACL
@@ -65,7 +61,7 @@ lost token. `SetFileSecurityW` is P/Invoked from **advapi32.dll** (kernel32 only
 
 # Self-heal beats refusal
 
-An existing file from an older build is **tightened on load, never refused** — refusing to start would brick real
+An existing file with looser permissions is **tightened on load, never refused** — refusing to start would brick real
 installs for a mode the user did not choose. `ReadTokenFileContents` and `ProfileStore.Load` chmod a more-permissive
 file to 0600 after the read (content beats mode: a failing chmod never loses the read, and the read stands
 regardless). The server's own secret loaders follow the same rule: `server-key.json`, the identity keypair
@@ -76,12 +72,12 @@ content is replay state, and a partially trusted table would reopen the replay w
 
 # Secrets never ride logs or argv echoes
 
-- **Argv tokens warn once — on the client, where the flag still exists.** Client `--web-token` puts the credential in every local process's
+- **Argv tokens warn once — on the client, where the flag exists.** Client `--web-token` puts the credential in every local process's
   `ps`/`/proc` view: the client logs exactly one Warn naming the channel and the env-file alternative. The message
   shape guarantees the value is never echoed — it is a pure `WebTokenArgvWarning(bool fromArgs)` that takes
   no value at all (`src/IdNet.Client.Core/App/ClientHost.cs`; `CliOptions` tracks the
   origin via `StartOptions.WebTokenFromArgs`). **The server has no argv token at all**
-   — its `--web-token` flag is removed and resolution is env
+  — no `--web-token` flag; resolution is env
   `IDNET_WEB_TOKEN` > the 0600 `<data>/web-token` file > freshly generated (only a generated value is ever written,
   atomically through the same secret writer; env supply never warns — it is not the argv channel).
 - **Settings files carry addresses, not credentials.** The server's `<data>/settings.json` (bind address, public-IP
@@ -103,8 +99,8 @@ content is replay state, and a partially trusted table would reopen the replay w
   and a lost passphrase makes the archive unrecoverable by design.
   The restore side earns that trust: `TarGz` records each member's real mode (files floored at 0600,
   setuid/high bits dropped), `idnet-server restore` extracts `--no-same-owner --no-same-permissions`, re-imposes
-  **0700 on the data dir and 0600 on the secret files** (even for a fresh `--data` and archives written by the old
-  fixed-0644 build), and refuses **symlink, hardlink and any other non-regular member** — via a `tar -tvzf` type
+  **0700 on the data dir and 0600 on the secret files** (even for a fresh `--data` and an archive whose recorded
+  member modes are looser), and refuses **symlink, hardlink and any other non-regular member** — via a `tar -tvzf` type
   gate run before unpacking, link targets also through the containment check — so a planted archive writes or links
   nothing outside the data dir.
 

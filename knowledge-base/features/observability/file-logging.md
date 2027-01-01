@@ -4,26 +4,24 @@ title: Log storage + incident analysis (client & server)
 description: Leveled logging on a Serilog engine persisted into SQLite (<data|config>/idnet.db, 7-day retention) on the server and desktop clients, live level control, the /api/logs query/download/clean/archive routes and the shared LogConsole.
 tags: [logging, observability, web-ui, diagnostics]
 status: stable
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-29T22:25:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2027-01-01T21:06:25+05:00 }
 ---
 
 # Purpose
 
-Before persistence existed logs lived only in memory and the journal: a 500-line client ring buffer mirrored to
-stderr, and raw `Console.WriteLine` calls on the server. Both sides now write through one shared
+Both sides write logs through one shared
 `ILogStore` seam into a WAL database (`<data>/idnet.db` on the server, `<config dir>/idnet.db` on desktop clients),
-7-day retention kept, and the whole day-file machinery (`UtcDailyFileSink`, `LogFileReader`) deleted. Android stays
-buffer-only by design — `IdNet.Client.Core` and `IdNet.Client.Droid` never reference the storage assembly, so no native
-`libe_sqlite3` ever enters the APK. The wire contract of `GET /api/logs` (+ `/download`) did not move a byte; on top
-of it both hosts gained realtime level management (`GET/PUT /api/logs/level` persisted through a generic
-`SettingsStore`), an explicit clean action (`POST /api/logs/clean`) and a gzip archive download
-(`GET /api/logs/archive`).
+with 7-day retention. Android stays buffer-only by design — `IdNet.Client.Core` and `IdNet.Client.Droid` never
+reference the storage assembly, so no native `libe_sqlite3` ever enters the APK. Both hosts provide realtime level
+management (`GET/PUT /api/logs/level` persisted through a generic `SettingsStore`), an explicit clean action
+(`POST /api/logs/clean`) and a gzip archive download (`GET /api/logs/archive`), beside the `GET /api/logs`
+(+ `/download`) query contract.
 
 both web UIs show the **same Logs page** — the shared management strip above one shared console — so
 the operator flow is a time-window search on both hosts: find the warn/error line in the client's Logs console and note
 its UTC time window → search the same window on the server
 admin UI's Logs page → refine with facets/filters/preset windows over paged newest-first queries → download any
-filtered slice (plain `.log` or gzipped). There is no incident modal, copy block or paste box any more.
+filtered slice (plain `.log` or gzipped). There is no incident modal, copy block or paste box.
 
 # Levels
 
@@ -32,7 +30,7 @@ lowercase name. What lands where:
 
 | level | used for | store + ring + web UI | stdout/stderr mirror (journald) | Android logcat |
 |---|---|---|---|---|
-| `debug` | diagnostics: every former `[diag]` channel (MeshNode handshakes/stale sessions, the minute `stats:` heartbeat, DNS/DoH, local-exit, platform TUN/DNS plumbing, server `_diag`, embedded server-node bootstrap) | yes while the configured level is `debug` | **never** | `d` |
+| `debug` | diagnostics: MeshNode handshakes/stale sessions, the minute `stats:` heartbeat, DNS/DoH, local-exit, platform TUN/DNS plumbing, server `_diag`, embedded server-node bootstrap | yes while the configured level is `debug` | **never** | `d` |
 | `info` | lifecycle: connect/disconnect, mesh up, presence, listeners, banners | yes | yes | `i` |
 | `warn` | degradation that self-heals or falls back: retries, refusals, fallbacks, reconnects | yes | yes | `w` |
 | `error` | did not happen and will not heal this session: failed connect, failed NAT, unhandled exception | yes | yes | `e` |
@@ -47,8 +45,8 @@ lowercase name. What lands where:
   `GET /api/server/mesh.exitNat` ([web-api-contract](../../server/web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-and-exit-admin)).
 * **Effective level precedence** (identical resolver on both sides, `StartupLogLevel.Resolve`): an explicit
   **`--log-level LEVEL` flag** beats env **`IDNET_LOG_LEVEL`**, both beat **settings.json** (`"logLevel"` key), which
-  beats the built-in default — **`warn` on the server** (`IdNetLogging.DefaultLevel`, raised from debug) and **`debug` on the desktop and Android clients**
-  (`AppLog.ClientDefaultLevel`, untouched by the flip). A present flag/env is a **hard override for the whole process**:
+  beats the built-in default — **`warn` on the server** (`IdNetLogging.DefaultLevel`) and **`debug` on the desktop and Android clients**
+  (`AppLog.ClientDefaultLevel`). A present flag/env is a **hard override for the whole process**:
   it wins over any
   later UI change (which still persists, seeding only the next start without them) — the Web UIs show the deciding
   source (`flag | env | settings | default`) and warn when a startup override re-asserts at boot. Tokens are
@@ -63,14 +61,13 @@ lowercase name. What lands where:
   line of that kind carries ` (+N suppressed)`. Covers tun packet-handler / UDP-receive / data-link handler faults, the
   unopenable data-link frame drop line (`tcp: data-link frame not openable under any live session key — dropped …`),
   DNS handle/malformed/upstream-failed/DoH-forward/SERVFAIL lines and `DohClient` errors.
-* **Per-packet / per-query lines are gone** (they flooded storage at debug): the MeshNode `{type} -> {peer}: direct
-  to … / relay via …` route lines, `no such peer in directory`, `no exit nodes in the mesh`, `failed auth/replay`,
-  the tun DNS-drop line, the server's `relay dropped — no destination`, and the DNS per-query `-> upstream` /
-  `-> <ip>|NXDOMAIN` / `-> DoH` answers. Their counters still count: the client's minute heartbeat reads
+* **Per-packet / per-query lines are not logged** (they would flood storage at debug): no MeshNode route lines,
+  `no such peer in directory`, `no exit nodes in the mesh`, `failed auth/replay`, tun DNS-drop line, the server's
+  `relay dropped — no destination`, or DNS per-query answers. Their counters still count: the client's minute heartbeat reads
   `stats: udp tx=… rx=…[, link tx=… rx=… q=… up|down], peers=…, control=up|down, transport=udp|tcp, drops no-peer=N
   no-exit=N auth-failed=N spoofed=N data-link=N link-queue=N link-rx=N`; the server's minute diag keeps its `dropped=` counters.
 
-## Current stage — the server ships quiet
+## Server default: quiet
 
 The server's code default (`IdNetLogging.DefaultLevel`) is **`warn`**: a shipped server writes warn/error only, and
 debug or info lines appear solely after an explicit raise — `--log-level debug|info`, `IDNET_LOG_LEVEL`, or the Logs
@@ -88,9 +85,8 @@ An operator decision, no code change involved:
    restarting it (exact commands in [deploy-run](../../guides/deploy-run.md#log-level)). Debug lines stop being
    written below debug; the console mirror is unchanged (it never carried debug). Remember that an env/flag override
    set anywhere wins over the stored setting at next boot.
-2. The **server default was `debug` during trial operation —
-   raised the shared constant to `warn`** (the server ships quiet); the client binaries were left at debug on purpose
-   (`AppLog.ClientDefaultLevel`). Nodes that already configured a level keep working unchanged.
+2. The **server default is `warn`** (the server ships quiet); the desktop and Android clients default to `debug`
+   (`AppLog.ClientDefaultLevel`). A node that already configured a level keeps it.
 3. **Android has no flag, env or persisted setting**: its level only changes with a release that ships a different
    default (its in-app UI can move the switch for the current run like every client — nothing persists).
 
@@ -139,9 +135,9 @@ connection checkout, creates schema idempotently, and coexists safely with the o
   `logs(id INTEGER PRIMARY KEY, ts_utc INTEGER NOT NULL, day INTEGER NOT NULL, level INTEGER NOT NULL, message TEXT NOT NULL)`
   with indexes on `(day)`, `(level)`, `(ts_utc)`; `ts_utc` is Unix milliseconds UTC, `day` a derived `yyyyMMdd` int for
   cheap whole-day cutoffs. **Retention: rows strictly older than 7 whole UTC days are deleted at open and once per UTC
-  day rollover** (`PruneExpired`, replacing the retired sink's prune; there is no daily size cap anymore — the row
-  store plus retention bounds volume). Queries translate the old semantics into SQL (window, level floor/exact/levels,
-  ordinal substring); regex stays caller-side exactly as before. `QueryBackward` pages newest-first over a descending
+  day rollover** (`PruneExpired`; there is no daily size cap — the row
+  store plus retention bounds volume). Queries implement the same semantics in SQL (window, level floor/exact/levels,
+  ordinal substring); regex stays caller-side. `QueryBackward` pages newest-first over a descending
   keyset `(day, id)` while keeping the frozen wire cursor token base64 `<yyyyMMdd>:<offset>` — inside the named day the
   offset reads as an exclusive write-order **row-id cutoff**, so paging stays resumable and opaque on the wire. A page
   stops at `Limit` matches or after **500 000 rows scanned / ~1000 ms** (`WorkCapped = true`, resumable cursor at the
@@ -171,7 +167,7 @@ on `version` (evolution is additive).
 
 * `Debug`/`Info`/`Warn`/`Error(string)` — every call site names its level. `MinimumLevel` is one `LoggingLevelSwitch`
   shared with the store writer: a line below it is dropped from the ring, the database and the SSE `log` frame alike.
-* The ring keeps BOTH renderings per line: the byte-identical legacy `HH:mm:ss.fff message` for `Snapshot()` / stderr
+* The ring keeps BOTH renderings per line: the compact `HH:mm:ss.fff message` form for `Snapshot()` / stderr
   mirror / SSE `line`, and a structured UTC-ms entry for queries — buffer/store entries dedupe identically in
   `/api/logs`. The stderr mirror shows only `max(info, MinimumLevel)`.
 * Persistence attaches **only from desktop process entry paths**: each host program builds
@@ -186,16 +182,16 @@ on `version` (evolution is additive).
 
 Its own class, still **buffer-only** (no database): `Debug/Info/Warn/Error` feed a 500-line ring and a Serilog logger
 whose only sink is logcat — tag `idnet`, priorities `d`/`i`/`w`/`e` (`adb logcat -s idnet`). The level switch defaults
-to `AppLog.ClientDefaultLevel` (debug — only the server default moved); there is no flag or env on Android. The phone
+to `AppLog.ClientDefaultLevel` (debug); there is no flag or env on Android. The phone
 shows the SPA's Logs page like every platform: those lines come from the **shared Client.Core AppLog**, streamed over
 the JS bridge as `log` frames — and all `/api/logs*` routes answer on Android too: query/download/archive from the ring
 alone (archive = valid gzip of the ring slice), clean reports zero without creating any file, PUT level moves the
 switch for the run but persists nothing (no settings store wired). The
 strip's two download taps also *save* there: the blob hands itself to the shell's `__idnet/dl-*` chunked bridge
 (`LogManagement`'s `saveBlob` hook → `transport.ts` `downloadBlob`) and lands on disk through the SAF create-document
-chooser ([Android client](../../clients/android-client.md#download-bridge-saving-generated-files-on-android)) — before that the WebView silently dropped the `blob:` anchor click and nothing ever arrived.
+chooser ([Android client](../../clients/android-client.md#download-bridge-saving-generated-files-on-android)) — the WebView silently drops `blob:` anchor clicks.
 This Droid-side ring (shell/service/platform lines)
-reads back via logcat; the old native `LogActivity` panel is deleted.
+reads back via logcat.
 
 ## Server (`ServerLog`, namespace `IdNet.Server.Logging`)
 
@@ -234,12 +230,12 @@ reads back via logcat; the old native `LogActivity` panel is deleted.
 
 | side | no filter params | filtered (`from`/`to`/`level`/`q`/`qnot`/`re`/`ci`/`levels`) | `sort=newest` (paged) | errors |
 |---|---|---|---|---|
-| client `GET /api/logs` ([desktop-client.md](../../clients/desktop-client.md)) | legacy `{ lines }` = ring snapshot, byte-for-byte unchanged | `{ entries: [{ tsUtc, level, message }] }` — store slices merged with the live ring, deduped on exact (timestamp-ms, level, message), chronological, Take(`limit`) — **no `truncated` key** (shape frozen from before paging existed) | `{ entries }` newest-first + `truncated` + optional `nextCursor`; first page whose window reaches now merges unflushed ring lines in at the head (shared dedupe key); a detached store answers from the ring alone (Android) | `401 {error}`; bad param → `400 {error}` (table below) |
+| client `GET /api/logs` ([desktop-client.md](../../clients/desktop-client.md)) | `{ lines }` = ring snapshot, byte-for-byte fixed | `{ entries: [{ tsUtc, level, message }] }` — store slices merged with the live ring, deduped on exact (timestamp-ms, level, message), chronological, Take(`limit`) — **no `truncated` key** (shape fixed) | `{ entries }` newest-first + `truncated` + optional `nextCursor`; first page whose window reaches now merges unflushed ring lines in at the head (shared dedupe key); a detached store answers from the ring alone (Android) | `401 {error}`; bad param → `400 {error}` (table below) |
 | server `GET /api/logs` ([web-api-contract.md](../../server/web-api-contract.md)) | newest ~500: latest stored rows tail + ring, deduped, `{ entries, truncated }` (`truncated` when older rows were dropped from the top of that window) | filtered query over the whole retained table via `ILogStore.Query`, earliest-first capped at `limit`; `truncated` true when the store stopped at the cap or the merged set overflowed it | same paged shape/semantics as the client | same shape — loopback admin UI, token/session-gated like every other route |
 
 `sort=newest` is itself the paging switch on both sides. Paged answers carry `nextCursor` only while older content
-remains (null omitted), and `truncated = workCapped || nextCursor !== null`. The cursor stays an opaque base64 token —
-its internal meaning changed from byte-offset to per-day row-id cutoff without any wire change.
+remains (null omitted), and `truncated = workCapped || nextCursor !== null`. The cursor stays an opaque base64 token
+whose payload is server-internal (a per-day row-id cutoff).
 
 ### Parameter contract (identical parsing on both endpoints)
 
@@ -251,7 +247,7 @@ its internal meaning changed from byte-offset to per-day row-id cutoff without a
 | `q` | ordinal **case-sensitive substring** by default; with `re=1` a .NET regex (`Compiled \| NonBacktracking` — a linear-time engine) matched against the MESSAGE only (never the timestamp/level prefix) | regex mode only, two 400s: `400 bad 'q' — invalid regular expression` when the pattern does not parse; `400 bad 'q' — unsupported regular expression (log search runs a linear-time engine: no backreferences, lookarounds, atomic groups or conditionals, and no very large repetitions)` when it parses but the engine refuses it (backreferences, lookarounds, atomic groups, conditionals, automata beyond the engine's node limit) — identical on both hosts |
 | `qnot` | exclusion: rows whose message contains it never appear. Always a substring compare under ci — even in regex mode, and never highlighted | — |
 | `ci`, `re` | flag params: presence means on (`ci=1`), an explicit `0` keeps them off so copied URLs stay valid | — |
-| `sort` | `newest` \| `oldest`; default `oldest` — every pre-existing response stays byte-identical | `400 bad 'sort' — expected newest\|oldest` |
+| `sort` | `newest` \| `oldest`; default `oldest` — existing responses stay byte-identical | `400 bad 'sort' — expected newest\|oldest` |
 | `limit` | integer ≥ 1; values above 5000 **clamp silently**; absent → the store's own cap (`ILogStore.DefaultMaxEntries`) | non-integer or < 1 → `400 bad 'limit' …` |
 | `cursor` | opaque base64 token from a previous paged answer (shape `<yyyyMMdd>:<offset>`); shape-validated before any query IO; valid ONLY with `sort=newest` | wrong shape / used without sort=newest → `400 bad 'cursor' …`; well-formed but undecodable cursors read as "empty page" |
 
@@ -291,14 +287,14 @@ means the host took the bytes and the anchor click is skipped, a throw lands in 
 Only the client page supplies the hook (wired to `transport.ts` `downloadBlob`): on Android the WebView silently drops
 `blob:` anchor clicks, so the bytes ride the shell's `__idnet/dl-*` chunked bridge into the SAF save dialog
 ([Android client](../../clients/android-client.md#download-bridge-saving-generated-files-on-android)); in a
-browser the hook resolves false and the anchor path runs untouched — desktop and the server admin tab (no hook at all)
-are byte-identical to before.
+browser the hook resolves false and the anchor path runs — desktop and the server admin tab (no hook at all)
+use the browser anchor path.
 
 ## Web-UI tools — shared LogConsole (`@idnet/ui`'s `src/logconsole/`)
 
 One console component serves **both** SPAs. It lives in
 the [`@idnet/ui`](../../../packages/ui/README.md) kit (`packages/ui/src/logconsole/`) and both hosts import it from the
-package barrel — the separate shared folder, its Vite/tsconfig alias and its wiring test are deleted:
+package barrel:
 `types.ts` (wire shapes mirroring GET /api/logs), `queryState.ts` (control state ↔ URL-hash
 round-trip, preset-window math, param building — the control field `exclude` maps to wire name `qnot`),
 `highlight.ts` (match ranges for `<mark>`s, mirroring the endpoints' text predicate; invalid regex yields no ranges
@@ -328,11 +324,11 @@ Date parsing (unparseable stamps render verbatim — a row never loses its time)
 prefix that ate ~60% of a 360 px screen. The row's `title` keeps the full ISO at every
 width and the swap is CSS-only — no `matchMedia` in the virtualized path.
 
-**Row wrapping**: a long message no longer x-scrolls — the message cell (`.log-console-row .lr-msg`) carries
+**Row wrapping**: a long message wraps instead of x-scrolling — the message cell (`.log-console-row .lr-msg`) carries
 `white-space: pre-wrap` + `overflow-wrap: anywhere` inside a `flex: 1 1 auto; min-width: 0` track, so text wraps to the
 console width (author newlines and runs of spaces survive, a whitespace-free run hard-breaks at the edge) and every
 continuation line aligns under the message column, never under the stamp; `.log-console-row` is `min-height: 24px`
-with no horizontal scrollbar. Rows are therefore variable-height and the windowing no longer multiplies rows by 24 px:
+with no horizontal scrollbar. Rows are therefore variable-height, and the windowing measures them instead of assuming 24 px:
 each rendered row's `offsetHeight` is measured once per entry (a ref callback keyed by `entryKey`) into a height cache,
 a prefix sum over it drives both spacers, the visible slice (binary search over the sums), the follow-prepend scroll
 anchor and the prev/next match centering; an unmeasured row stands at `LOG_ROW_HEIGHT` (24 px, also the min). While
@@ -351,8 +347,7 @@ input, the exclude input + ci + re toggles behind a collapsed **"advanced"** `<d
 now in UTC; custom reveals a naive-UTC datetime-local pair), a search button, and — only where the host supplies a
 poll source — a **follow** toggle (~2 s interval prepending deduped newer rows, scroll-position anchored). With a
 committed `q`: every match highlights and a `n/m` counter with prev/next buttons cycles matches across loaded pages.
-Rows are display-only — a row click opens nothing (the pinned detail pane and its host `contextFetcher` prop were
-removed by request; the full message stays readable because rows wrap — see **Row wrapping** above). When the last paged answer carried `nextCursor`, a **load older** button appends the next older
+Rows are display-only — a row click opens nothing (the full message stays readable because rows wrap — see **Row wrapping** above). When the last paged answer carried `nextCursor`, a **load older** button appends the next older
 page (deduped) without disturbing scroll position.
 
 **Management strip** (`LogManagement.tsx`, rendered above the console by both hosts; host-specific bits — JSON
@@ -364,7 +359,7 @@ wrapper, raw attachment fetch, toast, label word, file-name prefixes — arrive 
 * **download .log / download .gz** — `/api/logs/download` / `/api/logs/archive` with the committed search's filters
   only (resolved from the URL hash at click time, so preset chips become concrete bounds; paging params never ride
   along). The fetched blob passes the optional **`saveBlob` host hook** first — resolving true skips the strip's
-  object-URL anchor click; unset (server admin) or resolving false (browser) keeps the anchor path exactly as before.
+  object-URL anchor click; unset (server admin) or resolving false (browser) uses the anchor path.
 * **clean older than 7 days** — one bounded oldest-first preview (`to` = now − 7 d, 500-row page) → nothing to delete
   is toasted, otherwise an accessible confirm dialog (the kit `ConfirmProvider` promise dialog — `role="dialog"` +
   `aria-modal`, labelled by its title, focus on
@@ -385,12 +380,12 @@ console owns this, so the client page gets it too).
 
 * **Client Logs page** (`pages/LogsPage.tsx`, `#/diagnostics/logs` — a Diagnostics sub-tab) — against the client's
   own `/api/logs`; the console lazy-mounts on the logs sub-tab's first visibility and stays mounted across sub-tab and page
-  switches, so drafts and loaded pages survive them. The retired `#/logs` / `#/logs/search` bookmarks land here through an
-  in-place `replaceState` rewrite (their `?…` query kept). The Web UI no longer consumes the SSE `log` frames (the
+  switches, so drafts and loaded pages survive them. A `#/logs` / `#/logs/search` bookmark lands here through an
+  in-place `replaceState` rewrite (its `?…` query kept). The Web UI does not consume the SSE `log` frames (the
   hosts still emit them).
 * **Server admin SPA Logs tab** (`components/LogsPage.tsx`) — against the admin `/api/logs`; renders the management strip
   + console with no heading or intro copy — the tab is text-identical to the client Logs page. A shared
-  `#/logs?…` link is now also honoured at **boot**: opening one lands the admin SPA directly on the Logs tab with the
+  `#/logs?…` link is also honoured at **boot**: opening one lands the admin SPA directly on the Logs tab with the
   shared filters restored from the same hash (the store boots `activeTab` to `logs` only for a `#/logs…` hash — any
   other open still lands on the Dashboard).
 
@@ -401,9 +396,9 @@ console owns this, so the client page gets it too).
   `Program.cs`).
 * NuGet `Serilog` 4.4.0 + `Serilog.Sinks.Async` 2.1.0 referenced by `IdNet.Core` (flowing transitively to every
   client incl. Android); `Microsoft.Data.Sqlite` 10.0.9 + `SQLitePCLRaw.bundle_e_sqlite3` 3.0.3 referenced ONLY by
-  `IdNet.Storage`. `Serilog.Sinks.File` was dropped together with the day-file sink. Single-file self-contained
+  `IdNet.Storage`. Single-file self-contained
   publishes carry the native library via `-p:IncludeNativeLibrariesForSelfExtract=true` in all build scripts.
-* The canonical line format (`LogEntry.Render`/TryParse round-trip) stays own code; querying moved into
+* The canonical line format (`LogEntry.Render`/TryParse round-trip) stays own code; querying is implemented in
   `SqliteLogStore` behind `ILogStore`.
 
 # Examples
