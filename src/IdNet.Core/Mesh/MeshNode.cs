@@ -1360,8 +1360,37 @@ public sealed class MeshNode : IAsyncDisposable
 
             if (ipPacket is null)
             {
-                _ctx.Stats.RxAuthFailed(); // counted, not logged per frame — the minute `stats:` heartbeat shows it
-                return;
+                // #701: fall through to the pending table. An m1 that reached the responder before the
+                // source's own PeerJoined left the responder keys pending (#681), and the PeerJoined has
+                // since created a sessionless directory entry — so the completing Data frame lands here
+                // with no receive key installed to open it. Offer the frame to the pending for the same
+                // source: if it opens under the pending receive key, the entry's session keys materialise
+                // from the pending (the very cipher that opened the frame, handed over as-is — its replay
+                // window already carries this completing frame) and the frame is processed as inbound.
+                // No pending — or a frame that does not open under one — draws today's silent drop.
+                if (!_pendingResponders.TryGetValue(nodeIdHex, out var pending))
+                {
+                    _ctx.Stats.RxAuthFailed(); // counted, not logged per frame — the minute `stats:` heartbeat shows it
+                    return;
+                }
+
+                lock (pending.Gate) // the same order as the unknown-source materialisation path below: Gate → peer — the only order over both
+                {
+                    if (pending.Recv.Open(frame) is not byte[] opened)
+                    {
+                        _ctx.Stats.RxAuthFailed(); // a known-pending source whose frame does not open — counted, not logged per frame; the pending stays, expiring on the retry window
+                        return;
+                    }
+
+                    ipPacket = opened;
+                    lock (peer)
+                    {
+                        peer.InstallSessionKeys(pending.Done.SendKey!, pending.Recv, _peerRekeyGrace); // the pending receive cipher is installed as-is — its replay window already accepted this completing frame
+                        ArmPeerRekeyDeadline(peer);
+                    }
+
+                    _pendingResponders.TryRemove(nodeIdHex, out _);
+                }
             }
         }
         else
