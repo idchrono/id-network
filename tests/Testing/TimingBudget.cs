@@ -76,6 +76,13 @@ internal readonly record struct TimingBudget
     /// while sourcing every number from one policy.</summary>
     public static TimingBudget Beat(int beats) => new(TimeSpan.FromMilliseconds(Wait.PollMs * (long)beats) + LoadFloor);
 
+    /// <summary><paramref name="beats"/> sampling beats plus the stall class plus the floor — the ceiling a
+    /// wall-clock window spanning thread-pool-driven continuations carries: the beat part is <see cref="Beat"/>'s
+    /// generic fallback (the product work the window waits for), the stall class is the slack a full-suite storm
+    /// imposes on the continuations bracketing it (the storm-stalled-continuation class in guides/testing.md), and
+    /// — like every ceiling — the budget only bounds how long a real defect takes to surface (issue #693).</summary>
+    public static TimingBudget BeatWithStall(int beats) => new(Beat(beats).Ceiling + StallClass);
+
     /// <summary>The nth rung of the redial ladder plus the stall class plus the floor — the ceiling a wall-clock
     /// gap between two failed redial attempts carries: the gap IS the armed rung, stretched by whatever stall the
     /// runner's thread pool imposes on the continuations bracketing it (#628's measured class). The call site's

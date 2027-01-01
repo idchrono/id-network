@@ -50,6 +50,16 @@ public sealed class TimingBudgetTests
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void The_BeatWithStall_Budget_Is_The_Beats_Plus_The_Stall_Class_And_The_Floor()
+    {
+        // BeatWithStall (issue #693): beats × the 20 ms sampling beat + the measured stall class + the floor — the
+        // ceiling a wall-clock window spanning stalled thread-pool continuations carries.
+        Assert.Equal(TimeSpan.FromMilliseconds(Wait.PollMs * 300L) + TimingBudget.StallClass + TimingBudget.LoadFloor,
+            TimingBudget.BeatWithStall(300).Ceiling);
+        Assert.NotEqual(TimingBudget.BeatWithStall(300).Ceiling, TimingBudget.BeatWithStall(500).Ceiling); // more beats move it a whole beat-ratio
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public void The_Redial_Gap_And_Series_Budgets_Are_Ratios_Of_The_Rung_Plus_The_Stall_Class_And_The_Floor()
     {
         // RedialGap (issue #677): rung × the ladder's 1 s step + the measured stall class + the floor — the
