@@ -135,8 +135,9 @@ check "openwrt: the stamp carries the openwrt-arm64 key" '[[ " $(cut -d" " -f2- 
 # ---- wintun cases (spec #320): the Windows pass, offline — a `curl` stub serves $FAKE_ZIP_SRC (or junk bytes) ------
 # Two cache tiers, one per run: with IDNET_WINTUN_CACHE_DIR set (the #652 host-persistent tier the workflows pin)
 # build.sh checks <that dir>/wintun.dll and seeds it after a verified download; unset, it checks the in-tree
-# <sandbox>/src/IdNet.Client.Windows/wintun.dll (build.sh resolves REPO_ROOT from its own copy). The pins are
-# rewritten in the sandbox copy only, with sed — build.sh has no override hook by design.
+# <sandbox>/src/IdNet.Client.Windows/wintun.dll (build.sh resolves REPO_ROOT from its own copy). run_win pins the
+# tier per run — in-tree by default, the env tier only where WIN_ENV says so — so a host-pinned variable never
+# decides a case's tier. The pins are rewritten in the sandbox copy only, with sed — build.sh has no hook by design.
 
 hash_of() { # $1 = file -> lowercase hex SHA-256 (the test's own tool; the "no hash tool" case narrows only build.sh's PATH)
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
@@ -189,7 +190,11 @@ WIN_ENV=()   # extra env for the Windows-pass runs (IDNET_WINTUN_CACHE_DIR=... f
 run_win() { # $1 = case number; Windows on; $RUN_PATH overrides PATH (default: stubs first, then the host PATH)
   local n="$1"; shift
   local W="$WORK/case$n"
+  # The cache tier is pinned per run, never inherited from the host: the empty assignment puts every case on the
+  # in-tree tier unless WIN_ENV overrides it with its own IDNET_WINTUN_CACHE_DIR (the env-tier cases) — a
+  # workflow-pinned host cache (#652) leaking in would short-circuit the download the cases exist to test.
   env PATH="${RUN_PATH:-$W/bin:$PATH}" FAKE_LOG="$W/log" FAKE_ZIP_SRC="${FAKE_ZIP_SRC:-}" \
+    IDNET_WINTUN_CACHE_DIR= \
     ${WIN_ENV[@]+"${WIN_ENV[@]}"} \
     "$BASH" "$W/scripts/build.sh" --no-macos --no-openwrt --no-android -r linux-x64 --version 2026.11.15.000000 --out "$W/out" "$@" \
     > "$W/stdout" 2> "$W/stderr"
@@ -213,6 +218,25 @@ if have_unzip; then
   check "wintun: hash mismatch refuses — no cache file, no Windows dotnet publish" '[ ! -e "$W/src/IdNet.Client.Windows/wintun.dll" ] && ! grep -q "idnet-client-win.exe" "$W/log"'
 else
   echo "SKIP  wintun: hash mismatch refuses (unzip not found — build.sh requires it before the download)"
+fi
+
+# ---- W1b: a host-pinned IDNET_WINTUN_CACHE_DIR (#652) never leaks into the in-tree cases — run_win pins the ----
+# tier per run, so a warm cache entry that matches the pin cannot short-circuit the download W1 exists to test. ----
+if ! have_unzip; then
+  echo "SKIP  wintun: host cache tier never leaks (unzip not found — build.sh requires it before the download)"
+elif have_python; then
+  make_win_sandbox
+  W="$WORK/case$CASE"
+  make_fake_zip "$W"
+  pin_hashes "$CASE" "$(hash_of "$W/wintun.zip")" "$(hash_of "$W/amd64.dll")"
+  mkdir -p "$W/hostcache"
+  cp "$W/amd64.dll" "$W/hostcache/wintun.dll" # a "warm host" whose entry matches the pin — the leak's perfect storm
+  export IDNET_WINTUN_CACHE_DIR="$W/hostcache" # what the release workflow's job-level pin leaves in the environment
+  FAKE_ZIP_SRC="" run_win "$CASE"
+  unset IDNET_WINTUN_CACHE_DIR
+  check "wintun: a host-pinned cache never leaks into the in-tree cases" '[ $RC -ne 0 ] && grep -q "fake curl" "$W/log" && [ ! -e "$W/src/IdNet.Client.Windows/wintun.dll" ]'
+else
+  echo "SKIP  wintun: host cache tier never leaks (python3 not found — needed to build the fake zip)"
 fi
 
 # ---- W2: a zip matching the pin installs exactly its bin/amd64/wintun.dll ---------------------------------
