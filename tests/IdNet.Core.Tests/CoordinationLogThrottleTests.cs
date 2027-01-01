@@ -125,14 +125,19 @@ public class CoordinationLogThrottleTests
         await using var fx = MeshServerFixture.Create(
             serverLog: (_, msg) => { lock (gate) { lines.Add(msg); } },
             floodGuard: new FloodGuardOptions { LogThrottleWindow = TimeSpan.Zero }); // a zero window emits every line (gates stay on — spec #236)
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        // #712: widened from 25 s to 120 s — under heavier-than-gate contention the twelve sequential connections can
+        // stall past the 25 s ceiling (the sibling Unauthenticated_Flood test's #628 hardening documented the same
+        // storm-stalled per-connection latency class); the cts must outlast the sum of the sequential latencies.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
 
         for (var i = 0; i < 12; i++)
         {
             await OpenAndCloseAsync(fx.Server, cts.Token);
         }
 
-        await ControlClient.WaitUntilAsync(() => lines.Count(l => l.Contains("connection from")) == 12, cts.Token);
+        // #712: widened the fold wait from the 5 s default to 15 s — the thirteenth connection's handler rides the
+        // storm-stalled continuation class (the sibling test's #628 hardening measured 10 s+ per-connection latencies).
+        await ControlClient.WaitUntilAsync(() => lines.Count(l => l.Contains("connection from")) == 12, cts.Token, timeoutMs: 15_000);
         Assert.DoesNotContain(lines, l => l.Contains("suppressed")); // pre-#213 behaviour restored exactly
     }
 }
