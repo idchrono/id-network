@@ -204,7 +204,7 @@ public class TcpTransportNodeTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Data_Link_Is_Reestablished_After_A_Server_Restart()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(100)); // #698: the waits below sum to a 90 s worst case (readiness 25 s + first marker 10 s + re-registration 35 s + two post-restart markers 10 s each) — the cts must outlast their sum on a loaded run, inside the 120 s TestTimeouts ceiling
         var networks = new NetworkStore(null);
         var serverKey = KeyPair.Generate(); // the server static key whose public half the store stamps into configs (production: server-key.json)
         var clients = new ClientStore(null, serverKey.Public);
@@ -219,13 +219,19 @@ public class TcpTransportNodeTests
         wb.Node = b;
         await a.StartAsync(cts.Token);
         await b.StartAsync(cts.Token);
+        // #698: readiness handshake before the marker phase — the same shape #672 gave the reconnect test: the
+        // first before-restart marker races cold data-link establishment and directory propagation, and a loaded
+        // run's stall class (16-26 s) can hold that chain past the marker wait's budget. Wait until both links
+        // are up and both directories know each other, so the marker wait measures delivery only; the budget
+        // only bounds how long a real defect takes to surface.
+        await ControlClient.WaitUntilAsync(() => a.DataLinkUp && b.DataLinkUp && a.GetPeers().Any(p => p.NodeIdHex == b.NodeIdHex) && b.GetPeers().Any(p => p.NodeIdHex == a.NodeIdHex), cts.Token, 25_000);
         await DeliverAsync(wa, b, wb, "before-restart");
 
         await fx1.DisposeAsync(); // control AND data-links drop
         await using var fx2 = MeshServerFixture.Create(networks, clients, serverKey, tcpPort: tcpPort, udpPort: udpPort);
 
         // Re-registration hands out new tokens; both nodes must re-open their links with them, with no user action.
-        // Issue #628: 35 s (37 s ceiling, inside the 45 s cts) — the chain below (control re-dial ladder → fresh
+        // Issue #628: 35 s (37 s ceiling, inside the 100 s cts) — the chain below (control re-dial ladder → fresh
         // token → data-link open, which itself carries the product's 10 s timeout) rides the runner's thread pool
         // end to end, and a full-suite run's contention can stretch it past the old 20 s (22 s) ceiling once; the
         // budget only bounds how long a real defect takes to surface.
