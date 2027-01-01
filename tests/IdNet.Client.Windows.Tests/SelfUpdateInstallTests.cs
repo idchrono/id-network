@@ -9,7 +9,7 @@ namespace IdNet.Tests;
 /// SelfUpdateInstallTests (spec #621): the shared executable/leftover/relaunch logic lives in IdNet.Client.Core.Tests,
 /// verified without root and without ever restarting anything — the rename-aside mechanics are OS-neutral (they run
 /// off-Windows too, asserted through the documented seams ExecutablePathProvider / ServiceRunningProbe / RestartRunner /
-/// RecoveryActionsRunner / RestartRequester / WriteAttempts / WriteRetryPause), and the config-paths seam swaps
+/// RecoveryActionsRunner / RestartRequester / WriteAttempts / WriteRetryPause / ServiceModeOverride), and the config-paths seam swaps
 /// (WindowsSecretAcl.InstallDirApplierOverride, ServiceRuntime.IsServiceMode) stay serialized with the other
 /// engine-shared classes of this assembly (spec #621 risk note). Real-machine self-update + restart stays on the
 /// manual-checks list.</summary>
@@ -321,19 +321,15 @@ public class SelfUpdateInstallTests : IDisposable
             ServiceRunningProbe = () => false, // the lying probe (a failed sc.exe spawn) — must NOT decide the branch in service mode
             RecoveryActionsRunner = args => { ensured.Add(args); return true; },
             RestartRequester = code => { requested.Add(code); return null; },
+            ServiceModeOverride = true, // #677: the service-mode mark ISOLATED to this instance — the process-wide ServiceRuntime.IsServiceMode static is a sibling's to flip mid-decision (the observed race read the mark back as not-service and the install answered the interactive branch's "could not start the new binary"), so this test's decision rides its own instance
         };
 
-        ServiceRuntime.IsServiceMode = true;
-        try
-        {
-            var err = await platform.InstallSelfUpdateAsync(staged, CancellationToken.None);
+        var err = await platform.InstallSelfUpdateAsync(staged, CancellationToken.None);
 
-            Assert.Null(err); // null = "installed; the service restarts itself through the SCM"
-            Assert.Equal([ServiceRuntime.UpdateRestartExitCode], requested); // the self-stop ran DESPITE the probe's "not running"
-            Assert.Equal([WinPlatform.RecoveryFailureArguments(WinPlatform.ServiceName), WinPlatform.RecoveryFailureFlagArguments(WinPlatform.ServiceName)], ensured); // the recovery self-ensure ran first, as always
-            Assert.Equal(new byte[] { 2, 3 }, File.ReadAllBytes(exe));       // the install itself was untouched by any of this
-        }
-        finally { ServiceRuntime.IsServiceMode = false; } // the static outlives the test — never leak the service-mode mark into other tests
+        Assert.Null(err); // null = "installed; the service restarts itself through the SCM"
+        Assert.Equal([ServiceRuntime.UpdateRestartExitCode], requested); // the self-stop ran DESPITE the probe's "not running"
+        Assert.Equal([WinPlatform.RecoveryFailureArguments(WinPlatform.ServiceName), WinPlatform.RecoveryFailureFlagArguments(WinPlatform.ServiceName)], ensured); // the recovery self-ensure ran first, as always
+        Assert.Equal(new byte[] { 2, 3 }, File.ReadAllBytes(exe));       // the install itself was untouched by any of this
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
