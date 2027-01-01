@@ -119,8 +119,11 @@ internal static class FuzzHarness
     /// <summary>Runs one sweep: <paramref name="cases"/> cases over <paramref name="seeds"/>, each case's
     /// mutants (see <see cref="MutationsFor"/>) fed to every check of the target. Returns every crash found —
     /// each minimized — or an empty list when the target survived. A target without seeds, or without checks,
-    /// is a setup error: the harness never runs vacuously.</summary>
-    internal static FuzzSweepResult Sweep(FuzzTarget target, IReadOnlyList<FuzzSeed> seeds, int cases)
+    /// is a setup error: the harness never runs vacuously. <paramref name="perCaseBudget"/> overrides the
+    /// per-case hang budget detection and the shrink probes ride (the hang-shape self-test rides a short one
+    /// so the pin stays fast); unset, every wait rides <see cref="PerCaseBudget"/> — the production budget,
+    /// unchanged.</summary>
+    internal static FuzzSweepResult Sweep(FuzzTarget target, IReadOnlyList<FuzzSeed> seeds, int cases, TimeSpan? perCaseBudget = null)
     {
         if (seeds.Count == 0)
         {
@@ -132,6 +135,7 @@ internal static class FuzzHarness
             throw new InvalidOperationException($"fuzz target '{target.Name}' has no checks — the harness never runs vacuously");
         }
 
+        var caseBudget = perCaseBudget ?? PerCaseBudget.Ceiling;
         var failures = new List<FuzzFailure>();
         for (int i = 0; i < cases; i++)
         {
@@ -140,7 +144,7 @@ internal static class FuzzHarness
             {
                 foreach (var check in target.Checks)
                 {
-                    var reason = RunWithinBudget(check, mutant, PerCaseBudget.Ceiling);
+                    var reason = RunWithinBudget(check, mutant, caseBudget);
                     if (reason is null)
                     {
                         continue; // clean, or the contract's own allowed exception
@@ -151,7 +155,7 @@ internal static class FuzzHarness
                     // ride the same per-case budget detection and Reproduce ride, so a minimized input stays a
                     // repro under the budget that found it — a hang-shape crash's minimal byte string re-hangs
                     // here too, not just under a shorter probe. The exception path returns immediately either way.
-                    var minimized = Minimize(mutant, candidate => RunWithinBudget(check, candidate, PerCaseBudget.Ceiling) is not null);
+                    var minimized = Minimize(mutant, candidate => RunWithinBudget(check, candidate, caseBudget) is not null);
                     failures.Add(new FuzzFailure(target.Name, check.Entry, i, seed.Name, mutant, minimized, reason));
                 }
             }

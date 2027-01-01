@@ -4,7 +4,7 @@ title: Testing the suite — load invariance, hang net, meaningfulness, seeded f
 description: 'How the ten per-product test projects stay honest under load and on time: xUnit v3 executables on the VSTest path, the uniform per-test hang net over the inner TimingBudget/Wait outcome waits, the load-invariance contract every timing-sensitive test carries (the storm''s thread-pool stall class, kernel UDP tail-drops, process-wide statics), the collection lanes and load harnesses that prove it, the meaningfulness rubric, the source guards, the test-support seams and their gate tests, the seeded fuzz harness over the wire-facing parsers, the documented flake classes and the gate-run attribution handling.'
 tags: [testing, xunit, load-invariance, flakiness, fuzzing, quality, guide]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-31T21:16:59+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2027-01-01T05:30:41+05:00 }
 ---
 
 # Testing the suite
@@ -44,7 +44,7 @@ The suite bounds a test's time at two layers, and the two do not conflict:
 
 | Layer | Mechanism | Shape |
 |---|---|---|
-| Inner — outcome waits | `TimingBudget` + `Wait` | every ceiling is a ratio of a product interval (a mirrored constant naming the product member it mirrors) plus the measured `LoadFloor` slack; `Wait.UntilAsync` polls an outcome to its ceiling, `Wait.SettleAsync` holds one across a window |
+| Inner — outcome waits | `TimingBudget` + `Wait` | every ceiling is a ratio of a product interval (a mirrored constant naming the product member it mirrors) plus the measured `LoadFloor` slack — and, where the window spans two thread-pool-driven events, the measured `StallClass`; `Wait.UntilAsync` polls an outcome to its ceiling, `Wait.SettleAsync` holds one across a window |
 | Outer — hang net | `TestTimeouts.DefaultMs` stamped as `Timeout` on every `[Fact]`/`[Theory]` | one uniform ceiling, 120 s; on expiry xUnit v3 cancels the test and fails it with `TestTimeoutException` — sync and async alike, parallel-safe |
 
 ### The hang net
@@ -76,14 +76,21 @@ public void Malformed_Frame_Is_Dropped(int kind) { /* body unchanged */ }
 `TimingBudget` is the wait policy every timing test rides, and `Wait` the one wait helper all timing tests use:
 a ceiling says WHAT it is a multiple of — a ratio of a product interval (the mirrored constants: the control
 heartbeat's 15 s ping interval, the 20 s keepalive interval, the 8 s handshake retry window, the server's 30 s
-first-frame bound and 45 s presence timeout) plus the `LoadFloor` slack — and the floor is the one number tuned
-by measurement instead of per test. `Wait.UntilAsync` polls an outcome to its ceiling, `Wait.SettleAsync` holds
-one across a window (failing fast the moment it breaks), and the typed `UntilAsync<T>` waits for a produced
-value; the condition is the outcome ("the relay is ready", "the member is gone"), and the budget only bounds how
-long a real defect may take to surface. `LoadFloor` stays at 2 s because the widen is not unconditionally safe —
-a `SettleAsync` window that a product/test TTL bounds from above breaks once the floor pushes the window past
-that TTL — so a timing flake is fixed at its cause (a call-site budget, a liveness knob, a collection lane),
-never by raising the floor.
+first-frame bound, the 45 s presence timeout and the control redial ladder's 1 s series start) plus measured
+slack, and the slack is two numbers tuned by measurement instead of per test: `LoadFloor` (2 s — the worst-case
+runner stall scripts/tests/load-verify.sh reports under busy-loop load) and `StallClass` (26 s — the top of the
+observed 16–26 s thread-pool stall class a full-suite run's storm imposes, the slack a wall-clock window
+spanning two thread-pool-driven events carries). `Wait.UntilAsync` polls an outcome to its ceiling,
+`Wait.SettleAsync` holds one across a window (failing fast the moment it breaks), and the typed `UntilAsync<T>`
+waits for a produced value; the condition is the outcome ("the relay is ready", "the member is gone"), and the
+budget only bounds how long a real defect may take to surface. The two slack numbers stay apart on purpose:
+raising `LoadFloor` is not unconditionally safe — a `SettleAsync` window that a product/test TTL bounds from
+above breaks once the floor pushes the window past that TTL — so `StallClass` rides only the budgets that span
+stalled continuations, today the redial pacing family: `RedialGap(rung)`, the ceiling a wall-clock gap between
+two failed redial attempts carries (the rung × the 1 s step + the stall class + the floor), and
+`RedialSeries(attempts)`, the span of a series of failed attempts — the sum of those gaps, each wait carrying
+the shape of `RedialGap`, so the wait outlasts every gap it lets through. A timing flake is fixed at its cause
+(a call-site budget, a liveness knob, a collection lane), never by raising the floor.
 
 A budget's margin carries the storm's measured stall class, and a test's cancellation token outlasts every wait
 below it — a loaded box must not cancel a test mid-chain. The wait stays outcome-based in all of it: a fixed
@@ -260,14 +267,17 @@ from real traffic shapes, not synthetic ones.
 load floor); a target that outstays it is a hang-crash, with the suite's 120 s [hang net](#the-hang-net) as the
 outer backstop. A crash minimizes — ddmin-shaped remove/zero passes under a probe cap — and the failing test
 carries the minimized input; `Reproduce` re-runs it to prove the minimal byte string is a repro, not a maybe.
+`Sweep` and `Reproduce` both take an optional per-case budget override — unset, every wait rides the production
+`PerCaseBudget`, unchanged. The hang-shape self-test rides a short one (200 ms), so the end-to-end
+Sweep→Minimize→`Reproduce` pin costs 836 ms instead of a multi-second wait per hang probe.
 
 **The case-count knob.** The default is 64 cases per target — small enough that the whole sweep family stays well
-inside the suite gate (all 26 fuzz tests measured ~1 s at the default; the project's full run 1739/1739 in 1m49s
+inside the suite gate (all 27 fuzz tests measured ~1 s at the default; the project's full run 1750/1750 in 1m41s
 against the ~2 min/project gate). `IDNET_FUZZ_CASES` scales the per-target count for a deeper extended sweep,
 deliberately out of the default gate (3000 cases measured 5 s); unset or unparseable falls back to the default —
 a typo never crashes the suite.
 
-**The suite around it** (`WireParserFuzzTests`, 26 tests): the six per-target mutation sweeps; two round-trip
+**The suite around it** (`WireParserFuzzTests`, 27 tests): the six per-target mutation sweeps; two round-trip
 theories (envelope and control framing — encode → parse → re-encode byte-identical over random valid samples); a
 parser-totality theory over six crafted junk shapes through every entry point under its own contract at once — the
 never-throwing ones plus the handshake's `CryptographicFailure`-only `Respond`/`Complete`; the DNS
@@ -275,7 +285,9 @@ label-bounds test (crafted names — an over-length label, a 200-label bomb, an 
 cycle, a lying ancount — never explode allocation or outstay the parse deadline, and parsed names and answers stay
 bounded); and the self-tests that prove the guard guards: the planted-violation idiom (the [Source
 guards](#source-guards) pairing) in both shapes — a planted `InvalidOperationException` parser goes red, a planted
-hanging parser trips the hang branch — plus the shrink step (every crash minimizes to the 3-byte `DE AD 00` repro),
+hanging parser trips the hang branch — plus the shrink step in both crash shapes (the exception crash minimizes
+to the 3-byte `DE AD 00` repro, re-confirmed by `Reproduce`; the hang crash rides the budget seam through the
+full Sweep→Minimize→`Reproduce` chain, minimizing to its 1-byte trigger and re-hanging under the same budget),
 the vacuous-run refusals (a target without a committed seed, or without a check, is a setup error — the harness
 never runs vacuously) and the knob policy.
 
@@ -335,9 +347,9 @@ the class's shape, and never re-litigate a settled cause.
 The settled decisions the handling protects: the gate command stays the whole-suite parallel run (it is not
 serialized and its parallelism is not reduced — that masks load sensitivity instead of fixing it); the suite
 keeps its test set (no test is removed, skipped or quarantined — that hides regressions); no assertion is
-weakened to make a run green; `LoadFloor` stays at its measured 2 s (flakes are fixed at their cause); and
-transient attribution is interim handling, not an end state — the end state is load-invariance, the gate green
-without attribution.
+weakened to make a run green; `LoadFloor` stays at its measured 2 s and `StallClass` at the measured 26 s top of
+the storm's stall class (flakes are fixed at their cause); and transient attribution is interim handling, not an
+end state — the end state is load-invariance, the gate green without attribution.
 
 ### Documented classes
 
@@ -349,7 +361,8 @@ without attribution.
 | Kernel UDP tail-drop | Both directions share the server's one UDP socket buffer (~213 KB ≈ 130 datagrams); a loaded run starves the read loops and the kernel silently tail-drops the excess inside tolerance; open-loop pacing pushes into a ~3-frame buffer; a quiet-wall-clock drain misses late frames behind a lagging writer. The server's rekey admission budget (sized for the production 5-min cadence) refuses a deliberate fast-cadence rekey. | Closed-loop pacing riding the relayed counter; lag tolerance sized to the kernel buffer (worst-case pile-up < buffer); exhaustive drain (no wall-clock quiet assumption); the `floodGuard` fixture seam sizes the admission budget to the test's cadence (every assertion stands; the budget has its own dedicated tests). |
 | Post-outcome counter increment | The counter increments AFTER the observable outcome (the relay count after the loopback delivery; the frame counter after the send's await), so a one-shot read catches the stale pre-increment value. | Outcome-based wait for the counter's increment (`>=` the expected value), then the exact-value assertion; the baseline read scoped to before the first increment lands. |
 | Sync assert races a kicked async probe | A synchronous one-shot assert catches an async probe's post-outcome value fired by the immediately preceding call: the probe completes and moves the state before the synchronous read runs, so the assert reads the post-outcome value where it assumed the pre-outcome one. The inverse of the post-outcome counter increment — that class reads the stale pre-increment value after the outcome; this one reads the pre-outcome state the outcome has already passed. | Gate the async operation until the synchronous read runs — a controllable fake/handler holding the answer back on a signal the test releases — or drop the race and observe the transition outcome-based (wait for the post-outcome state, then assert). |
-| Wall-clock window assuming on-time pacing | A presence/keepalive window, a cadence window or a deadline ε assumes the product's pacing runs on time; a storm-starved loop misses a tick inside the window, or an honest stall outlasts the reaper/presence knob and the server legitimately evicts or stales the honest member. | Windows widened to the stall class with the defect catches kept (the reaper still sweeps, the ping-stop still evicts, the deadline still fires); a separate hard backstop (a longer wait/timeout) remains the regression detector, so a raised bound is a near-deadline sanity check, not the detector; a fixed wall-time assumption becomes a wait-for-outcome (the second row, the completed handshake). |
+| Wall-clock window assuming on-time pacing | A presence/keepalive window, a cadence window, a deadline ε or a wall-clock growth window assumes the product's pacing runs on time; a storm-starved loop misses a tick inside the window, work riding inside the measured gaps inflates under storm and flattens a differential between two gap-pair sums, or an honest stall outlasts the reaper/presence knob and the server legitimately evicts or stales the honest member. | Windows widened to the stall class with the defect catches kept (the reaper still sweeps, the ping-stop still evicts, the deadline still fires); a separate hard backstop (a longer wait/timeout) remains the regression detector, so a raised bound is a near-deadline sanity check, not the detector — unless the widened window is itself the shape's detector (a growth differential a constant-gap pacer still fails), in which case it stays the detector and the defect catches ride as separate guards; a fixed wall-time assumption becomes a wait-for-outcome (the second row, the completed handshake). |
+| Wall-clock day-boundary straddle | A fixture stamps a seeded row with a wall-clock-derived timestamp (`now − offset`) and the surface it asserts on windows from a day computed at request time (`DateTime.UtcNow.Date`): inside a UTC day's first `offset` seconds — or when midnight straddles between seed and query — the stamp falls on the previous day and the window legitimately excludes the row, so the assertion fails as a missing row with the product healthy, and re-runs outside that window pass. Not the on-time-pacing class — that one is the product's pacing inside a window; this is the fixture's own day arithmetic crossing a day boundary. The class's first instance: the logs-API dedup test's `now − 30 s` store seed against the default log view's request-time day window. | Stamp forward from the seeded day's start, never behind that day's start (the forward-stamp discipline — it keeps the fixture inside the request-time window; a `now − offset` stamp falls behind the day's start and lands on the previous day inside the day's first `offset` seconds); where seed→query can straddle midnight, re-run the seed+query sequence once against the new day — self-healing, and a once-logged line whose merge carries no window filter still appears exactly once after the day moves — and fail fast on a missing row with the day still held (a real regression, not a straddle). The residual straddle inside one pass spans the seed write plus the HTTP round-trip (millisecond-scale) and self-heals: it triggers the re-run, never a false failure. |
 | Product-side drop channel | The product honestly drops frames under storm (a transient data-link-down window that drops-and-counts by design, or contention-stalled delivery): the absolute no-loss claim fails with the control plane healthy to the end, and busy-loop repro is negative (storm-specific). | Reported with instrumentation evidence; NOT fixed test-side — no honest test-side hardening preserves an absolute claim against a product drop channel. The member stays attributed as pre-existing. |
 
 ## Running

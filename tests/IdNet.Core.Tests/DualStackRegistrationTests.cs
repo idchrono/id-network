@@ -54,7 +54,7 @@ public class DualStackRegistrationTests
         Assert.Null(rejB);
         Assert.NotNull(regB);
         Assert.NotEqual(regA.AssignedIpv6, regB.AssignedIpv6); // sequential in the /48's low-order bits — no two members share a /128
-        Assert.True(InSubnet48(IPAddress.Parse(regB.AssignedIpv6!), regB.SubnetIpv6));
+        Assert.True(InSubnet48(IPAddress.Parse(regB.AssignedIpv6!), regB.SubnetIpv6!));
 
         var entry = Assert.Single(regB.Peers); // B's directory snapshot of A
         Assert.Equal("dual-a", entry.Hostname);
@@ -62,10 +62,10 @@ public class DualStackRegistrationTests
         Assert.Equal(regA.AssignedIpv6, entry.OverlayIpv6);
 
         // The management projections the web API device list reads: both families on every member.
-        var status = Assert.Single(fx.Server.GetDevices().Where(d => d.Name == "dual-a"));
+        var status = Assert.Single(fx.Server.GetDevices(), d => d.Name == "dual-a");
         Assert.Equal("100.64.0.1", status.OverlayIp);
         Assert.Equal(regA.AssignedIpv6, status.OverlayIpv6);
-        var snapshot = Assert.Single(fx.Server.SnapshotMembers().Where(m => m.Name == "dual-a"));
+        var snapshot = Assert.Single(fx.Server.SnapshotMembers(), m => m.Name == "dual-a");
         Assert.Equal(regA.AssignedIpv6, snapshot.OverlayIpv6);
     }
 
@@ -96,7 +96,7 @@ public class DualStackRegistrationTests
         await using (var fx = MeshServerFixture.Create(new NetworkStore(networksPath), new ClientStore(clientsPath, serverKey.Public), serverKey)) // a restart: fresh stores over the same files
         {
             Assert.Equal(v48, fx.Networks.Snapshot().Ipv6Subnet); // the /48 read back — never re-minted
-            Assert.True(File.ReadAllText(networksPath).Contains(v48));
+            Assert.Contains(v48, File.ReadAllText(networksPath));
 
             var kp = KeyPair.FromPrivate(Convert.FromHexString(nodeKeyHex)); // the SAME device
             var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, kp, Convert.FromHexString(serverKey.Public.ToHex()), NetworkInfo.DefaultNetworkId, "restart-a", CancellationToken.None);

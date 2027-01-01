@@ -90,6 +90,20 @@ public class BackupService
     public const int MaxKeep = 100;
     public const string DefaultFileNamePrefix = "idnet-backup-";
 
+    /// <summary>The glob patterns of the backup archive name shapes — the one shared source (#678) every
+    /// selection site enumerates: adoption (<see cref="ReconcileLocked"/>), the kept-archive count
+    /// (<see cref="CountArchivesIn"/>) and the install service's re-own selection
+    /// (<c>ServerInstallService.BackupArchivesIn</c>). Built from <see cref="DefaultFileNamePrefix"/> and
+    /// <see cref="EncryptedBackupArchive.FileSuffix"/> — the very constants the create path names its
+    /// archives with — so a future shape extends this one place instead of every site in lockstep. Each
+    /// site keeps its own post-filter (adoption validates the stamp, the re-own selection drops symlinks
+    /// and sorts ordinally): the deduplication stays at the pattern level.</summary>
+    public static IReadOnlyList<string> ArchiveSearchPatterns { get; } =
+    [
+        DefaultFileNamePrefix + "*.tar.gz",
+        DefaultFileNamePrefix + "*.tar.gz" + EncryptedBackupArchive.FileSuffix, // spec #638: the sealed shape
+    ];
+
     /// <summary>Spec #638: the env seam of the backup-encryption passphrase — the non-UI channel (the web UI's
     /// create field is the other one). Env only, never argv, never logged; read per run, so a restarted unit
     /// picks up a rotated value. The request's passphrase wins when both are supplied.</summary>
@@ -952,8 +966,7 @@ public class BackupService
         var adopted = 0;
         try
         {
-            foreach (var path in Directory.EnumerateFiles(dir, DefaultFileNamePrefix + "*.tar.gz")
-                                           .Concat(Directory.EnumerateFiles(dir, DefaultFileNamePrefix + "*.tar.gz" + EncryptedBackupArchive.FileSuffix))) // spec #638: sealed archives are adopted like plaintext ones — the name's suffix records the format
+            foreach (var path in ArchiveSearchPatterns.SelectMany(pattern => Directory.EnumerateFiles(dir, pattern))) // #678: the shared patterns — sealed archives are adopted like plaintext ones, the name's suffix records the format
             {
                 var name = Path.GetFileName(path);
                 if (indexed.Contains(name) || !TryArchiveStamp(name, out var createdUtc, out var encrypted))
@@ -1034,8 +1047,7 @@ public class BackupService
     {
         try
         {
-            return Directory.EnumerateFiles(dir, DefaultFileNamePrefix + "*.tar.gz").Count()
-                 + Directory.EnumerateFiles(dir, DefaultFileNamePrefix + "*.tar.gz" + EncryptedBackupArchive.FileSuffix).Count(); // spec #638: sealed archives count like plaintext ones
+            return ArchiveSearchPatterns.Sum(pattern => Directory.EnumerateFiles(dir, pattern).Count()); // #678: the shared patterns — sealed archives count like plaintext ones
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

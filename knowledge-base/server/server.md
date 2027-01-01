@@ -4,7 +4,7 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (Overview · Logs · Access · Maintenance), the embedded mesh node as the mesh''s built-in internet exit (always-claimed gateway role, effective on approval), SQLite logging/metrics, data-dir backups and its own self-update from GitHub Releases (it hosts no client downloads).'
 tags: [server, coordination, registry, backups, mesh-node]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-31T15:15:59+00:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T22:30:21+00:00 }
 ---
 
 # Coordination server (`CoordinationServer`)
@@ -677,7 +677,11 @@ unchanged form toasts **nothing to save** without a round trip. Endpoints
   **reconciled against the directory on load** — an archive deleted out-of-band drops out of the list, and an
   archive that exists but is not indexed (a restore of an older manifest) is **adopted** with its real size and a
   streamed SHA-256, the UTC stamp read from its name (the name's suffix records the format: `….tar.gz` plaintext,
-  `….tar.gz.idnetenc` sealed), and counted by retention — sealed archives count like plaintext ones. A manifest that cannot be
+  `….tar.gz.idnetenc` sealed), and counted by retention — sealed archives count like plaintext ones. The two name
+  shapes live in one shared source — `BackupService.ArchiveSearchPatterns`, built from the service's own name
+  constants — which this adoption, the kept-archive count and the install service's re-own selection
+  ([install-service](../features/client-updates/install-service.md#server-install--update)) all enumerate, so a
+  future shape extends that one place. A manifest that cannot be
   read is **quarantined** to `backups.json.corrupt` (the `SettingsStore` pattern — best effort, overwriting a stale
   `.corrupt`), the service runs on **defaults** with the archives re-indexed and one Warn naming the quarantine —
   it never takes the server down — and an out-of-range `intervalHours`/`keep` resets to its default with one Warn

@@ -274,24 +274,29 @@ public class MeshNodeReconnectTests
         var diag = new ConcurrentQueue<(DateTime At, string Line)>();
         await using var node = fx.Node(tun, with: o => o with { Diag = m => diag.Enqueue((DateTime.UtcNow, m)) });
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90)); // #677: the series wait below rides a 62 s ceiling — the cts must outlast it on a loaded run
         await node.StartAsync(cts.Token);
 
         gate.Mode = AcceptGate.Refuse; // the outage: every redial is refused fast, so each attempt's timing is pure backoff
         node.ForceReconnect();         // scripted network change — the series restarts at its first second
 
-        // Issue #628: 45 s (47 s ceiling, inside the 60 s cts) — the three attempts ride the ladder (2 s + 4 s) PLUS
-        // the runner's thread pool, and a full-suite run's contention can stretch the dials past the old 30 s (32 s) once.
-        await ControlClient.WaitUntilAsync(() => diag.Count(m => m.Line.Contains("reconnect attempt #") && m.Line.Contains("failed")) >= 3, cts.Token, 45_000);
+        // Issue #677: the series wait rides the policy's redial span — the ladder's rungs (2 s + 4 s), each
+        // carrying the storm's measured thread-pool stall class + the load floor — so the wait outlasts every gap
+        // it lets through; #628's 45 s was not policy-shaped, and a full-suite run stretched the wait after
+        // attempt #1 to 8757 ms past the old 8 s (4× the step) ceiling once. The budget only bounds how long a
+        // real defect takes to surface.
+        await Wait.UntilAsync(() => diag.Count(m => m.Line.Contains("reconnect attempt #") && m.Line.Contains("failed")) >= 3, TimingBudget.RedialSeries(3), cts.Token);
         var failedAt = diag.Where(m => m.Line.Contains("reconnect attempt #") && m.Line.Contains("failed")).Select(m => m.At).ToArray();
 
         var gap1 = failedAt[1] - failedAt[0]; // attempt #1 armed a 2 s wait, #2 armed 4 s
         var gap2 = failedAt[2] - failedAt[1];
-        // Issue #628: the ceiling rides 8 s (4× the step) — the gaps are wall-clock between two thread-pool-driven
-        // events, and a full-suite run's contention stretched the 2 s step to 4 s once (observed); the FLOOR (1.7 s)
-        // is untouched, so "not the storm's fixed one-second step" still stands, and an 8 s ceiling still catches the
-        // regression this pins (the old 30 s-every-attempt behaviour reads ~30 s, far outside).
-        Assert.True(gap1 >= TimeSpan.FromSeconds(1.7) && gap1 <= TimeSpan.FromSeconds(8), $"the wait after attempt #1 was {gap1.TotalMilliseconds:F0} ms, outside the 2 s step");
+        // Issue #677: the ceiling rides the policy's redial-gap budget (the 2 s rung + the measured stall class +
+        // the floor, 30 s) — the gap is wall-clock between two thread-pool-driven events, and the observed storm
+        // stretched the 2 s step to 8757 ms; the FLOOR (1.7 s) is untouched, so "not the storm's fixed one-second
+        // step" still stands, and a fixed longer rung (the pre-#339 30 s-every-attempt shape) reads past the
+        // ceiling's whole rung — the raised bound is a near-deadline sanity check, the series wait + the hang net
+        // the backstop.
+        Assert.True(gap1 >= TimeSpan.FromSeconds(1.7) && gap1 <= TimingBudget.RedialGap(2).Ceiling, $"the wait after attempt #1 was {gap1.TotalMilliseconds:F0} ms, outside the 2 s step");
         Assert.True(gap2 >= TimeSpan.FromSeconds(3.2), $"the wait after attempt #2 was {gap2.TotalMilliseconds:F0} ms — the ladder did not double past its second step");
     }
 
