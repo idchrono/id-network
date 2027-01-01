@@ -99,7 +99,7 @@ public class LanOutageTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task In_Outage_A_HsInit_From_A_Recorded_Candidate_Gets_Its_HsReply_On_The_LAN()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120)); // #712: widened from 60 s — the HsReply wait now carries the 26 s stall class; the cts must outlast the sum of the waits
         await using var fx = MeshServerFixture.Create();
         var (cfgA, kpA) = fx.Mint("outage-responder");
         var (tun, _) = LoopbackTun.CreatePair();
@@ -123,7 +123,7 @@ public class LanOutageTests
         var frame = Wire.Encode(UdpType.HsInit, kpM.Id, Identity.FromDisplay(a.NodeIdHex), m1);
         sink.Send(frame, frame.Length, new IPEndPoint(IPAddress.Loopback, a.TestUdpPort));
 
-        var got = await sink.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(20), cts.Token); // throws on timeout — no answer IS the failure
+        var got = await sink.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(46), cts.Token); // #712: widened from 20 s to carry the 26 s stall class — a stalled HsReply continuation under heavier-than-gate contention would read as no answer
         Assert.True(Wire.TryParse(got.Buffer, out var reply));
         Assert.Equal(UdpType.HsReply, reply.Type);
         Assert.True(reply.SrcId.AsSpan().SequenceEqual(Identity.FromDisplay(a.NodeIdHex)));
@@ -309,11 +309,13 @@ public class LanOutageTests
 
         // keep offering packets: each rewrite re-drives the (single) outage handshake until it lands. The wait is
         // outcome-based — it polls for the landing — and the budget below only bounds it: at the 1 s re-initiation
-        // cadence it covers ~60 attempts, so a loaded box that starves or loses a few attempts still lands the rest
-        // (#554). A handshake that never lands — the genuine regression this test guards — still fails it.
+        // cadence it covers ~86 attempts, so a loaded box that starves or loses a few attempts still lands the rest
+        // (#554). #712: the budget now carries the 26 s stall class (60 s → 86 s) — under heavier-than-gate contention
+        // the handshake continuation stalls and a 60 s ceiling could expire before the session lands. A handshake that
+        // never lands — the genuine regression this test guards — still fails it.
         Assert.True(await MeshEgressTestSupport.WriteUntilAsync(
             obsA, [FakeIpv4(b.OverlayIp!, "outage-0", src: a.OverlayIp)],
-            () => gotB.Task.IsCompleted, TimeSpan.FromSeconds(60)),
+            () => gotB.Task.IsCompleted, TimeSpan.FromSeconds(86)), // #712: 60 s + 26 s stall class
             "no direct session formed while the server was down");
         var arrived = await gotB.Task;
         Assert.StartsWith("outage-", System.Text.Encoding.UTF8.GetString(arrived[20..]));
