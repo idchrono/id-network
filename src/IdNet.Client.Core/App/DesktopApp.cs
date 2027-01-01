@@ -465,6 +465,15 @@ public sealed class DesktopApp
         directEligible = p.DirectEligible, // plan tcp-badge #186: a direct path is possible at all (both sides UDP) — the badge goes grey when it isn't
     };
 
+    internal static object GatewayView(MeshPeer g) => new // internal for tests (spec #660): the /api/gateways row shape, pinned without a live session — the route maps Engine.AvailableGateways through it
+    {
+        nodeIdHex = g.NodeIdHex,
+        name = g.Name,
+        overlayIp = g.OverlayIp,
+        overlayIpv6 = g.OverlayIpv6, // spec #639: the gateway's /128 overlay IPv6 — null (omitted) on a v4-only member
+        version = g.Version,
+    };
+
     public object GetProfiles()
     {
         lock (_gate)
