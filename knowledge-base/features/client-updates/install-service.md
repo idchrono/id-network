@@ -4,7 +4,7 @@ title: Client and server install (install-service / uninstall-service, GitHub in
 description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client, on the OpenWrt router client (procd + UCI lifecycle) and on idnet-server; the script install surface is INSTALL.md + the static GitHub Release bootstraps under install/ (install.sh|install.ps1|install-server.sh|install-openwrt.sh — read releases/latest/download/manifest.json, SHA-256 verify, hand over to install-service) — the only one; the server-rendered /downloads/ bootstraps are gone with the downloads feature; the server installer runs the service as root by default (confined unit, ReadWritePaths= for the binary dir, the chown migration on --force) and accepts the retired --dl flags with a warning; plus the retired shell installers/deploy scripts.'
 tags: [client, server, install, deploy, systemd, launchd, windows-service, procd, openwrt]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-31T13:34:30+00:00 }
+generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T22:30:21+00:00 }
 ---
 
 # Purpose
@@ -240,7 +240,7 @@ set carries no `CAP_DAC_OVERRIDE`, root must **own** its state — hence the cho
 `idnet` before; a backup dir configured outside the data dir (`directory` in `<data>/backups.json`) is re-owned
 `root:root` as well when it exists, never recursively — the dir itself and the backup archives directly in it (the
 plaintext `idnet-backup-*.tar.gz` shape and the sealed `….tar.gz.idnetenc` shape, selected off the backup service's
-own file-name constants), each by a non-recursive `chown` (the dry-run prints `+ chown root:root '<dir>' …` and one `+ chown -h …` line per
+shared archive-name patterns — `BackupService.ArchiveSearchPatterns`), each by a non-recursive `chown` (the dry-run prints `+ chown root:root '<dir>' …` and one `+ chown -h …` line per
 archive). The archives are re-owned with `chown -h` and a symlink named like an archive is never listed: the old
 service user could write that dir, so a planted link must not make the root installer re-own its target. A
 backup dir that overlaps the data dir is skipped: one inside it is covered by the data-dir chown, one that contains it
