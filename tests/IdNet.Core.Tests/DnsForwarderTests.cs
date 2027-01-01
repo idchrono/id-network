@@ -92,7 +92,11 @@ public class DnsForwarderTests
 
     // ---- mixed plain + DoH lists (plan dns-forwarding #135) ------------------------------------------------
 
-    private static (DnsForwarder Fwd, FakeProvider Doh) MakeMixed(FakePlainDnsServer server, FakeClock clock, int plainRetries = 0)
+    // plainTimeout decouples the plain slot's per-attempt window when the test's subject is not that window (#702):
+    // the 250 ms default stays for the tests that let the timeout fire as their subject; a test whose upstream must
+    // ANSWER inside the window under load passes a budget wider than the storm's delivery-latency class instead —
+    // a window narrower than that class cuts a real answer in flight and the walk fails over on a budget artifact.
+    private static (DnsForwarder Fwd, FakeProvider Doh) MakeMixed(FakePlainDnsServer server, FakeClock clock, int plainRetries = 0, TimeSpan? plainTimeout = null)
     {
         var doh = new FakeProvider();
         var fwd = new DnsForwarder(
@@ -100,7 +104,7 @@ public class DnsForwarderTests
              new DnsForwarder.Provider("https://doh.test/dns-query")],
             null,
             (p, d) => p.Endpoint is { } ep
-                ? new PlainDnsClient(ep, TimeSpan.FromMilliseconds(250), retries: plainRetries, useSocketMark: false, d)
+                ? new PlainDnsClient(ep, plainTimeout ?? TimeSpan.FromMilliseconds(250), retries: plainRetries, useSocketMark: false, d)
                 : new DohClient(p.Entry, TimeSpan.FromMilliseconds(120), retries: 0, useSocketMark: false, d, handler: doh),
             clock.Get,
             // The subjects are the breaker/failover semantics, NOT the production total deadline — that is pinned by
@@ -153,12 +157,22 @@ public class DnsForwarderTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Mixed_list_two_plain_failures_open_the_plain_breaker_exactly_like_a_DoH_one()
     {
-        using var server = new FakePlainDnsServer(); // silence
+        using var server = new FakePlainDnsServer();
         var clock = new FakeClock();
-        var (fwd, doh) = MakeMixed(server, clock);
+        // Issue #702: the half-open probe's answer rides a REAL loopback UDP exchange, and its per-attempt window must
+        // be wider than the storm's delivery-latency class — the old 250 ms window was narrower than that class, so
+        // under CI runner load the probe's answer lost the race: the per-attempt CTS cut the stalled exchange, the
+        // walk fell through to DoH, and 192.0.2.7 won the assertion (the storm-stalled-continuation class's
+        // per-attempt-window shape; the breaker itself transitioned correctly — a probe cut before its answer IS a
+        // failed probe). The window now carries the stall class + the floor, and the two opening failures fail fast on
+        // a garbage datagram instead of burning the wide window twice on silences — the failure vehicle is incidental
+        // to the breaker's parity claim (the DoH parity test fails its providers with errors, not timeouts), and the
+        // plain timeout shape stays pinned by the failover test above.
+        var (fwd, doh) = MakeMixed(server, clock, plainTimeout: TimingBudget.StallClass + TimingBudget.LoadFloor);
         using (fwd)
         {
             Answer(doh, "192.0.2.7");
+            server.UdpAct = (_, _) => new byte[16]; // garbage: ≥12 bytes, QR clear (no response parse) and TC clear (no TCP re-send) — a fast failed dial, no timeout to burn
             Assert.NotNull(await fwd.ForwardAsync(Query(11, "b1.test"))); // failure 1 — breaker closed… (distinct names: the shared cache must not short-circuit)
             Assert.NotNull(await fwd.ForwardAsync(Query(12, "b2.test"))); // failure 2 — breaker opens: the plain slot cools down…
             Assert.Equal(2, server.UdpExchanges);
@@ -173,6 +187,28 @@ public class DnsForwarderTests
             Assert.Equal(IPAddress.Parse("192.0.2.42"), Assert.Single(parsed).A); // recovered — the probe's answer wins
             Assert.Equal(3L, fwd.ProviderForwards[0].Forwards);
             Assert.Equal(3, server.UdpExchanges);
+        }
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Mixed_list_two_plain_timeouts_open_the_plain_breaker_skipping_the_slot_without_dialing()
+    {
+        using var server = new FakePlainDnsServer(); // silence — the plain slot burns its window and times out
+        var clock = new FakeClock();
+        // Pins the timeout-path breaker opening the hardened #702 test's garbage vehicle no longer exercises: two
+        // consecutive plain-slot TIMEOUTS — on the DEFAULT 250 ms per-attempt window — open the plain breaker just
+        // like the error failures do. The failover test above pins ONE timeout's failover; this one pins the breaker.
+        var (fwd, doh) = MakeMixed(server, clock); // no plainTimeout — the default window is the subject
+        using (fwd)
+        {
+            Answer(doh, "192.0.2.7"); // DoH answers the failover queries
+            Assert.NotNull(await fwd.ForwardAsync(Query(21, "t1.test"))); // timeout 1 — breaker still closed… (distinct names: the shared cache must not short-circuit)
+            Assert.NotNull(await fwd.ForwardAsync(Query(22, "t2.test"))); // timeout 2 — breaker opens: the plain slot cools down…
+            Assert.Equal(2, server.UdpExchanges); // both timeouts were real dials
+            Assert.NotNull(await fwd.ForwardAsync(Query(23, "t3.test"))); // …the third query SKIPS it — dialed anyway would be 3
+            Assert.Equal(2, server.UdpExchanges);
+            Assert.Equal(2L, fwd.ProviderForwards[0].Forwards); // attempts counted only for real dials
+            Assert.Equal(3, doh.Requests); // all three queries were answered by DoH
         }
     }
 
