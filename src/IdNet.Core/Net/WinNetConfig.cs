@@ -88,8 +88,11 @@ public static class WinNetConfig
         if (destAddr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
         {
             // Spec #639: the v6 /1 halves — ::/1 and 8000::/1, always ours. The network's /48 row is NOT matched
-            // here: its prefix is the per-install random UULA (no stateless pattern exists for it), and like the
-            // v4 /16 connected route it dies with the Wintun adapter when the session ends.
+            // here: its prefix is the per-install random UULA (no stateless pattern exists for it). Like the v4
+            // /16 connected route it leaves only with the adapter itself (an explicit WintunCloseAdapter on a
+            // created handle); on a surviving adapter it stays, and the next ConfigureInterface converges only
+            // the CURRENT network's row — so a network replaced while the adapter survives leaves its old /48
+            // row behind: accepted residue, benign and non-persistent (knowledge-base/clients/windows-client.md).
             return prefixLength == 1 && (destAddr.Equals(IPAddress.IPv6Any) || destAddr.GetAddressBytes()[0] == 0x80);
         }
 
