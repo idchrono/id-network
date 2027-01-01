@@ -220,7 +220,7 @@ k2 = HKDF-SHA256(es||ss||ee, salt="idnet-k2", info=transcript, len=32), es=DH(eA
 transport keys: (ka,kb) = HKDF-SHA256(k2, 64) → initiator sends ka / receives kb; responder mirrors.
 ```
 
-The transcript is committed into the transport keys: every frame of the session is keyed by the handshake that made it. A peer that has not upgraded — the older `"IdNet-XK-1"` derivation, `info=""` — establishes no session and silently drops the reply until both sides upgrade (the upgraded side still answers the version-invariant m1; the reply is rejected as unverifiable); see [crypto-and-handshake.md](crypto-and-handshake.md) and the upgrade note in [deploy-run.md](../guides/deploy-run.md).
+The transcript is committed into the transport keys: every frame of the session is keyed by the handshake that made it. A peer that has not upgraded — the older `"IdNet-XK-1"` derivation, `info=""` — establishes no session and silently drops the reply until both sides upgrade (the upgraded side still answers the version-invariant m1; the reply is rejected as unverifiable); since #681 the upgraded side also gates its directory peer entry on completion — an m1 from a source the directory does not already carry leaves the keys pending (no entry) until the first Data frame opens under them, expiring after the handshake retry window, so an incomplete handshake leaves no peer entry behind. See [crypto-and-handshake.md](crypto-and-handshake.md) and the upgrade note in [deploy-run.md](../guides/deploy-run.md).
 
 ## Transport frames (`CipherState.cs`, body of type `3`)
 
