@@ -169,6 +169,24 @@ public class DesktopWebApiTests : IAsyncLifetime
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public void Gateway_Rows_Carry_The_OverlayIpv6_Beside_The_V4_One()
+    {
+        // spec #660: the gateways[] row projection — the row /api/gateways serves (DesktopApp.GatewayView, internal
+        // for exactly this pin without a live session; the route maps Engine.AvailableGateways through it) — carries
+        // the gateway member's /128 beside its v4 address: present when the directory entry has one, omitted when the
+        // member is v4-only — the same null-omission contract the peers[] pin above covers. A live v4-only gateway
+        // member cannot be staged (the server allocates a /128 to every member — spec #639), so both shapes are
+        // pinned here over constructed MeshPeer data, mirroring the peers[] pin.
+        var dual = JsonSerializer.SerializeToElement((object)DesktopApp.GatewayView(new MeshPeer("aa", "dual", "100.64.0.10", OverlayIpv6: "fd6a:f42c:9107::10")), ApiJson.Options);
+        Assert.Equal("100.64.0.10", dual.GetProperty("overlayIp").GetString());
+        Assert.Equal("fd6a:f42c:9107::10", dual.GetProperty("overlayIpv6").GetString());
+
+        var v4Only = JsonSerializer.SerializeToElement((object)DesktopApp.GatewayView(new MeshPeer("bb", "v4-only", "100.64.0.11")), ApiJson.Options);
+        Assert.Equal("100.64.0.11", v4Only.GetProperty("overlayIp").GetString());
+        Assert.False(v4Only.TryGetProperty("overlayIpv6", out _)); // a v4-only member's row omits the key
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task State_Frames_Carry_A_Monotonic_StateSeq()
     {
         // Plan android-notification-tap-shows-disconnected task 03: every producer of the /api/state shape (GET handler AND the
