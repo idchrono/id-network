@@ -4,7 +4,7 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T23:40:22+05:00 }
+generated: { by: agent/128-qwen4-35b-a3b, at: 2027-01-01T18:00:56+05:00 }
 ---
 
 # Windows client (`idnet-client-win`) — architecture
@@ -133,6 +133,15 @@ route the overlay address auto-creates: both leave only with the adapter itself 
 a created handle (see [The TUN device](#the-tun-device-wintun)). A session that ends without removing the adapter — a
 clean stop of an opened handle or a crash — leaves the /48 row, the /16 connected route and the addresses on the
 surviving interface, and the next `ConfigureInterface` replaces them (address flush + quiet-delete/re-add of the /48).
+That convergence covers the **same** network. When the network itself is **replaced** — deleted and re-created with a
+new random UULA /48 — the quiet-delete targets only the new /48 and `IsOurRoute` matches no /48, so the old network's
+/48 row stays on the surviving adapter: an **accepted residue**, deliberately not cleaned up. Benign — it routes only
+the dead network's prefix into the tunnel, the identical delivery the `8000::/1` half gives it anyway (the /48 lives
+in the UULA block `fc00::/7` ⊂ `8000::/1`, same LUID, same no-next-hop semantics) — and non-persistent: a reboot
+clears it. It also cannot collide with the new /48's add (different destinations — no
+`ERROR_IP_ENTRY_ALREADY_EXISTS` loop). No cleanup is added for it: the stateless matcher has no pattern a random
+UULA /48 could provide, and widening `IsOurRoute` to any /48 would match the live session's own row and fight the
+quiet-delete/re-add convergence.
 `cleanup-routing` is just this flush with no inputs.
 
 The marshalled structs (`MIB_IPFORWARD_ROW2`, `MIB_UNICASTIPADDRESS_ROW`, `MIB_IPINTERFACE_ROW`, …) are laid out field-for-field
