@@ -4,7 +4,7 @@ title: OpenWrt client (idnet-client-openwrt)
 description: 'The OpenWrt router client on the shared Client.Core: the router joins the mesh as an ordinary member and full-tunnels its home LAN (MASQUERADE to its own overlay IP + a FORWARD leak guard for IPv4 and IPv6), operator dnsmasq upstreams (https-dns-proxy''s loopback ports included) → session resolver → WAN resolvers, procd/UCI service lifecycle, the shared embedded web UI on the UCI web_host bind, musl self-contained publish (aarch64-only) and the openwrt-arm64 release-manifest key.'
 tags: [client, openwrt, router, procd, uci, musl, gateway, leak-guard, dns]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-31T06:10:24+05:00 }
+generated: { by: agent/deepseek-flash, at: 2027-01-01T21:06:25+05:00 }
 ---
 
 # Purpose
@@ -20,26 +20,24 @@ Everything above the operating system is shared: `ClientHost` + `DesktopApp` + `
 This project is only the OpenWrt layer behind the `IClientPlatform` seam — `OpenWrtPlatform` (TUN, routing, DNS,
 service, self-update restart), `OpenWrtGateway` (LAN MASQUERADE + FORWARD guard), `OpenWrtDns` / `OpenWrtSystemDns`
 (the dnsmasq chain + operator-upstream and WAN resolver detection) and `OpenWrtService` (the procd/UCI renderers). Wire, crypto and
-persisted shapes are untouched; the only release-side change is the additive `openwrt-arm64` manifest platform key
-(arm64-only dropped the x64 publish).
+persisted shapes are shared unchanged; the release-side platform key is `openwrt-arm64`.
 
 **Target:** OpenWrt **24.10+** (mature firewall4/nftables) on **powerful aarch64** hardware only — ≥256 MB
 RAM, flash/extroot for the ~100 MB install. No x86_64 (the bootstrap refuses one explicitly), no MIPS,
 no small-flash targets, no older OpenWrt (the installer refuses with an actionable message before any host state
-changes). Published self-contained single-file for `linux-musl-arm64` only — the `linux-musl-x64`
-publish is dropped, future releases only: the x64 assets already published on GitHub releases and in server download dirs stay
-as they are, but a musl-x64 runtime no longer resolves a platform key (the `no-artifact` state), so an
-existing x64 install stops receiving updates. musl SQLite rides the existing `SQLitePCLRaw.bundle_e_sqlite3`
+changes). Published self-contained single-file for `linux-musl-arm64` only: the x64 assets already published on GitHub releases stay
+as they are, but a `linux-musl-x64` runtime does not resolve a platform key (the `no-artifact` state), so an
+existing x64 install does not receive updates. musl SQLite rides the existing `SQLitePCLRaw.bundle_e_sqlite3`
 (`SourceGear.sqlite3` ships `linux-musl-*` runtimes — no provider fallback). Workstation GC is pinned in the
 csproj (the router has even less RAM to spare than a desktop).
 
-Advertised LAN subnets are NOT revived. The router MASQUERADEs LAN→TUN traffic to its **own
+Advertised LAN subnets are not used: the router MASQUERADEs LAN→TUN traffic to its **own
 overlay IP**, so replies return to the router and un-NAT back to the LAN client — no wire change, no subnet
 advertisement, and mesh→LAN reachability is not a product surface.
 
 # Interface
 
-The shared operator verbs, unchanged (`run` — the Linux per-app systemd user-scope helper — is not offered):
+The shared operator verbs (`run` — the Linux per-app systemd user-scope helper — is not offered):
 `--config '<join-link>'`, `install-service`, `uninstall-service`, `status`, `connect`, `disconnect`, `doctor`,
 `cleanup-routing`, `--web [PORT]` / `--web off` / `--web-host HOST`.
 
@@ -95,7 +93,7 @@ with fw4 as a UCI **zone `idnet`** (`device 'idnet+'`) plus a `lan → idnet` fo
   devices come from the kernel's own answer — `WanDevices` takes the name following `dev` on EVERY line of
   `ip -4 route show default` / `ip -6 route show default` (a multipath answer's `nexthop` lines included, so a
   multi-WAN router's secondary WAN is excluded too; fw4 zone names are operator-defined and would miss them).
-  A failed default-route capture Warns (naming the command) and the session keeps today's behaviour for that
+  A failed default-route capture Warns (naming the command) and the session keeps the configured-row fallback for that
   session: the truth carries NO WAN exclusion and the session's bypass falls back to the configured rows — a
   WAN subnet in the bypass would send traffic for WAN-side hosts (an upstream modem, a CGNAT range) around the
   tunnel. An unreadable interface table falls back to the configured rows, never to "no LAN". The leak guard's
@@ -267,39 +265,34 @@ router-specific; the token lives in the 0600 `web-token` file and never in UCI.
 # Build, release, distribution
 
 The OpenWrt artifact rides the SAME release pipeline and feed mechanism as every other client — no special
-channel, no hardcoded downloads root in packaging (the feed move applies to it like every client):
+channel, no hardcoded downloads root in packaging (the official update feed applies to it like every client):
 
 - **`scripts/build.sh`** — `publish_openwrt` cross-compiles `linux-musl-arm64` from any host
   (self-contained single-file, compression as today, native musl deps embedded); built by default,
   `--no-openwrt` skips. `--release` canonical name: `idnet-client-openwrt-arm64`, with an `openwrt-arm64`
-  entry in `.release-stamp` — the x64 RID/name/key is gone with the arm64-only publish).
+  entry in `.release-stamp`).
 - **Release integration** — `idnet-client-openwrt-arm64` rides the `openwrt-arm64` manifest key (existing platforms
-  keep their canonical bytes; old clients ignore the unknown key). The server's `ReleasePublisher` whitelist that
-  carried it for the server's own `/downloads/` catalog was removed with that catalog.
+  keep their canonical bytes; old clients ignore the unknown key).
   The official GitHub Release manifest
   (`tools/IdNet.ReleaseManifest`'s canonical release table) carries the OpenWrt platform key — the table
-  lists `openwrt-arm64` only; the
-  `openwrt-x64` row is retired: no release carries the artifact, so the row is skipped with a warning on every
-  release (the skip-with-warning loop stays for genuinely missing canonical platforms; a complete
-  directory is warning-free). `UpdateService.LinuxRidFor` selects the key from OS architecture
+  lists `openwrt-arm64` only (a missing canonical platform is skipped with a warning on every
+  release; a complete directory is warning-free). `UpdateService.LinuxRidFor` selects the key from OS architecture
   + the runtime identifier: a `linux-musl-arm64` runtime → `openwrt-arm64`, a `linux-musl-x64` runtime → no
   artifact (null — never guess one), glibc → the unchanged `linux-*` desktop keys; `FileNameForRid` maps the
-  arm64 key to its canonical artifact name and throws for the old `openwrt-x64` one. See the
+  arm64 key to its canonical artifact name and throws for `openwrt-x64`. See the
   [official update feed](../features/client-updates/official-update-feed.md) — the router's only update source,
   like every client's.
 - **`install-openwrt.sh`** — the primary bootstrap is the static GitHub Release script `install/install-openwrt.sh`
   (linked from [`INSTALL.md`](../../INSTALL.md):
   `curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-openwrt.sh | sh`): it
   reads `releases/latest/download/manifest.json`, selects `openwrt-arm64` only and refuses an x86_64 router
-  explicitly ("x86_64 targets are no longer published, arm64 only" — the `openwrt-x64` mapping is retired,
-  mirroring the retired server-rendered template's refusal), refuses non-OpenWrt / < 24.10 hosts with actionable messages,
+  explicitly ("x86_64 targets are no longer published, arm64 only"), refuses non-OpenWrt / < 24.10 hosts with actionable messages,
   verifies root + `ip-full` (iproute2, not busybox) + `iptables-nft`
   (nft backend) + `/dev/net/tun` + `ca-bundle` + `libstdcpp6`/`libgcc1` (the .NET musl apphost's C++ runtime — OpenWrt
   ships `libgcc_s.so.1` in `/lib` and `libstdc++.so.6` in `/usr/lib`, so each is probed in both and only the missing
   package is named) BEFORE any download or host state change (absolute probes carry the test-only `IDNET_INSTALL_TEST_ROOT` seam), downloads,
   SHA-256-verifies and hands over to the binary's own `install-service "$@"` (flags after `sh -s --`). Re-running it
-  is the supported update path. The server-rendered twin (`GET /downloads/install-openwrt.sh?base=…`,
-  `InstallerScripts.RenderOpenWrt`) was removed with the server's downloads;
+  is the supported update path.
   [packaging/openwrt/README.md](../../packaging/openwrt/README.md) also documents the manual ipk path
 - **ipk packaging** (`packaging/openwrt/`) — manual `opkg install ./file.ipk` artifacts, **no opkg feed
   hosting**: the client Makefile depends `kmod-tun, ip-full, iptables-nft, kmod-nft-nat, ca-bundle` (the exact
@@ -339,14 +332,14 @@ loop (the file is cleared, so the leftovers probe and Network reset stop reporti
   LAN-local v6 unaffected). The v6 half is skipped when ip6tables is absent.
 - **dnsmasq restarts briefly drop LAN DNS** (UCI changes, network-change re-apply) — the accepted residual risk; the
   redirect proof re-issues fresh `.idnet` probes across its 2 s budget, but a restart window longer than that misses
-  the proof — and a miss alone no longer degrades: the hysteresis keeps the redirect installed and retries the proof
+  the proof — and a miss alone does not degrade: the hysteresis keeps the redirect installed and retries the proof
   on the next apply, leaving the session unproven (observation off until the proof lands; reconnect to retry).
 - **No offload acceleration while the guard stands** — the kill-switch promise outranks throughput.
 - **~100 MB install + runtime RAM** — the declared hardware floor (≥256 MB RAM, flash/extroot); the installer
   refuses unsupported targets.
-- **x86_64 routers are no longer targeted** — the publish is arm64-only: the bootstrap refuses an x86_64
-  router explicitly, and an existing x64 install stops receiving updates (the client records `no-artifact`); the
-  x64 assets already published stay as they are (future releases only, decided with the user).
+- **x86_64 routers are not targeted** — the publish is arm64-only: the bootstrap refuses an x86_64
+  router explicitly, and an existing x64 install receives no updates (the client records `no-artifact`); the
+  x64 assets already published stay as they are.
 - **No per-device (MAC/IP) rules** and no exit-node role — refused by name / out of scope v1.
 - **Other LAN-side zones (guest, IoT) get no tunnel path** — the client creates only the `lan → idnet`
   forwarding (plus creates the zone if absent); another zone stays offline while the guard is armed, as today.
@@ -372,4 +365,4 @@ loop (the file is cleared, so the leftovers probe and Network reset stop reporti
 Off-host command-string and renderer pins (NetConfig-style, no router needed): `OpenWrtGatewayTests`,
 `OpenWrtDnsTests`, `OpenWrtSystemDnsTests`, `OpenWrtServiceTests`, `OpenWrtPlatformTests`,
 `OpenWrtReleaseTests` (the additive manifest goldens — canonical bytes unchanged for existing platforms).
-Device/integration cases (reboot, fw4 reload, offload) follow the specification's acceptance criteria.
+Device/integration cases (reboot, fw4 reload, offload) are the deployment-time checks.

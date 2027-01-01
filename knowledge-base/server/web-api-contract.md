@@ -1,11 +1,11 @@
 ---
 type: Reference
 title: Web management API contract
-description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, the server''s own self-update (/api/server/update*, the server-update SSE record — no release downloads, no public update source, no public /downloads/* routes), log queries, the dashboard feed, embedded server-node status (incl. the built-in exit''s gateway/exitNat), the settings cards (bind · trust-proxy · public-ip · the built-in TLS) and auth/TOTP sessions.'
+description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, the server''s own self-update (/api/server/update*, the server-update SSE record; no public download routes), log queries, the dashboard feed, embedded server-node status (incl. the built-in exit''s gateway/exitNat), the settings cards (bind · trust-proxy · public-ip · the built-in TLS) and auth/TOTP sessions.'
 tags: [api, web-ui, rest, sse]
 status: stable
 
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T14:05:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2027-01-01T21:06:25+05:00 }
 ---
 
 # Web management API — contract (T0)
@@ -68,7 +68,7 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
   **no** Bearer token — the token in the URL is the credential (single-use, 10-min TTL). Bearer is not accepted on
   them. They stay public regardless of the 2FA state (they never match the gated `/api/` prefix), as does the static
   UI catch-all.
-- **No public downloads.** The downloads feature is gone: every `/downloads/*` path falls through to the
+- **No public downloads.** There is no downloads feature: every `/downloads/*` path falls through to the
   static UI catch-all and answers `404`. The admin `/api/downloads` prefix answers `404 {"error":"not found"}` for
   **every** method through an explicit `app.Map("/api/downloads/{**rest}", …)` (without it a write method would hit the
   catch-all's pattern and answer `405`).
@@ -101,8 +101,8 @@ stays `totpRequired: true` and login answers `503` (below). The answer also carr
 a host built without one — tests, embedders — falls back to a clock started at the `WebServer` constructor, so the
 field is never the HOST's uptime — monotonic,
 never negative; the dashboard's uptime tile advances it against the response's arrival time). Both ride the login-gate
-probe the SPA already fires at boot (one answer: gate flag + header version + tile); older older servers simply
-omit the two fields and the SPA renders without them. Public by design: the SPA's login gate queries it before any
+probe the SPA already fires at boot (one answer: gate flag + header version + tile); a server that omits the two
+fields is rendered without them. Public by design: the SPA's login gate queries it before any
 credential exists, so the shape is secret-free by construction (a build stamp and an uptime say nothing an
 unauthenticated visitor could use).
 
@@ -206,7 +206,7 @@ a code (the likelier cause with a fresh panel; the server's own line still shows
 #### GET /api/security/status
 
 `200 { "enabled": <bool>, "hasPendingSetup": <bool> }` — what the Security tab renders (on? setup awaiting confirm?).
-A failed GET used to leave the tab at a bare error line with no way back; the error is joined by a
+A failed GET leaves the tab at an error line, joined by a
 **Retry** button that re-runs the mount load.
 
 #### POST /api/security/totp/disable `{ code }`
@@ -224,18 +224,10 @@ sign-in (`503`, above) until an operator on the host fixes the file or removes i
 and restarts. TOTP over plain HTTP defends a stolen static token but
 NOT an on-path attacker sniffing a live login ([security model](../core/security-and-limitations.md#web-management-ui)).
 
-### The networks area — REMOVED (single-network server)
-
-The server hosts exactly one network (`default`, `100.64.0.0/16`); there is nothing to manage. The former routes are
-gone and answer as follows: `GET/POST/PATCH/DELETE /api/networks*` → `404` (no route) or `405` (method not allowed on
-a colliding pattern), and `INetworkAdmin` no longer exists in [Registry.cs](../../src/IdNet.Core/Coordination/Registry.cs).
-Network naming survives only on the wire (`Register.Network`, `ClientConfig.Network`) — pinned to `default`; a
-registration naming any other network is refused with `single-network server — re-import a config from the server web ui`.
-
 ### POST /api/clients — add device (IClientAdmin.CreateClient)
 
-Clients are created ONLY through the web UI — the old `POST …/invite` endpoint and the CLI
-`gen-config` are removed.
+Clients are created ONLY through the web UI — there is no `POST …/invite` endpoint and no `gen-config` CLI
+command.
 
 Request `{ "name": "office-phone" }` — the only field. Every client is sealed under its own session, so there
 is no sealing switch; a stray `stealth` key is ignored like any unknown property.
@@ -248,7 +240,7 @@ stray `serverHost` key is ignored. (Clients carry no resolver settings either �
 `dns` key is ignored like any unknown property. There is no network field — every client belongs to the single `default` network.)
 
 Response `201 application/json` — a **one-time join link**, not the config (the private key never reaches the admin
-UI or the clipboard anymore):
+UI or the clipboard):
 
 ```json
 {
@@ -263,14 +255,14 @@ origin the admin UI was opened on (`Host` as sent, port included only when the b
 the admin's browser reached the server. With the proxy trusted (trust-proxy setting), the scheme follows `X-Forwarded-Proto`,
 giving `https://<domain>/join/<token>`; from an untrusted peer the scheme stays the raw `http` while the host still
 follows `Host`. The WAN address and the web listen port are **not** in the link — only the config's `server` field
-still uses the auto-detected WAN address (request `Host` as last resort), because that is what the tunnel dials. Minted configs carry **no** update fact at all: the `downloadsUrl` stamp and the `updateSignPublicHex` field (the server's update-signing public key, the client's pin) are both gone — clients update only from the [official update feed](../features/client-updates/official-update-feed.md), verified against the built-in release key. An older config that still carries either key imports fine (unknown keys are ignored), and the client web UI's import echo (`Profile` objects, e.g. `POST /api/config`) no longer carries the field.
+still uses the auto-detected WAN address (request `Host` as last resort), because that is what the tunnel dials. Minted configs carry **no** update fact at all — neither a `downloadsUrl` stamp nor the `updateSignPublicHex` field: clients update only from the [official update feed](../features/client-updates/official-update-feed.md), verified against the built-in release key. A config that carries either key imports fine (unknown keys are ignored), and the client web UI's import echo (`Profile` objects, e.g. `POST /api/config`) does not carry the field.
 The UI shows it
 with a QR code and a live expiry countdown; the card is a real `<form>` — **Enter** in the name field submits exactly
 like OK. The config itself (a ready [ClientConfig](../../src/IdNet.Core/Coordination/ClientConfig.cs)
 carrying the client's **server-generated X25519 private node key** `nodeKeyHex`, the **server's public key**
 `serverPubHex` (64 hex chars — the static key the client's session handshake authenticates; `ClientConfig.Parse`
 rejects a missing or malformed one), `clientId`, `network`, `name`, `server`/ports — no shared secret, no `stealth`, no `downloadsUrl`
-field) now leaves the server only through
+field) leaves the server only through
 `GET /join/{token}/config` below — **the link is a bearer credential: never log it, never cache it in proxies.**
 The server stores a record (node key fingerprint: `nodeIdHex` + `pubKeyHex`, no secrets) in clients.json; the client
 later proves that key in its Noise IK handshake to the server key, and every byte it exchanges with the server is
@@ -280,7 +272,7 @@ Over plain HTTP an on-path attacker can read the config or swap its `serverPubHe
 
 The token is 16 random bytes (base64url, 22 chars), **single-use** (atomic redemption), **valid 10 minutes**
 (injectable; not persisted — a server restart drops all pending links), capped at 1000 pending, and revoked clients
-are rejected at redemption. An expired/used link is gone — the recovery path is the re-issue endpoint below (never
+are rejected at redemption. An expired or used link cannot be redeemed — the recovery path is the re-issue endpoint below (never
 re-add — the taken name 409s). The expired **"device added"** card carries that recovery itself: the
 dead hint reads "expired — regenerate the join link for a fresh one" and a **regenerate join link** button beside
 *copy* POSTs the endpoint below, replacing the card with the fresh live link (a card whose device has since connected
@@ -318,8 +310,7 @@ event on `GET /api/events`.
 Source: the `ServerNodeState` holder of the server's ONE embedded mesh node — device `server`, the admin UI's
 overlay host and the mesh's built-in internet exit
 — plus this host's live mesh bind (`WebServer.MeshPortSnapshot`) and the node record's approval
-(`WebOptions.ServerNodeGatewayApproved`, read per request; the retired self-node's view is merged
-into it, so there is no separate `exit` sub-object):
+(`WebOptions.ServerNodeGatewayApproved`, read per request; the single embedded node's view, with no separate `exit` sub-object):
 
 ```json
 { "state": "up", "overlayIp": "100.64.0.x", "port": 8787, "gateway": true, "exitNat": { "ok": true } }
@@ -342,7 +333,7 @@ poll (30 s in the SPA) without a restart.
 MASQUERADE setup: `{ "ok": true }` on success; `{ "ok": false, "reason": "…" }` when it failed (egress is broken, the
 node stays up and approved — the field is how the degradation surfaces). The whole object is **omitted until the
 setup ran** (still starting, a failed earlier step, a non-Linux host, or a test that supplied a TUN override instead
-of a NAT seam), and `reason` is omitted when `ok` is true (null-omission). Both fields are additive: an older server lacks them and the rest of the shape is unchanged.
+of a NAT seam), and `reason` is omitted when `ok` is true (null-omission). Both fields are additive: an older server lacks them and the rest of the shape is the same.
 
 A fresh install before the approval:
 
@@ -352,7 +343,7 @@ A fresh install before the approval:
 
 There is no second node and no `exit` sub-object: one embedded member — the built-in exit — one view. Read-only — no
 control surface exists here; the Devices table's gateway approval is the runtime control of the role. The UI's "Mesh access" card (
-on the **Dashboard** tab, moved off Devices) renders the node's admin-URL line from this same object plus one exit
+on the **Dashboard** tab) renders the node's admin-URL line from this same object plus one exit
 line — `exit node — on (this host NATs the mesh's internet)` / `exit node — awaiting gateway approval in Devices` /
 `exit node — degraded: <reason>` (a NAT failure wins over the approval state), and so does the dashboard's **mesh** summary tile
 (`#dash-mesh`, same mount + 30 s poll cadence: state word `up` / `joining` / `disabled`, `reason` while disabled; a
@@ -363,21 +354,19 @@ with 2FA off, a live session with it on).
 ### GET /join/{token} — join page (public)
 
 Serves the embedded `static/join.html` verbatim — a React/Vite single-file build (sources in `src/IdNet.Server/Web/ui`,
-committed into `Web/static`; C# no longer substitutes templates, the page reads its own token client-side from
+committed into `Web/static`; the C# host does not substitute templates, the page reads its own token client-side from
 `location.pathname`). **No admin auth, no config content** — for a **live** link the page only offers "Open in idnet
 app" (`idnet://join?url=<origin>/join/<token>/config`, built client-side from `location.origin` so reverse-proxied
 hosts work), "Download config (.json)" and "Copy link"; the live page also always offers the
 not-installed fallback — "Don't have the idnet app on this device yet? **Download it**" (`#get-app`), linking
-`https://github.com/idchrono/id-network/blob/master/INSTALL.md` in a new tab (it linked the server's own
-`/downloads/` before; the page cannot know what the device has installed, so the fallback is offered on every live link). For a **dead**
-link it renders the same shell stating *why*
-(instead of the phone landing on a bare 404). `Cache-Control: no-store`. Viewing the page does **not**
+`https://github.com/idchrono/id-network/blob/master/INSTALL.md` in a new tab (the page cannot know what the device has installed, so the fallback is offered on every live link). For a **dead**
+link it renders the same shell stating *why*. `Cache-Control: no-store`. Viewing the page does **not**
 consume the token. The route answers `404` (empty body) in exactly two cases: join links not wired on this server, or
-the embedded page missing — token liveness is never a 404 any more. The page itself first fetches
+the embedded page missing — token liveness is never a 404. The page itself first fetches
 `GET <url>/status` (non-consuming, see below): live → the controls; dead → the reason line (expired / already used /
 replaced / unknown) plus the advice to ask the admin for a new link, with no controls that could only fail; probe
-failure → "could not reach the server … reload". "Download config" is a `fetch()` click (no plain
-`<a href download>` any more): a link that died between probe and click surfaces the server's `{error}` on the page instead of saving
+failure → "could not reach the server … reload". "Download config" is a `fetch()` click (not a plain
+`<a href download>`): a link that died between probe and click surfaces the server's `{error}` on the page instead of saving
 the 404 body as a `.json` file.
 
 ### GET /join/{token}/status — liveness probe (public, non-consuming)
@@ -455,7 +444,7 @@ gateway member whose device record the operator approved: external gateway membe
 (`idnet-client-linux --exit-node` hosts) and the
 embedded `server` row too, once its own record is approved (the node always claims; unapproved it reads as a plain
 member). `gateway` is the **effective** role — the live session's claim
-AND the record's approval; `approvedGateway` (from the stored record, false on older stores) is the operator's
+AND the record's approval; `approvedGateway` (`ApprovedGateway` from the stored record, false when absent) is the operator's
 toggle ("this device may relay traffic whose source is outside the mesh"), and `gatewayClaimed` (live presence, false
 offline) the verbatim claim — an online row with `gatewayClaimed: true, approvedGateway: false` is a device advertising
 exit while the directory keeps it a plain member (the SPA shows a warn "gateway pending" badge; approving flips the live
@@ -481,10 +470,10 @@ its full timestamp as the `title`, and a non-revoked
 row with a node id gets a **traffic** action scrolling onto the per-device `#traffic` table rendered on the same
 **Devices** tab below the client list (the scroll is in-page — onto the device's
 row by `nodeIdHex`, or onto the table when it has none, briefly outlined). The table's own columns are name / status /
-overlay ip / last seen / version / actions — the two that left the column set, **exit traffic** (the
+overlay ip / last seen / version / actions — the two not in the column set, **exit traffic** (the
 `exitTraffic` map rendered per exit as `label: ↑tx ↓rx`) and **created** (`createdAtUtc` date), read in an expandable
 detail line under the row, collapsed by default. Revoked rows — still answered here for audit —
-are no longer invisible: they render in a collapsed **revoked (N)** `<details>` below the table (name + revoked
+render in a collapsed **revoked (N)** `<details>` below the table (name + revoked
 badge + last-seen/added date), absent when there are none.
 
 ### DELETE /api/clients/{clientId} — revoke (IClientAdmin.RevokeClient)
@@ -535,15 +524,15 @@ the SPA refetches like rename. `IClientAdmin.SetApprovedGateway` is a default in
 `NotSupportedException` without a store). In the admin SPA the control renders as an **approve gateway / revoke
 gateway** ghost row action (visible once `gatewayClaimed || approvedGateway` — an approved offline row can still
 revoke) behind a confirm naming the security meaning, and a claimed-but-unapproved row carries a warn **gateway
-pending** badge. `GET /api/clients` row and the record's projections gained `ApprovedGateway` (record) and
-`GatewayClaimed` (presence); `ClientRecord`/`clients.json` gained `ApprovedGateway` (old rows load as `false` —
-migration (a): after the upgrade every external exit-node runs as a plain member until approved).
+pending** badge. `GET /api/clients` row and the record's projections carry `ApprovedGateway` (record) and
+`GatewayClaimed` (presence); `ClientRecord`/`clients.json` carry `ApprovedGateway` (rows without it load as `false`,
+so an external exit-node runs as a plain member until approved).
 
 This same toggle is the **runtime control of the
 server's built-in exit**: its embedded `server` node always advertises the claim, so approving that row promotes it
 into the mesh's internet exit and revoking it demotes the node to a plain member — traffic goes inert at once while
-the host's forwarding/NAT stays installed (approval gates discovery/routing, not host plumbing). A server upgraded
-from an older install arrives with the `server` row **unapproved** (the role is never auto-approved), so approving
+the host's forwarding/NAT stays installed (approval gates discovery/routing, not host plumbing). The `server` row
+arrives **unapproved** (the role is never auto-approved), so approving
 it is the one step that turns the built-in exit on; until then the registration logs the "gateway claim without
 approval" Warn.
 
@@ -595,19 +584,12 @@ at all: its device is always `joined` — a replacement keeps the overlay IP —
 that `409` every time; the card carries no button and its expired line reads "expired — regenerate the join link from
 the device row", pointing at the row's confirmed replace path.
 
-### The /api/dns area — REMOVED (fully)
-
-The server no longer serves or configures DNS at all: the mesh's names are resolved client-side (each client
-answers `*.idnet` from its own directory view and forwards foreign names out its own connection through **this device's detected DNS servers** — fixed egress, nothing configured — [client DNS egress](../features/system-dns/client-dns-modes.md)). Both the former
-listener-management endpoints (`GET/PUT /api/dns`, `<data>/dns.json`) and the successor state are gone — `404`/`405`
-like the networks area; the `Dns` capability bit and every DNS field/push left the wire too.
-
 ### Backups — the in-server backup service
 
 The server snapshots its own data directory (a `tar.gz` of the whole dir: the server static key `server-key.json`,
-`networks.json` (id / name / subnet / ipv6Subnet), `clients.json`, the embedded server node's key file (`server-node-key.json`, the name; on a deployment upgraded from the older build a stale `exit-node-key.json`, or from the retired self-node build a stale `server-node.json`, is swept in as an inert leftover), `backups.json` — minus the backup
-directory itself, stray `*.tmp`, the root-level `tls/` directory (leftover keys from the removed built-in TLS
-feature — the ACME account key and certificate never ride an archive, so a restore never re-imports stale private
+`networks.json` (id / name / subnet / ipv6Subnet), `clients.json`, the embedded server node's key file (`server-node-key.json`; a leftover `exit-node-key.json` or `server-node.json` is swept in as an inert leftover), `backups.json` — minus the backup
+directory itself, stray `*.tmp`, the root-level `tls/` directory (the built-in TLS's certificate/key pair — the
+private key never rides an archive, so a restore never re-imports stale private
 keys), the root-level `bundle-extract/` directory (the single-file host's payload cache under
 `DOTNET_BUNDLE_EXTRACT_BASE_DIR` — regenerable and never a credential, and ~100-150 MB per kept archive is a disk
 self-DoS on small hosts) and the root-level `security.json`: the TOTP secret never rides a downloadable
@@ -664,14 +646,12 @@ The `encryption` block is the opt-in passphrase encryption setting (nulls keep t
 **passphrase never rides it** — it comes with the create request only (below). `encryption.iterations` below
 **600 000** (the OWASP 2023 PBKDF2-HMAC-SHA256 floor — `EncryptedBackupArchive.MinIterations`) → `400`
 (`encryption.iterations must be >= 600000 (the OWASP 2023 PBKDF2-HMAC-SHA256 floor), got <n>`), the store untouched like every other check. A **persisted** count
-below the floor (a hand-edited manifest) resets to the floor at load with one Warn — the #412 normalize pattern,
-never a startup failure. The Backups card's settings form carries only the toggle (`encryption: { enabled }` in
+below the floor (a hand-edited manifest) resets to the floor at load with one Warn, never a startup failure. The Backups card's settings form carries only the toggle (`encryption: { enabled }` in
 its diff) — the iterations live server-side.
 
 The `directory` also has to follow the directory rules
 (`DirectoryOverlap.CheckBackupDir`). The resulting backup
-dir (an empty value means `<data>/backups`) may not be the data dir or one of its parents (the downloads-dir rule is
-gone with the downloads dir). A violation → `400` with `'directory' rejected: <reason>` —
+dir (an empty value means `<data>/backups`) may not be the data dir or one of its parents. A violation → `400` with `'directory' rejected: <reason>` —
 `'directory' rejected: the backup dir '<path>' is the data dir or one of its parents — every archive would be empty`.
 A backup dir **inside** the data dir (such as `<data>/mybackups`)
 stays allowed. Every check runs before anything is applied, so a rejection leaves `backups.json` unchanged. Paths are
@@ -704,7 +684,7 @@ the `IDNET_BACKUP_PASSPHRASE` env seam (read per run; the field wins when both a
 **before any archive or `.part` is written** with `400` (`BackupPassphraseRequiredException`: "backup encryption is
 enabled but no passphrase was supplied — …"): an archive is never silently written unencrypted while the operator
 opted in. A scheduled run passes no request passphrase and lives on the env seam (a refusal there is logged like
-any other failed run, with the #278 backoff).
+any other failed run, with the standard retry backoff).
 
 A backup dir that breaks the directory rules (see
 `PATCH /api/backups/config` above) can still be in `backups.json`: it was saved before the API checked it. The run then fails before any archive or `.part` file is written, and the
@@ -732,7 +712,7 @@ Deletes the manifest entry and the file (exact entry only, no traversal). Unknow
 
 ### Temporary files — the `/api/temp` area (wired, `Web/TempEndpoints.cs`)
 
-Mapped: `WebOptions.Temp` (`IdNet.Server.Maintenance.TempFilesService`) + a `TempEndpoints` area, `401` `unauthorized` like every `/api` path and `503` `temporary-files inventory is not wired on this server` while the service is null — the Backups posture. The client shipped the identical area, and the wire shape is **identical on both hosts**:
+Mapped: `WebOptions.Temp` (`IdNet.Server.Maintenance.TempFilesService`) + a `TempEndpoints` area, `401` `unauthorized` like every `/api` path and `503` `temporary-files inventory is not wired on this server` while the service is null — the Backups posture. The client exposes the identical area, and the wire shape is **identical on both hosts**:
 
 ```
 GET  /api/temp       → { "totalBytes": 16777216, "totalCount": 3,
@@ -742,15 +722,7 @@ POST /api/temp/clean → { "freedBytes": 16777216, "removed": 3,
                          "failed": [ { "path": "/var/lib/idnet/backups/idnet-backup-2026.11.17-081000.tar.gz.part", "error": "…" } ] }
 ```
 
-One shared scanner (`IdNet.Core.Maintenance.TempFiles` — the same code behind the client's storage card and its 1 h `idnet-update-*` start sweep) selects from debris sources **declared by their owners** — the server card's two classes and their stale windows: `backup-part` ("crashed backup writes") = `.part` siblings (≥ 10 min) of the `BackupService` archives (a `.part` streams continuously, so its mtime can never interrupt a creation); `data-tmp` ("abandoned data writes") = atomic-write `*.tmp` (≥ 5 min) in the data dir. The `release-staging` and `downloads-tmp` classes are gone with the downloads catalog (`TempFilesService(dataDir, backups)`). `bundle-extract/` matches no pattern; directories are sized recursively. An entry that refuses deletion lands in `failed` per entry rather than throwing. `items: []` means nothing to show AND nothing to clean — one selection drives both routes. Both sit behind the central session gate like every `/api` path (`401` unauthenticated; with 2FA on only the Bearer header or `?session=`), answer `503` while the service is unwired, and are pure disk walks: the Maintenance card loads on open and after a clean, it is never polled. The client-side half — the manual update's **two-step Download → Install** (`POST /api/update/download`, install-only `POST /api/update/run`, and `GET /api/update`'s new `staged` / `downloading` / `stagedBytes` / `downloadedBytes` snapshot fields) — is the client web UI's contract, not mapped on this host: [client self-update](../features/client-updates/client-self-update.md).
-
-### The downloads area — REMOVED
-
-The release catalog and its publish/rollback writes (`GET /api/downloads`, `PUT /api/downloads/artifact/{version}/{name}`,
-`POST /api/downloads/publish`, `DELETE /api/downloads/{version}`), the public update source
-(`GET/PUT /api/downloads/source`) and the live enable/dir switch (`GET/PUT /api/downloads/config`) were removed with the server's downloads feature: clients update from the
-[official update feed](../features/client-updates/official-update-feed.md) (GitHub Releases) only. Every
-`/api/downloads…` path answers `404 {"error":"not found"}` for every method (an explicit map, see *Auth & transport*).
+One shared scanner (`IdNet.Core.Maintenance.TempFiles` — the same code behind the client's storage card and its 1 h `idnet-update-*` start sweep) selects from debris sources **declared by their owners** — the server card's two classes and their stale windows: `backup-part` ("crashed backup writes") = `.part` siblings (≥ 10 min) of the `BackupService` archives (a `.part` streams continuously, so its mtime can never interrupt a creation); `data-tmp` ("abandoned data writes") = atomic-write `*.tmp` (≥ 5 min) in the data dir. `bundle-extract/` matches no pattern; directories are sized recursively. An entry that refuses deletion lands in `failed` per entry rather than throwing. `items: []` means nothing to show AND nothing to clean — one selection drives both routes. Both sit behind the central session gate like every `/api` path (`401` unauthenticated; with 2FA on only the Bearer header or `?session=`), answer `503` while the service is unwired, and are pure disk walks: the Maintenance card loads on open and after a clean, it is never polled. The client-side half — the manual update's **two-step Download → Install** (`POST /api/update/download`, install-only `POST /api/update/run`, and `GET /api/update`'s `staged` / `downloading` / `stagedBytes` / `downloadedBytes` snapshot fields) — is the client web UI's contract, not mapped on this host: [client self-update](../features/client-updates/client-self-update.md).
 
 ### Server updates — the server's own self-update
 
@@ -790,7 +762,7 @@ POST /api/server/update/run    → 202 <the snapshot, "state": "updating">
 
 ### GET / PUT /api/settings/bind — admin bind address
 
-The primary Kestrel bind (settings key `webHost`); the flag/env channel is gone. `GET` →
+The primary Kestrel bind (settings key `webHost`); there is no flag/env channel. `GET` →
 
 ```json
 { "host": "127.0.0.1", "effectiveHost": "127.0.0.1", "restartRequired": false }
@@ -850,7 +822,7 @@ path or null`, or `a JSON body with 'enabled', 'certPath' and/or 'keyPath' is re
 at the next start). Without a wired `SettingsStore` (bare test hosts) `PUT` answers `503`. The join link and the admin
 origin follow `Request.Scheme` natively — https with the built-in TLS, no forwarded headers needed; the **mesh listener
 never takes it** (it rides the E2E-encrypted mesh and stays http). Setup guide:
-[web-admin-public-exposure](../guides/web-admin-public-exposure.md#built-in-tls-the-operatings-own-certificate).
+[web-admin-public-exposure](../guides/web-admin-public-exposure.md#built-in-tls-the-operators-own-certificate).
 
 ### GET / PUT /api/settings/trust-proxy — forwarded-headers trust list
 
@@ -876,14 +848,14 @@ re-asserts at the next boot while the PUT's value stays persisted.
 
 ### GET /api/logs — server log query
 
-The retained rows in `<data>/idnet.db` (`SqliteLogStore`, table `logs`) plus `ServerLog`'s live ring, queried in UTC for the admin UI's Logs console (feature doc: [logging](../features/observability/file-logging.md)). Every success answers one shape — there is no unfiltered legacy payload like on the client side:
+The retained rows in `<data>/idnet.db` (`SqliteLogStore`, table `logs`) plus `ServerLog`'s live ring, queried in UTC for the admin UI's Logs console (feature doc: [logging](../features/observability/file-logging.md)). Every success answers one shape — there is no unfiltered payload like on the client side:
 
 ```json
 { "entries": [ { "tsUtc": "2026-10-19T12:33:05.123Z", "level": "warn", "message": "[mesh] ! refused from …" } ],
   "truncated": false, "nextCursor": "MjAyNjEwMTk6MTA0ODU3Ng==" }
 ```
 
-`tsUtc` is the canonical timestamp form (byte-for-byte what a rendered log line carries), `level` one of `debug|info|warn|error`; `nextCursor` appears ONLY on paged `sort=newest` answers with older content remaining (`WhenWritingNull` keeps every pre-existing response byte-identical). **No params** → newest ~500 lines: the latest stored rows' tail merged with the live ring, deduped on exact `(timestamp-ms, level, message)`, chronological; when more existed beyond that window they are dropped from the top and `truncated` is true. Any filter param switches to a query over ALL retained rows via `ILogStore.Query`. Params (all parsed before any store IO):
+`tsUtc` is the canonical timestamp form (byte-for-byte what a rendered log line carries), `level` one of `debug|info|warn|error`; `nextCursor` appears ONLY on paged `sort=newest` answers with older content remaining (`WhenWritingNull` keeps existing responses byte-identical). **No params** → newest ~500 lines: the latest stored rows' tail merged with the live ring, deduped on exact `(timestamp-ms, level, message)`, chronological; when more existed beyond that window they are dropped from the top and `truncated` is true. Any filter param switches to a query over ALL retained rows via `ILogStore.Query`. Params (all parsed before any store IO):
 
 | param | contract | invalid → |
 |---|---|---|
@@ -893,11 +865,11 @@ The retained rows in `<data>/idnet.db` (`SqliteLogStore`, table `logs`) plus `Se
 | `q` | ordinal case-sensitive substring; with `re=1` a .NET regex (`Compiled \| NonBacktracking` — a linear-time engine) over the MESSAGE only | `400 bad 'q' — invalid regular expression` (pattern does not parse); `400 bad 'q' — unsupported regular expression (log search runs a linear-time engine: no backreferences, lookarounds, atomic groups or conditionals, and no very large repetitions)` (parses, but the engine refuses it — backreferences, lookarounds, atomic groups, conditionals, automata beyond its node limit) |
 | `qnot` | substring exclusion under the ci comparison — even in regex mode | — |
 | `ci`, `re` | flags: presence means on, an explicit `0` keeps them off | — |
-| `sort` | `newest` \| `oldest` (default `oldest` — legacy responses unchanged) | `400 bad 'sort' — expected newest\|oldest` |
+| `sort` | `newest` \| `oldest` (default `oldest` — existing responses unchanged) | `400 bad 'sort' — expected newest\|oldest` |
 | `limit` | integer ≥ 1, values above 5000 clamp silently to 5000 | non-integer or < 1 → `400 bad 'limit' …` |
 | `cursor` | opaque base64 `<yyyyMMdd>:<offset>` from a previous paged answer (payload is server-internal: today it encodes a per-day row-id cutoff); ONLY valid with `sort=newest`; shape-checked before IO, undecodable-but-well-formed answers an empty page | wrong shape / no sort=newest → `400 bad 'cursor' …` |
 
-Filtered oldest-first results cap at `limit` and hitting the cap sets `truncated`. `sort=newest` pages via `ILogStore.QueryBackward` (descending keyset read, resumable cursors, ~500 000 rows scanned / ~1000 ms work caps per page): `truncated = workCapped || nextCursor !== null`, and only a first page whose window reaches now merges unflushed ring lines in at the head. The cursor's wire shape is unchanged from the day-file era; its payload is now an opaque per-day row-id cutoff rather than a byte offset — clients must not decode it. Garbage timestamp/level/regex/cursor → `400 { "error": … }`; unauthenticated (same auth gate as every other `/api` route — admin token with 2FA off, live session with it on) → `401`. Params are bound as SQL parameters or caller-side predicates over the store; they can never steer storage IO.
+Filtered oldest-first results cap at `limit` and hitting the cap sets `truncated`. `sort=newest` pages via `ILogStore.QueryBackward` (descending keyset read, resumable cursors, ~500 000 rows scanned / ~1000 ms work caps per page): `truncated = workCapped || nextCursor !== null`, and only a first page whose window reaches now merges unflushed ring lines in at the head. The cursor is an opaque per-day row-id cutoff token — clients must not decode it. Garbage timestamp/level/regex/cursor → `400 { "error": … }`; unauthenticated (same auth gate as every other `/api` route — admin token with 2FA off, live session with it on) → `401`. Params are bound as SQL parameters or caller-side predicates over the store; they can never steer storage IO.
 
 ### GET /api/logs/download — filtered log dump
 
@@ -932,7 +904,7 @@ the admin UI shows that warning whenever the current source is `flag`/`env`.
 ### POST /api/logs/clean — delete entries older than 7 days
 
 No body. Fixed horizon matching the store's own retention: deletes every entry **strictly** older than now − 7 days
-through `ILogStore.Prune` and reports what WAS deleted — the range is captured before the delete because after it the
+through `ILogStore.Prune` and reports what was deleted — the range is captured before the delete because after it the
 evidence is gone:
 
 ```json
@@ -995,7 +967,7 @@ a failure there stays silent, and the delta/poll machinery belongs to the Dashbo
 ### GET /api/events — presence stream (SSE)
 
 Bridges `INetworkRegistry.PresenceChanged`, the WAN-address detector's `Changed`, the
-backup service's `Completed` and the server self-update service's `Changed`, which replaced the catalog holder's `downloads` event. Four
+backup service's `Completed` and the server self-update service's `Changed`. Four
 event types, extensible later:
 
 ```
@@ -1018,7 +990,7 @@ with `status` `completed` | `failed` (`fileName` on success — the name carries
 `….tar.gz.idnetenc` included) and only fires while the backup service is wired. The
 `server-update` event fires on every `ServerUpdateService.Changed` (a check landing or clearing an offer, a run
 starting, failing or settling) with the current `state`, and only fires while the service is wired (the web host
-runs). The `downloads` event is gone with the downloads feature.
+runs).
 
 The stream opens with a `: connected` comment line (flushed immediately so clients observe the stream as open before
 the first data), then a `: ping` comment line every 15 s to keep proxies from buffering the stream open-but-idle.
@@ -1032,7 +1004,7 @@ indefinite feed. A bare-token stream (2FA off) has no session, so nothing is rev
 stays 15 s).
 Clients treat events as cache invalidation: on any `presence` event, refetch the clients list; on a `backup`
 event, refetch `GET /api/backups`; on a `server-update` event, refetch `GET /api/server/update` (the admin SPA bumps
-`store.serverUpdateRev`; the payloads are enough for a toast meanwhile). The stream is the freshness source, so its loss is now **stated, not silently absorbed**:
+`store.serverUpdateRev`; the payloads are enough for a toast meanwhile). The stream is the freshness source, so its loss is **stated, not silently absorbed**:
 `EventSource` reconnects on its own and `onerror` flips the header indicator to **"live data paused — retrying"**
 (warn disc; what is actually paused is the pushed data, while the
 dashboard's polling keeps working). A non-200 answer on `/api/events` (a proxy 502 while the server restarts) is the
@@ -1043,7 +1015,7 @@ other failure waits the next step, a stream that opens resets the ladder, and si
 indicator is down, the admin SPA's 30 s clients-table tick (runs only while rows exist; visible tab, one request in flight at a time) also
 **refetches `GET /api/clients`** — and until such a refetch lands, every status cell of the table carries a warn
 **"stale"** marker (kept rows older than the poll interval + stream down: "this state is from the last successful
-fetch"). With the stream live the tick only redraws relative times, exactly as before. The same honesty covers the
+fetch"). With the stream live the tick only redraws relative times. The same honesty covers the
 polling feeds: a failing `GET /api/dashboard` or `GET /api/server/mesh` after a first success keeps the last data but
 renders `stale — <reason>` (`#dash-stale` / `#mesh-stale`).
 
@@ -1053,15 +1025,15 @@ renders `stale — <reason>` (`#dash-stale` / `#mesh-stale`).
 |---|---|
 | GET /api/auth/status, POST /api/auth/login | Gate-exempt pair: atomic admission `SecurityService.TryBeginLogin` (refused → `429`), 4 KiB body cap, constant-time admin-token compare + `TryAcceptLoginCode(code, tokenOk, out epoch)` (replay guard + code budget) → epoch-checked `TryCreateSession(source, epoch)`; every admitted attempt ends in `EndLogin` / `EndLoginFailedAsync` (public status flag); while `security.json` is unusable (`SecurityService.LoadError`) login answers the uniform `503` naming the recovery without evaluating the token, and `TryAcceptLoginCode` refuses every code before any check |
 | POST /api/security/totp/setup·confirm·disable, GET /api/security/status | `SecurityService` (security.json secret lifecycle + RAM session store + per-source lockout; `Confirm` clears every session, `Disable` honors the replay guard) |
-| GET /api/networks… (any method) | REMOVED — no route (single-network server; the hosted network is not a managed entity) |
+| GET /api/networks… (any method) | No route (single-network server; the hosted network is not a managed entity) |
 | POST /api/clients, GET /api/clients, DELETE /api/clients/{clientId}, PATCH /api/clients/{clientId}, POST /api/clients/{clientId}/join-link | `IClientAdmin` (clients.json store; `RenameClient` for the rename, `RotateClientIdentity` for the re-issue/replacement and its `EverConnected` projection) + `INetworkRegistry` (presence merge, eviction, ever-seen check) + `JoinLinkStore` (mint/redeem/`ReissueFor`/`ReplaceFor`) + `ClientIdentityRotation.Wire` (evict the rotated identity's live session); `IsEmbeddedServerNode` refuses the server node on DELETE and on the join-link route with `409` |
 | GET /join/{token}, GET /join/{token}/status, GET /join/{token}/config | `JoinLinkStore` (in-memory, single-use; `Status` non-consuming + why-dead ledger) + revocation check via `IClientAdmin` (redemption only) |
 | GET /api/server/address | `PublicAddress` (the server's WAN-address detector: pin — env `IDNET_PUBLIC_IP` / `PUT /api/settings/public-ip` — → http echo → `none`; client traffic is never a source; `SetPin` raises `Changed` → SSE `address`; `StartRefreshLoop(ct, warn)` logs the one startup Warn when the first pass finds nothing) |
 | GET /api/server/mesh | `ServerNodeState.Current` (`state`/`overlayIp`/`reason`/`exitNat`) + the mesh host's bound port (`WebServer.MeshPortSnapshot`) + `WebOptions.ServerNodeGatewayApproved` (up && approved → `gateway`) — one merged single-node view; the view carries `gateway` + `exitNat` |
-| GET/PUT /api/dns | REMOVED (404/405) — the server serves no DNS at all; DNS is per-client ([client DNS modes](../features/system-dns/client-dns-modes.md)) |
-| GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots); the directory rule via `DirectoryOverlap.CheckBackupDir(dataDir, backupDir)` (the `DownloadsDirectory` hook is gone) and the availability gate (`DirectoryProblemLocked` — a configured dir that is missing or carries no `.idnet-backup-dir` marker; GET carries `directoryProblem`, omitted while the dir is fine) — `UpdateConfig` throws `ArgumentException` (→ 400; saving a non-empty dir creates it and writes the marker; the `encryption` patch's iteration floor 600 000 refuses below it the same way), a run throws `BackupDirectoryRejectedException` from `ValidateDirectoryLocked` or `ValidateAvailableLocked` (→ 409 on create) or `BackupPassphraseRequiredException` when encryption is on and no passphrase was supplied — the create request's `passphrase` field or the `IDNET_BACKUP_PASSPHRASE` env seam (→ 400, nothing written; any other run failure, an archive write included, stays a 500 — the old `InvalidDataException` from a corrupt persisted interval/keep is gone: it resets to its default at load with one Warn) |
+| GET/PUT /api/dns | No route (404/405) — the server serves no DNS at all; DNS is per-client ([client DNS modes](../features/system-dns/client-dns-modes.md)) |
+| GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots); the directory rule via `DirectoryOverlap.CheckBackupDir(dataDir, backupDir)` and the availability gate (`DirectoryProblemLocked` — a configured dir that is missing or carries no `.idnet-backup-dir` marker; GET carries `directoryProblem`, omitted while the dir is fine) — `UpdateConfig` throws `ArgumentException` (→ 400; saving a non-empty dir creates it and writes the marker; the `encryption` patch's iteration floor 600 000 refuses below it the same way), a run throws `BackupDirectoryRejectedException` from `ValidateDirectoryLocked` or `ValidateAvailableLocked` (→ 409 on create) or `BackupPassphraseRequiredException` when encryption is on and no passphrase was supplied — the create request's `passphrase` field or the `IDNET_BACKUP_PASSPHRASE` env seam (→ 400, nothing written; any other run failure, an archive write included, stays a 500 — a corrupt persisted interval/keep resets to its default at load with one Warn) |
 | GET /api/server/update, POST /api/server/update/check, POST /api/server/update/run | `ServerUpdateService` (`WebOptions.ServerUpdate`): `Snapshot()` / `CheckAsync` (single-flight) / `ApplyAsync` (apply gate → `UpdateHttp.DownloadVerifiedAsync` → `SelfReplace.ReplaceExecutable` → `RequestShutdown`) → `ServerUpdateApplyResult(Status, Snapshot, Error?)` |
-| /api/downloads/{**rest} (any method) | REMOVED — an explicit `404 "not found"` map in `WebServer.MapRoutes`; `/downloads/*` falls through to the static catch-all (`404`) |
+| /api/downloads/{**rest} (any method) | No route — an explicit `404 "not found"` map in `WebServer.MapRoutes`; `/downloads/*` falls through to the static catch-all (`404`) |
 | GET/PUT /api/settings/bind · trust-proxy · public-ip | `SettingsStore` (`<data>/settings.json`, keys `webHost` / `trustProxy` / `publicIpPin`) + `ProxyTrustState.SetEffective` (live swap) + `PublicAddress.SetPin` (live pin); bind read once at boot by `Program.cs` (`IPAddress.TryParse`, default loopback), validated on save (`NetworkInterface.GetAllNetworkInterfaces()` unicast addresses, `Socket.OSSupportsIPv6`, the node's `OverlayIp` — 400 otherwise) and, when the saved non-loopback address cannot be bound, answered on a `127.0.0.1` fallback with `WebOptions.BindFailure` → `bindError`; env `IDNET_WEB_TRUST_PROXY` / `IDNET_PUBLIC_IP` stay boot hard-overrides |
 | GET/PUT /api/settings/tls | `SettingsStore` (keys `tls.enabled` / `tls.certPath` / `tls.keyPath`, restart-applied like `webHost`) + `TlsSettings` (`src/IdNet.Server/Web/TlsSettings.cs`: `ResolvePaths` over the `<data>/tls/cert.pem`+`key.pem` convention, `Load` the fail-closed startup validation — `missing`/`unparseable`/`expired`, one Error naming the class + exit 1 — and `RunExpiryRecheck` the daily 14-day expiry Warn) + `WebOptions.Tls` (the loaded certificate; the primary listener serves https on the same bind+port via `ConfigureHttpsDefaults`/`UseHttps`, the mesh listener never takes it); PUT persists only — the pair is validated at the NEXT start |
 | GET /api/logs | `ServerLog.Recent()` (live ring) + `<data>/idnet.db` stored rows via `ILogStore.Query` / paged `QueryBackward` (`sort=newest` + cursor); merged, deduped, capped by `limit` with the `truncated` flag |
@@ -1071,14 +1043,14 @@ renders `stale — <reason>` (`#dash-stale` / `#mesh-stale`).
 | GET /api/logs/archive | `/download`'s rendered-match stream gzipped in memory (application/gzip, `logs-<stamp>.log.gz`) |
 | GET /api/dashboard | `MetricsStore.GetTrafficByMonths(current, previous)` + `HostSampleStore.Latest()` / `Buckets(from, 1 min)` from `<data>/idnet.db`; names via `WebOptions.Clients` at read time; live `HostMetricsSampler` for diskPath/loadAvg |
 | GET /api/events | `INetworkRegistry.PresenceChanged` + `PublicAddress.Changed` + `BackupService.Completed` + `ServerUpdateService.Changed` |
-| GET /api/temp, POST /api/temp/clean | **Wired**: `WebOptions.Temp` + a `TempEndpoints` area over the server `TempFilesService(dataDir, backups)` composing the `.part` (10 min, `BackupService`) and data-dir `*.tmp` (5 min) sources (the staging and downloads-dir classes are gone) through the shared `IdNet.Core.Maintenance.TempFiles` scanner; 401/503 like the Backups endpoints |
+| GET /api/temp, POST /api/temp/clean | **Wired**: `WebOptions.Temp` + a `TempEndpoints` area over the server `TempFilesService(dataDir, backups)` composing the `.part` (10 min, `BackupService`) and data-dir `*.tmp` (5 min) sources through the shared `IdNet.Core.Maintenance.TempFiles` scanner; 401/503 like the Backups endpoints |
 
 ## Mesh DNS — resolved client-side
 
-There is no server-side mesh DNS anymore: the embedded node binds no `:53`, the `Dns` capability bit and every
-`DnsPolicy` push left the wire, and `--doh-url` / `IDNET_DOH_URL` are gone. What survives is the naming convention
-the clients now resolve themselves: every member answers `*.idnet` from its own directory view (zone-only resolver
-on the desktop, in-tunnel responder on Android), with the same name semantics the server once applied:
+There is no server-side mesh DNS: the embedded node binds no `:53`, there is no `Dns` capability bit or `DnsPolicy`
+push on the wire, and no `--doh-url` / `IDNET_DOH_URL` option. The naming convention
+is resolved client-side: every member answers `*.idnet` from its own directory view (zone-only resolver
+on the desktop, in-tunnel responder on Android), with these name semantics:
 
 - Case-insensitive on both the device name and the network label; the device-name part may be dotted
   (`alice.pc.work.idnet` finds the registered `alice-pc`) — both sides match through the same normalization

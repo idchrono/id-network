@@ -1,10 +1,10 @@
 ---
 type: Component
 title: Official update feed (GitHub Releases)
-description: 'A release is built and published by GitHub Actions: pushing a version tag builds every release platform in one pass and publishes a GitHub Release whose signed manifest.json is the OFFICIAL UPDATE FEED — the ONLY update source: every client check and the server''s own self-update check fetch it and verify it against the built-in release key (UpdateFeeds.OfficialRoot + ReleasePublicKeyHex, the signature rule fail-closed; no announcement, no per-server key). This page also holds the manifest shape and the signature format (moved here from the retired downloads-endpoint page). The manifest carries absolute releases/download URLs (DownloadArtifact.Url); tools/IdNet.ReleaseManifest signs it in CI with the IDNET_RELEASE_SIGN_KEY secret; it lists the desktop/Android clients, the OpenWrt arm64 client and the Linux x64 server, and the static GitHub install scripts under install/ + INSTALL.md read it. The repository must stay public.'
+description: 'A release is built and published by GitHub Actions: pushing a version tag builds every release platform in one pass and publishes a GitHub Release whose signed manifest.json is the official update feed — the only update source: every client check and the server''s own self-update check fetch it and verify it against the built-in release key (UpdateFeeds.OfficialRoot + ReleasePublicKeyHex, fail-closed; no announcement, no per-server key). This page also holds the manifest shape and the signature format. The manifest carries absolute releases/download URLs (DownloadArtifact.Url); tools/IdNet.ReleaseManifest signs it in CI with the IDNET_RELEASE_SIGN_KEY secret; it lists the desktop/Android clients, the OpenWrt arm64 client and the Linux x64 server, and the static GitHub install scripts under install/ + INSTALL.md read it. The repository must stay public.'
 tags: [client, server, updates, releases, ci, github-actions, security]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-31T04:53:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2027-01-01T21:06:25+05:00 }
 ---
 
 # Purpose
@@ -20,7 +20,7 @@ Release whose signed `manifest.json` is the official update feed.** The official
 - the static install scripts in `install/` + [`INSTALL.md`](../../../INSTALL.md) install and re-install every platform
   from it.
 
-The server hosts no client downloads, announces nothing about updates and has no signing key any more.
+The server hosts no client downloads, announces nothing about updates and has no signing key.
 
 # The built-in facts (`UpdateFeeds`)
 
@@ -34,9 +34,8 @@ The server hosts no client downloads, announces nothing about updates and has no
   half lives only in the CI secret `IDNET_RELEASE_SIGN_KEY` + an offline backup). Every official-feed manifest is
   signed with the matching seed in CI (`tools/IdNet.ReleaseManifest`).
 - **`ReleasePublicKeyHex`** — the key every update manifest verifies against: `ReleasePublicKeyHexOverride ??
-  OfficialReleasePublicKeyHex`. It replaces the older `PinFor(root, pinnedKeyHex)`, which resolved the release
-  key for the official feed and the profile's pinned per-server key for every other root — there is no other root
-  and no pin any more.
+  OfficialReleasePublicKeyHex`. There is no `PinFor(root, pinnedKeyHex)`: the official feed is the only root and
+  there is no per-profile key pin.
 - **`ReleasePublicKeyHexOverride`** — the release-key hook: null in production; the suite cannot sign with the real
   release seed (never committed), so official-feed manifests are signed with the shared test key pair.
 - **The test seam — `UpdateTestSupport`** (`src/IdNet.Core/Updates/UpdateTestSupport.cs`): the narrow PUBLIC,
@@ -115,19 +114,19 @@ passes **no announcement** and `UpdateFeeds.ReleasePublicKeyHex`, so only its si
 - a rejection lands `error` and nothing downloads (fail-closed).
 
 The announcement-binding layer and the empty-key arm ("… no release key is built into this build, so the manifest at
-{root}/manifest.json cannot be verified; nothing was downloaded") stay in the code but no caller reaches them.
+{root}/manifest.json cannot be verified; nothing was downloaded") exist in the code but no caller reaches them.
 
 # The CI signer (`tools/IdNet.ReleaseManifest`)
 
 A build-side console tool (references `IdNet.Core`; not shipped). It walks a `scripts/build.sh --release` output
 directory, hashes every canonical release artifact it finds and writes the signed `manifest.json` the GitHub Release
-carries. The name→platform map lives only here since the server's release hosting is gone.
+carries. The name→platform map lives only here; the server does not host releases.
 
 - **The canonical release artifact table (`CanonicalReleaseArtifacts`)** — six rows: `idnet-client-linux-x64` →
   `linux-x64`, `idnet-client-mac` → `osx-arm64`, `idnet-client-win.exe` → `win-x64`, `idnet-client-android.apk` →
-  `android` (renamed from `idnet-android.apk` — the key
-  stays `android`), `idnet-client-openwrt-arm64` → `openwrt-arm64` and `idnet-server-linux-x64` → `server-linux-x64`
-  (the `openwrt-x64` row is retired). Linux-arm64 and server-linux-arm64 are out of the release by decision — a returning
+  `android` (the platform key stays `android`; `idnet-android.apk` is not a canonical name), `idnet-client-openwrt-arm64`
+  → `openwrt-arm64` and `idnet-server-linux-x64` → `server-linux-x64`
+  (`openwrt-x64` is not a canonical row). Linux-arm64 and server-linux-arm64 are out of the release by decision — a returning
   platform is a row here + a CI pass, nothing else. Already-published releases keep their assets and signed manifests,
   and clients honour them as published.
 - **CLI:** `--dir <artifactDir> --version <tag> [--repo-base <url>] [--out <manifestPath>] [--key-file <path>]`. The
@@ -144,8 +143,7 @@ carries. The name→platform map lives only here since the server's release host
 Trigger: `push: tags: ['[0-9]*', 'v[0-9]*']` with a guard that the tag matches `^\d{4}\.\d{2}\.\d{2}\.\d{4}$` — the tag IS the
 version stamp, NO `v` prefix (clients compare stamps ordinally via `AppVersion.Compare`, and GitHub serves the assets
 at `releases/download/<tag>/<file>`). A `v`-prefixed tag starts a run that fails at this guard — the trigger admits it
-only so the refusal is visible (before that, a `v…` tag started no run at all and the guard's error could never
-fire) — delete it (`git push --delete origin <tag>`) and push the bare tag. **Channel guard:** releases are cut only
+so the refusal is visible — delete it (`git push --delete origin <tag>`) and push the bare tag. **Channel guard:** releases are cut only
 from `master` — the tagged commit must lie on `origin/master`'s first-parent chain (`git rev-list --first-parent`); a
 tag on `develop` or any other commit stops the run without publishing (there is no prerelease/dev channel).
 First-parent, not ancestry: the `develop` → `master` release PR makes every `develop` commit an ancestor of `master`,
@@ -167,7 +165,7 @@ committed `IDNET_ANDROID_CERT_SHA256`; empty → the step fails before building)
 (`if: always()`) → the manifest tool signs with
 `IDNET_RELEASE_SIGN_KEY` → `gh release create "$TAG" --latest release/*` (every release is an ordinary/stable one).
 Release assets: the 6 canonical artifacts (+ the original `idnet-server`) + `manifest.json`;
-`release/*` leaves dotfiles out, because GitHub renames an asset whose name starts with a dot (`.release-stamp` used to
+`release/*` leaves dotfiles out, because GitHub renames an asset whose name starts with a dot (`.release-stamp` would
 land as `default.release-stamp`). A red run publishes nothing (the publish is the last step): re-run the workflow on
 the same tag. The workflow never deploys to the VPS: the server installs a new release from its own
 [Server updates card](../server-web-ui/server-self-update.md) (or `install/install-server.sh` in `INSTALL.md`).
@@ -213,7 +211,7 @@ and kept in the offline backup together; a missing APK secret or an empty commit
 — nothing is published. The APK key is not a trust anchor of updates (the manifest signature is): it only decides
 whether Android installs a release over the phone's current install in place
 ([client self-update](client-self-update.md#android)). A lost APK keystore forces every phone through the one-time
-uninstall + re-join again; scoping these secrets to a separate job is tracked separately.
+uninstall + re-join again.
 
 # GitHub install scripts
 
@@ -228,7 +226,7 @@ non-https URLs, verifies the artifact's SHA-256 and hands over to the binary's o
 Re-running a command updates the install in place; the scripts only see stable (`master`) releases and fail closed
 with a no-artifact message on platforms the release does not carry. They are also the reinstall path for a device
 that cannot update itself (an older client, or one that missed the rollout —
-[deploy and run](../../guides/deploy-run.md#moving-to-github-only-updates)). Tests: `GithubInstallTests`,
+[deploy and run](../../guides/deploy-run.md#operating-updates)). Tests: `GithubInstallTests`,
 `scripts/tests/github-install.test.sh` and `scripts/tests/github-install.test.ps1`. Full contract:
 [install and update](install-service.md#github-release-install-scripts-and-installmd).
 

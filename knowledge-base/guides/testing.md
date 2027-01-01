@@ -4,7 +4,7 @@ title: Testing the suite — load invariance, hang net, meaningfulness, seeded f
 description: 'How the ten per-product test projects stay honest under load and on time: xUnit v3 executables on the VSTest path, the uniform per-test hang net over the inner TimingBudget/Wait outcome waits, the load-invariance contract every timing-sensitive test carries (the storm''s thread-pool stall class, kernel UDP tail-drops, process-wide statics), the collection lanes and load harnesses that prove it, the meaningfulness rubric, the source guards, the test-support seams and their gate tests, the seeded fuzz harness over the wire-facing parsers, the documented flake classes and the gate-run attribution handling.'
 tags: [testing, xunit, load-invariance, flakiness, fuzzing, quality, guide]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2027-01-01T05:30:41+05:00 }
+generated: { by: agent/deepseek-flash, at: 2027-01-01T21:06:25+05:00 }
 ---
 
 # Testing the suite
@@ -29,8 +29,8 @@ Classify a change to the suite before editing: [change risk](change-risk.md).
   assembly, and its per-test timeout cancellation needs the runner's own execution model.
 - `IsTestingPlatformApplication=false` keeps the suite on the VSTest path — `dotnet test`, TRX and coverlet,
   and the CI matrix (`dotnet test tests/<Project>.Tests -c Release`, one job per project, fanned into the
-  `verify` aggregator) are unchanged.
-- The build carries `NoWarn` for three v3 analyzer advisories the mechanical migration must not rewrite:
+  `verify` aggregator).
+- The build carries `NoWarn` for three v3 analyzer advisories:
   xUnit1051 (tests calling product methods that take a `CancellationToken` without forwarding
   `TestContext.Current.CancellationToken`), xUnit1069 (every Timeout-stamped test that does not reference the
   same token — the stamp is mechanical, and the timeout fires and fails the test with or without the
@@ -56,7 +56,7 @@ rules:
 - Every `[Fact]`/`[Theory]` carries `Timeout = TestTimeouts.DefaultMs`; the ceiling is uniform by design.
 - A legitimately longer test gets a *named* `TestTimeouts` policy constant, never an ad-hoc literal —
   `Timeout = 5000` is a violation and `TestTimeoutGuardTests` fails on it.
-- 120 s is ~2.85× the slowest observed test (~42 s, measured post-migration), so it cannot cause false failures;
+- 120 s is ~2.85× the slowest observed test (~42 s), so it cannot cause false failures;
   re-measure only if the suite's slowest legitimate test grows, sanity-checked against the measured durations
   ([load-verify.sh](../../scripts/tests/load-verify.sh) and the TRX records).
 
@@ -64,11 +64,11 @@ The stamped shape:
 
 ```csharp
 [Fact(Timeout = TestTimeouts.DefaultMs)]
-public void A_Loud_Webhook_Without_Auth_Is_Rejected() { /* body unchanged */ }
+public void A_Loud_Webhook_Without_Auth_Is_Rejected() { /* test body */ }
 
 [Theory(Timeout = TestTimeouts.DefaultMs)]
 [InlineData(1)]
-public void Malformed_Frame_Is_Dropped(int kind) { /* body unchanged */ }
+public void Malformed_Frame_Is_Dropped(int kind) { /* test body */ }
 ```
 
 ### The inner outcome waits
@@ -141,7 +141,7 @@ structural guard (`EngineSessionCollectionTests` recomputes each class's lane fr
 - **no collection** — a class that neither shares a static nor runs a session.
 
 Three rules keep the lanes honest: a collection NAME with no other members does not serialize anything (a lane
-member left behind in a retired name runs in parallel with the very swappers it was meant to serialize), a
+member left behind in a collection name no other class uses runs in parallel with the very swappers it was meant to serialize), a
 class that swaps a static it does not own belongs in the lane that serializes the swappers, and **a class whose
 engine WRITES lines another class's test asserts on belongs in the lane that serializes the reader** — the
 guard's static-state signals see USE, not EMISSION, so an emitter left in `engine-session` runs in parallel with
@@ -375,4 +375,4 @@ bash scripts/tests/load-verify.sh               # the timing families under busy
 bash scripts/tests/storm-verify.sh              # the whole project under storm load (busy-loop burners + full-suite parallelism)
 ```
 
-The CI matrix is unchanged: one job per test project, fanned into the `verify` aggregator.
+The CI matrix runs one job per test project, fanned into the `verify` aggregator.

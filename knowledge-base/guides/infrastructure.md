@@ -4,7 +4,7 @@ title: Project infrastructure
 description: 'The project infrastructure in one place — repository map, toolchain pins, build, style gates, test suite, web-UI tooling, the CI and release pipelines, the official update feed and the runtime deployment shape — with the rules every agent follows when touching any of it.'
 tags: [infrastructure, build, ci, releases, deployment, agents]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2027-01-01T15:05:44+00:00 }
+generated: { by: agent/deepseek-flash, at: 2027-01-01T21:06:25+05:00 }
 ---
 
 # Project infrastructure
@@ -251,8 +251,8 @@ The full deployment walkthrough, hardening, backups and recovery are in
   kept; `--force` rewrites the unit from the flags given).
 - **Ports**: TCP **and** UDP `7443` (control + data; a tcp-transport client's whole data plane rides the TCP port);
   web admin on `127.0.0.1:8787` by default — deliberately never public by default, reached via `ssh -L`; the bind is
-  a Web UI setting, and the built-in TLS serves https on the same port with the operator's own PEM pair. The old
-  downloads port (8789) is removed — a leftover firewall rule for it is deleted by hand.
+  a Web UI setting, and the built-in TLS serves https on the same port with the operator's own PEM pair. No
+  downloads port exists — delete a leftover 8789 firewall rule by hand.
 - **State** under `/var/lib/idnet`: `server-key.json` (0600, the server's X25519 key — never re-minted silently;
   losing it invalidates every issued config), `clients.json`, `networks.json`, `settings.json`, `idnet.db` (SQLite
   WAL — logs + traffic/host metrics), `web-token` (0600 when unpinned), `tls/`. `/etc/idnet/web.env` (0600) carries
