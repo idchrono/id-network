@@ -24,6 +24,8 @@
     <Compile Include="..\Testing\InMemoryDuplex.cs" Link="Testing\InMemoryDuplex.cs" />
     <Compile Include="..\Testing\LibcImportGuard.cs" Link="Testing\LibcImportGuard.cs" />
     <Compile Include="..\Testing\TestProjectBoundaryGuard.cs" Link="Testing\TestProjectBoundaryGuard.cs" />
+    <Compile Include="..\Testing\FuzzHarness.cs" Link="Testing\FuzzHarness.cs" />
+    <Compile Include="..\Testing\FuzzWireTargets.cs" Link="Testing\FuzzWireTargets.cs" />
   </ItemGroup>
 
 </Project>

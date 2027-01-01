@@ -102,8 +102,8 @@ public sealed class MeshNodeLocalEgressTests
 
         AssertOneExitEach(collectors, Scenarios.Select(s => (s.Marker, withEgress ? s.WithEgress : s.WithoutEgress)));
         var reflected = withEgress ? Scenarios.Count(s => s.WithEgress == Via.Local) : 0;
-        Assert.Contains($", reflected={reflected}", client.FormatStatsHeartbeat(tcp: false)); // counted apart, never as a drop
-        Assert.Contains("no-peer=0 no-exit=0", client.FormatStatsHeartbeat(tcp: false));
+        Assert.Contains($", reflected={reflected}", MeshNodeTestSupport.FormatStatsHeartbeat(client, tcp: false)); // counted apart, never as a drop
+        Assert.Contains("no-peer=0 no-exit=0", MeshNodeTestSupport.FormatStatsHeartbeat(client, tcp: false));
     }
 
     /// <summary>The default step: "this device" as the effective default reflects an unmatched packet; a real default node
@@ -163,7 +163,7 @@ public sealed class MeshNodeLocalEgressTests
         await SendAsync("frozen-local-default", Unmapped, withEgress ? Via.Local : Via.Selection);
 
         AssertOneExitEach(collectors, expected);
-        Assert.Contains($", reflected={(withEgress ? 3 : 0)}", client.FormatStatsHeartbeat(tcp: false));
+        Assert.Contains($", reflected={(withEgress ? 3 : 0)}", MeshNodeTestSupport.FormatStatsHeartbeat(client, tcp: false));
     }
 
     /// <summary>Only the first fragment carries the ports the hook reads: when it gets a local verdict (its app's, or a local rule's),
@@ -200,7 +200,7 @@ public sealed class MeshNodeLocalEgressTests
         await client.StartAsync(cts.Token);
         await WaitUntilAsync(() => client.GetPeers().Any(p => p.Gateway), 10_000);
         await MeshEgressTestSupport.WaitRelayReadyAsync(fx, client, gwSel);
-        Assert.Equal(0, client.FragmentAffinityCount);
+        Assert.Equal(0, MeshNodeTestSupport.FragmentAffinityCount(client));
 
         var expected = new List<(string Marker, Via Via)>();
         async Task SendAsync(IEnumerable<byte[]> fragments, IEnumerable<string> parts, Via via)
@@ -219,8 +219,8 @@ public sealed class MeshNodeLocalEgressTests
         await SendAsync(Datagram(client.OverlayIp!, Unmapped, 0x2004, LocalAppPort, "orphan").Skip(1), ["orphan-mid", "orphan-last"], Via.Selection);
 
         AssertOneExitEach(collectors, expected);
-        Assert.Equal(1, client.FragmentAffinityCount); // the app's local first fragment; a domain-named local verdict needs no pin (every fragment re-reads the same row), a selection pick never remembers
-        Assert.Contains(", reflected=6", client.FormatStatsHeartbeat(tcp: false));
+        Assert.Equal(1, MeshNodeTestSupport.FragmentAffinityCount(client)); // the app's local first fragment; a domain-named local verdict needs no pin (every fragment re-reads the same row), a selection pick never remembers
+        Assert.Contains(", reflected=6", MeshNodeTestSupport.FormatStatsHeartbeat(client, tcp: false));
     }
 
     // The fragment-refusal and live-sink-wiring cases moved to IdNet.Core.Tests' MeshLocalEgressSinkTests (spec #624:

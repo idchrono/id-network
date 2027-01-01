@@ -4,7 +4,7 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-31T06:10:24+05:00 }
+generated: { by: agent/deepseek-flash, at: 2027-01-01T21:06:25+05:00 }
 ---
 
 # Windows client (`idnet-client-win`) — architecture
@@ -38,7 +38,7 @@ into the SCM dispatcher and is deliberately absent from the user-facing usage te
 
 | member | Windows |
 |---|---|
-| `CreateTun()` | elevation check first (actionable message — AV/EDR driver-blocks surface as the same access-denied), then a **Wintun** adapter named "idnet" via `wintun.dll` (see below); an existing adapter is reused, so a crash leaves nothing to clean up beyond its routes |
+| `CreateTun()` | elevation check first (actionable message — AV/EDR driver-blocks surface as the same access-denied), then a **Wintun** adapter named "idnet" via `wintun.dll` (see below); an existing adapter is reused — and on Windows 8+ a crash never removes one either (the adapter is a system PnP device instance, removed only by an explicit close of a created handle — see [The TUN device](#the-tun-device-wintun)), so a crash leaves routing state behind, not an adapter |
 | `ConfigureInterface` | IP Helper: tunnel MTU on the interface row + flush/add our unicast address (`WinNetConfig.ConfigureInterface`) — adding it auto-creates the on-link route for the overlay subnet; a dual-stack session flushes/adds the AF_INET6 twin too (the /128 address + the network's /48 on-link row — a /128 creates no connected route of its own; see [Routing](#routing-winnetconfig)) |
 | `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape out the physical gateway (+ LAN-bypass rows from `routing.json`), plus the `::/1` + `8000::/1` v6 twin on a dual-stack session (see below) — runs on every full-tunnel connect (every consumer session is one); teardown matches routes by destination and never throws |
 | `RefreshControlEscape` / `WatchNetworkChanges` | the healing pair: re-carve the escape /32 onto the CURRENT physical egress before every control re-dial (decision pure over a `ForwardTable4` snapshot; converges to NO-OP when already current — the second terminator of a notification loop, after the watch's own filter); `WinNetworkMonitor`: `NotifyRouteChange2(AF_INET)` callbacks — IP Helper runs them on its own threads, no thread of ours; `CancelMibChangeNotify2` stops them on `Dispose` — reporting **default-route changes only** (`WinNetConfig.IsDefaultRouteChange`: a `/0` row, or a callback without row data; idnet's own `/1` halves, `/32` escape and `/32` host routes never signal, so they cannot drop a healthy control link) → raw events, the HOST debounces + force-reconnects (see [full tunnel](../features/exit-routing/full-tunnel.md)); the same callback ALSO queues `WinDnsOverride.RetryPendingRestores` (single-flight via `Interlocked` — a change burst coalesces into one pass, a change arriving during the run into one more pass after it) so a re-plugged adapter's default-route change through this same monitor lands its kept-pending DNS restore |
@@ -63,12 +63,13 @@ Windows has no `/dev/net/tun`; the TUN equivalent is **Wintun** — WireGuard's 
 `wintun.dll` next to the executable (the default `DllImport` search path covers that). No kernel development: on first
 adapter creation the DLL installs its own `.sys` through the API. The lifecycle mirrors wireguard-go exactly:
 
-1. `WintunOpenAdapter("idnet")`, falling back to `WintunCreateAdapter(name, "TUN", fixed-GUID)` — reuse-first, so a crash
-   never strands an adapter and re-runs are idempotent.
+1. `WintunOpenAdapter("idnet")`, falling back to `WintunCreateAdapter(name, "TUN", fixed-GUID)` — reuse-first, so
+   re-runs are idempotent; a crash removes nothing either way (below).
 2. `WintunStartSession(adapter, capacity)` → the **session ring buffer** is the data path: read with
    `ReceivePacket` (wait on its event), write with `AllocateSendPacket`/`SendPacket`; a full ring drops silently
    (`ERROR_BUFFER_OVERFLOW`) rather than blocking the mesh.
-3. Dispose ends the session and closes the adapter — nothing else to tear down. It is ordered so no Wintun call can
+3. Dispose ends the session and closes the adapter handle — removing the adapter only when this run created it; an
+   opened one stays for reuse, and a crash never reaches this close at all (below). Nothing else to tear down. It is ordered so no Wintun call can
    touch a freed ring (a freed ring is a native
    access violation that kills the process, not an exception): `Dispose` cancels the reader, signals the read event, joins
    the reader loop (bounded, and skipped when `Dispose` runs on the reader's own thread from inside the packet callback),
@@ -78,9 +79,30 @@ adapter creation the DLL installs its own `.sys` through the API. The lifecycle 
    calls go through an `IWintunSys` seam (production = the P/Invokes one-to-one), which `WinTunDisposeTests` drives with a
    fake on any OS.
 
+**On Windows 8+, a crash removes nothing — the adapter survives and the next run reuses it.** The Wintun adapter is a system PnP
+device instance, not owned by the creating process's handles: on process exit the driver's notification
+(`PsSetCreateProcessNotifyRoutine` → `TunUnregisterBuffers`) only unregisters the dead session's ring, and the DLL
+removes a healthy adapter ONLY inside an explicit `WintunCloseAdapter` on a handle `WintunCreateAdapter` returned
+(the DLL's `AdapterCleanupOrphanedDevices` also removes problem-status, failed-install devices — never a healthy
+leftover) — closing a handle `WintunOpenAdapter` returned only releases it (the open path clears the DLL's `DevInfo`
+removal record). So
+a crashed run leaves the adapter in place, the next run's open finds it by name (an enumeration of PRESENT net-class
+devices keyed on `DEVPKEY_Wintun_Name`) and reuses it, and what the crash leaves behind is routing state:
+`ConfigureInterface` flushes the stale addresses before use and `CleanupRouting` the `/1` halves. Evidence — the
+Wintun 0.14.1 source at
+[`bfef136`](https://github.com/WireGuard/wintun/tree/bfef136abfa1665c2592be09a7e383d646cdbe6e): `WintunCloseAdapter`'s
+documented contract, "Releases Wintun adapter resources and, if adapter was created with `WintunCreateAdapter`,
+removes adapter"
+([api/wintun.h#L80-L85](https://github.com/WireGuard/wintun/blob/bfef136abfa1665c2592be09a7e383d646cdbe6e/api/wintun.h#L80-L85));
+the `DevInfo`-gated `AdapterRemoveInstance` → `DIF_REMOVE` is the DLL's only removal call, set only on the create
+path and cleared by the open path
+([api/adapter.c](https://github.com/WireGuard/wintun/blob/bfef136abfa1665c2592be09a7e383d646cdbe6e/api/adapter.c));
+and the driver's process-notify / `IRP_MJ_CLOSE` paths only unregister the ring — adapter removal is externally
+initiated ([driver/wintun.c](https://github.com/WireGuard/wintun/blob/bfef136abfa1665c2592be09a7e383d646cdbe6e/driver/wintun.c)).
+
 **Interface identity is read off the open handle, not looked up by name**: `WintunGetAdapterLUID` gives the LUID that all
 routing rows install on. This matters because .NET 10 changed `NetworkInterface.Id` from an int to a string — there is no
-managed path from adapter name → numeric ifindex/LUID anymore, so any design that resolved "idnet" through managed
+managed path from adapter name → numeric ifindex/LUID, so any design that resolved "idnet" through managed
 networking would be dead on arrival (wireguard-go's open-handle approach sidesteps it entirely).
 
 ## Routing (`WinNetConfig`)
@@ -91,8 +113,10 @@ wireguard-go's lower-metric 0.0.0.0/0: all of IPv4 as a `/1` split on the Wintun
 **no interface-metric manipulation is needed at all**. Wintun is dual-stack native, so a dual-stack session grows the
 split's v6 twin — `::/1` + `8000::/1` on the same LUID, again with no next hop — and `ConfigureInterface` adds the
 /128 overlay IPv6 beside the v4 address plus the network's /48 as an explicit on-link row (`OverlayV6Route`; the /48's
-prefix is the per-install random UULA, so unlike the /1 halves it has no stateless teardown pattern and dies with the
-adapter). Against an older (v4-only) server every v6 step is skipped and the v4 shape is byte-identical
+prefix is the per-install random UULA, so unlike the /1 halves it has no stateless teardown pattern — it leaves only
+with the adapter itself, an explicit close of a created handle, and on a surviving adapter the next
+`ConfigureInterface` flushes the addresses and quiet-deletes + re-adds the row). Against an older (v4-only) server
+every v6 step is skipped and the v4 shape is byte-identical
 ([overlay addressing](../core/architecture.md#overlay-addressing)). Installed in this order:
 
 1. **LAN-bypass rows first** (from machine-local `routing.json`): each CIDR stays on the physical egress out its gateway.
@@ -104,8 +128,21 @@ adapter). Against an older (v4-only) server every v6 step is skipped and the v4 
 Teardown is a **stateless matcher**, not an undo log (`IsOurRoute`): both `/1` halves are always ours (nothing else in the
 world installs that pair), the v6 twins `::/1` + `8000::/1` are matched the same way, and escape/bypass rows match by exact
 destination+prefix — so it works even after a crash, with no saved state. The network's /48 on-link row is NOT matched
-(its prefix is the per-install random UULA — no stateless pattern exists for it); like the v4 /16 connected route it dies
-with the Wintun adapter when the session ends. `cleanup-routing` is just this flush with no inputs.
+(its prefix is the per-install random UULA — no stateless pattern exists for it), and neither is the v4 /16 connected
+route the overlay address auto-creates: both leave only with the adapter itself — an explicit `WintunCloseAdapter` on
+a created handle (see [The TUN device](#the-tun-device-wintun)). A session that ends without removing the adapter — a
+clean stop of an opened handle or a crash — leaves the /48 row, the /16 connected route and the addresses on the
+surviving interface, and the next `ConfigureInterface` replaces them (address flush + quiet-delete/re-add of the /48).
+That convergence covers the **same** network. When the network itself is **replaced** — deleted and re-created with a
+new random UULA /48 — the quiet-delete targets only the new /48 and `IsOurRoute` matches no /48, so the old network's
+/48 row stays on the surviving adapter: an **accepted residue**, deliberately not cleaned up. Benign — it routes only
+the dead network's prefix into the tunnel, the identical delivery the `8000::/1` half gives it anyway (the /48 lives
+in the UULA block `fc00::/7` ⊂ `8000::/1`, same LUID, same no-next-hop semantics) — and non-persistent: a reboot
+clears it. It also cannot collide with the new /48's add (different destinations — no
+`ERROR_IP_ENTRY_ALREADY_EXISTS` loop). No cleanup is added for it: the stateless matcher has no pattern a random
+UULA /48 could provide, and widening `IsOurRoute` to any /48 would match the live session's own row and fight the
+quiet-delete/re-add convergence.
+`cleanup-routing` is just this flush with no inputs.
 
 The marshalled structs (`MIB_IPFORWARD_ROW2`, `MIB_UNICASTIPADDRESS_ROW`, `MIB_IPINTERFACE_ROW`, …) are laid out field-for-field
 against the Windows SDK headers and wireguard-windows' Go types; verified x64/arm64 sizes: SockaddrInet=28, IpAddressPrefix=30,
@@ -117,7 +154,7 @@ Same shared Engine resolver as Linux/macOS on `127.0.0.1:15353`: it answers `*.i
 Windows as an **adapter-DNS override**, not a packet filter
 ([win-dns-override](../features/system-dns/win-dns-override.md)): every forwarding session — every non-exit session — gets EVERY UP adapter
 that carries a DNS server list pointed at the resolver, written
-via powershell's `Set-DnsClientServerAddress` (the v1 undocumented iphlpapi export is gone — it does not exist on Windows 11
+via powershell's `Set-DnsClientServerAddress` (the v1 undocumented iphlpapi export does not exist on Windows 11
 24H2+) with exact per-adapter snapshot/restore through `dns-override.json`. Adapter DNS entries carry no port, so the
 redirecting resolver binds loopback `:53` — through a fallback chain (`WinResolverBind`: plain `127.0.0.1:53` → `SO_REUSEADDR`
 coexistence → a `127.0.0.54..58` marker alias added via netsh, never the dnscache stub's `127.0.0.53`), and the adapters point
@@ -133,14 +170,14 @@ material, same as everywhere else. Note: a **LocalSystem service resolves `%LOCA
 `C:\Windows\System32\config\systemprofile\AppData\Local\idnet` — that's where the service instance keeps its state (the
 install script documents it; `-PurgeData` removes it).
 
-Single instance is behind one seam, `IInstanceChannel`: Unix binds a UDS (`~/.config/idnet/ctl.sock`, unchanged), Windows
+Single instance is behind one seam, `IInstanceChannel`: Unix binds a UDS (`~/.config/idnet/ctl.sock`), Windows
 listens on the named pipe **`\\.\pipe\idnet-ctl`** plus a `CreateMutexW` liveness marker — the pipe alone can't distinguish
 "running" from "crashed mid-start", so the mutex is what makes double-start detection reliable. The
 pipe is created with an **explicit DACL** — creating user +
 `NT AUTHORITY\SYSTEM`, read/write + synchronize, nothing else (`NamedPipeServerStreamAcl.Create`, the cross-TFM door to
-`PipeSecurity` on the plain `net10.0` surface): the default descriptor let a *different-user* process in the same session
-connect and push `idnet://` URLs into the running client, and an explicit ACL replaces it wholesale, so such a connect
-now fails with `ERROR_ACCESS_DENIED` (the Unix channel's 0700/0600 socket files are the model). A second instance with an
+`PipeSecurity` on the plain `net10.0` surface): the default descriptor would let a *different-user* process in the same session
+connect and push `idnet://` URLs into the running client; the explicit ACL replaces it wholesale, so such a connect
+fails with `ERROR_ACCESS_DENIED` (the Unix channel's 0700/0600 socket files are the model). A second instance with an
 `idnet://join?url=…` URL hands it to the running one and exits 0; without a URL it fails with a clear "already running".
 A deep link that finds **no** running instance never starts one — it exits 2 with "no running client instance — start it
 first", before any TUN/pipe/web-port work (shared `ClientHost`; an explicit `--config` run is service mode, not a
@@ -160,8 +197,8 @@ starts skip the re-import and reconnect via the store's desired-state restore. `
 (`sc.exe create`, auto-start; LocalSystem is elevated, which Wintun + routing require), binary copied to
 `C:\Program Files\idnet\` — and before anything is copied in, the install dir gets a **protected DACL**:
 SYSTEM and Administrators FullAccess, Users ReadAndExecute, inheritable, inherited ACEs stripped
-(`WindowsSecretAcl.InstallDirSddl`) — a `--prefix` on a shared folder used to inherit user-writable ACEs onto a
-LocalSystem binary (an escalation path), so the grant re-fires before every image replacement and a **failed grant
+(`WindowsSecretAcl.InstallDirSddl`) — the grant re-fires before every image replacement (a `--prefix` on a shared folder would otherwise inherit user-writable ACEs onto a
+LocalSystem binary, an escalation path) and a **failed grant
 fails the install** with the manual `icacls`. The published exe is one file with `wintun.dll` embedded and self-extracted, and the
 installer also copies a `wintun.dll` it finds (a local `build.ps1` output ships one beside the exe; a single-file run
 has the extracted copy) into the install dir, so the driver loader always finds it next to the exe — the probe checks
@@ -182,8 +219,8 @@ the exact existing graceful teardown (engine shutdown, stats flush, routes) —
 synchronously: the stop blocks up to `ClientHost.TeardownGrace` (20 s, kept under the SCM ~30 s kill window) for the teardown to
 COMPLETE before the process exits, and a teardown wedged past the grace is `Error`-logged with the stop proceeding anyway (see
 [Graceful shutdown](desktop-client.md#graceful-shutdown)). `Start-Service` therefore genuinely works and
-auto-start survives the boot. (A powershell wrapper as binPath would never call the SCM status API, so the service would
-sit in START_PENDING until SCM error **1053** / the 30 s timeout (7009) — which is why the exe itself is the service.)
+auto-start survives the boot. The exe itself is the service because a powershell wrapper as binPath would never call the SCM status API, so the service would
+sit in START_PENDING until SCM error **1053** / the 30 s timeout (7009).
 
 The client's own arguments never travel in binPath: the installer writes them (the same values the CLI consumes —
 `--config`, `--web`, `--web-host`, …) into a generated **`service-args.json`** beside the exe — a JSON **array of
@@ -206,9 +243,9 @@ Re-running updates the service in place **while it is running**: the old service
 copied (a running service holds the exe image locked), and the installer polls until the SCM has actually dropped the deleted
 name (~10 s cap instead of a fixed sleep) before recreating it — both calls are no-ops on a fresh machine. After
 `New-Service` the installer configures SCM recovery (`sc.exe failure … reset= 86400 actions= restart/5000 ×3` plus
-`sc.exe failureflag … 1`, both best-effort — a warning, not an install failure), which is now **meaningful**: the exe registers with the SCM itself, so a
+`sc.exe failureflag … 1`, both best-effort — a warning, not an install failure): the exe registers with the SCM itself, so a
 crash is a real counted failure and the client auto-restarts ~5 s later (first three failures, counter reset after a clean
-day) instead of lying down until a reboot or manual start. Payload failures count too — a bad `service-args.json` or engine
+day). Payload failures count too — a bad `service-args.json` or engine
 crash reports STOPPED with a nonzero exit code — and so does the self-update's planned restart: the service re-runs the
 installer's exact recovery lines itself (`sc.exe failure …` and `sc.exe failureflag … 1`; idempotent, best-effort) and then stops ITSELF with a distinctive
 (`ERROR_SERVICE_SPECIFIC_ERROR`, specific 1) STOPPED report, so the recovery actions are intended to bring the already-replaced binary back
@@ -237,7 +274,7 @@ join page's "Open in idnet app" button works; `-Remove` unregisters.
 - **Windows hosts / arm64**: `scripts/build.ps1` publishes an exe+dll pair (self-contained by default; `-FrameworkDependent`
   for portable output) and supports `-Runtime win-arm64`; it downloads the right wintun.dll arch next to the published exe
   after publish. The csproj Content include fires only for RID `win-x64` with a staged file present, so build.sh's amd64 dll
-  can never leak into an arm64 or framework-dependent (RID-less) publish — those keep the exe+dll pair as before.
+  can never leak into an arm64 or framework-dependent (RID-less) publish — those keep the exe+dll pair.
 - **wintun.dll comes from wintun.net**: the WireGuard/wintun GitHub repo carries tags but *no release assets* — official
   builds live at `https://www.wintun.net/builds/wintun-0.14.1.zip` (`bin/<arch>/wintun.dll`). build.sh stages it into
   `src/IdNet.Client.Windows/` before publish (cached, gitignored); build.ps1 places it next to the exe after publish. Only
@@ -256,49 +293,45 @@ join page's "Open in idnet app" button works; `-Remove` unregisters.
   bounds the `curl` download's whole transfer with `--max-time 120` after the 30 s `--connect-timeout`, and bounds
   the `wget` fallback too:
   `--connect-timeout=30 --read-timeout=30 --tries=2` (the read timeout kills an open-then-stalled connection, the
-  2026-12-25 incident mode that held `release-build` to its full 30-minute job timeout) — so a stalled
+  incident mode that would otherwise hold `release-build` to its full 30-minute job timeout) — so a stalled
   `wintun.net` connection fails the fetch (and the release build) instead of hanging it. Bump both pins
   (build.sh and build.ps1) with any wintun version change.
 
 ## Known pitfalls
 
-- **C# 14 struct rules break marshalled structs silently** (`WinNetConfig`, hit during implementation): CS8983 — a struct
-  with field initializers must declare an explicit constructor; CS8958 — its parameterless one must be public. The fix is a
-  `public SockaddrInet() { }`-style ctor plus dropping redundant scalar pad initializers (CLR natural alignment already pads).
+- **C# 14 struct rules break marshalled structs silently** (`WinNetConfig`): CS8983 — a struct
+  with field initializers must declare an explicit constructor; CS8958 — its parameterless one must be public. A
+  `public SockaddrInet() { }`-style ctor plus dropping redundant scalar pad initializers (CLR natural alignment already pads) satisfies them.
 - **`NL_INTERFACE_OFFLOAD_ROD` is not an enum**: it's a bitfield struct of eight `BOOLEAN : 1` members — one byte, align 1.
   Modelling it as a C-style enum (4 bytes) shifts every later field in `MIB_IPINTERFACE_ROW` and corrupts the row at runtime;
   wireguard-windows' Go type (`uint8`) is the reference for what it really is.
 - **.NET 10 changed `NetworkInterface.Id` to a string** — any name→ifindex/LUID lookup through managed networking stopped
   working in that upgrade; read identity off the open Wintun handle instead (see [The TUN device](#the-tun-device-wintun)).
-- **`TokenElevation` is TOKEN_INFORMATION_CLASS 20, not 12** (`WinPlatform.IsElevated`, hit in production): the enum starts
-  at 1 (`TokenUser=1`), so class 12 is **TokenSessionId** — the elevation check spent its whole life testing "session id ≠ 0":
-  every interactive process (session ≥ 1) passed and the LocalSystem service (session 0) read as "not elevated" and refused
-  to create the TUN. Surfaced only when service mode started working for real. `WinPlatformTests.Is_Elevated_Agrees_With_The_Token_Predicate_Authority`
+- **`TokenElevation` is TOKEN_INFORMATION_CLASS 20, not 12** (`WinPlatform.IsElevated`): the enum starts
+  at 1 (`TokenUser=1`), so class 12 is **TokenSessionId** — reading 12 tests "session id ≠ 0", which
+  every interactive process (session ≥ 1) passes and the LocalSystem service (session 0) fails. `WinPlatformTests.Is_Elevated_Agrees_With_The_Token_Predicate_Authority`
   pins the predicate against the authoritative `WindowsPrincipal`/`IsSystem` check (and `IsElevated` short-circuits `IsSystem` —
-  service tokens are elevated by definition). Generalizable: an elevation predicate written at a desktop console can be
+  service tokens are elevated by definition). General rule: an elevation predicate written at a desktop console can be
   silently wrong for services — verify it against a second authority (and mind the neighbours: TokenElevationType=18,
   TokenLinkedToken=19).
-- **`sc failure` alone does not recover the self-update's planned self-stop** (observed live 2026-10-18): the service reports STOPPED with
-  `(ERROR_SERVICE_SPECIFIC_ERROR 1066, specific 1)`, which SCM surfaces as event 7024, but `FAILURE_ACTIONS_ON_NONCRASH_FAILURES` was false
-  (`sc qfailureflag idnet-client-win`), so the configured `restart/5000` actions did not run. The installer and the update path's recovery
+- **`sc failure` alone does not recover the self-update's planned self-stop**: the service reports STOPPED with
+  `(ERROR_SERVICE_SPECIFIC_ERROR 1066, specific 1)`, which SCM surfaces as event 7024, and while `FAILURE_ACTIONS_ON_NONCRASH_FAILURES` is false
+  (`sc qfailureflag idnet-client-win`) the configured `restart/5000` actions do not run. The installer and the update path's recovery
   self-ensure therefore also set `sc.exe failureflag <service> 1` (`WinPlatform.RecoveryFailureFlagArguments`); without it the self-stop
   leaves the service down despite having valid failure actions.
-- **Never `Environment.Exit`/`GenerateConsoleCtrlEvent` inside a service process**: a session-0 service has no console — `GenerateConsoleCtrlEvent` fails, and the old
-  `Environment.Exit(0)` fallback hung the process inside the CLR finalizer pass (live handles deadlock finalization in
+- **Never `Environment.Exit`/`GenerateConsoleCtrlEvent` inside a service process**: a session-0 service has no console — `GenerateConsoleCtrlEvent` fails, and
+  `Environment.Exit(0)` hangs the process inside the CLR finalizer pass (live handles deadlock finalization in
   session 0), leaving an SCM-unresponsive zombie ("stop failed") with the service down and nothing restarting it. The only
   immediate exits from a service are `Environment.FailFast` (skips finalizers entirely — the teardown watchdog's fallback)
   and `Process.GetCurrentProcess().Kill()` (TerminateProcess — the console-less interactive fallback). The service's own
   update-restart path sidesteps the question: it cancels its stop token and the graceful teardown + SCM recovery do
   everything (no child processes, no console semantics).
 
-- **A `NotifyRouteChange2` handle is not a waitable object** (`WinNetworkMonitor`, measured on a Windows 11 host 2026-12-22):
-  the handle only identifies the registration for `CancelMibChangeNotify2`. The monitor parked a thread on it with
-  `WaitForSingleObject(handle, 500)`, which failed at once (`ERROR_INVALID_HANDLE`) — ≈2.4 M loop turns a second, one core
-  at 100% for the whole process lifetime, the service included. Its cancel import `NotifyRouteChangeCancel` was not an
-  iphlpapi export either, and the callback forwarded every IPv4 route change, idnet's own host routes included (each one
-  dropped a healthy control link 1.5 s later). The monitor now rides the documented contract: IP Helper calls the callback on
+- **A `NotifyRouteChange2` handle is not a waitable object** (`WinNetworkMonitor`):
+  the handle only identifies the registration for `CancelMibChangeNotify2`, and `WaitForSingleObject` on it fails at once
+  (`ERROR_INVALID_HANDLE`). The monitor follows the documented contract: IP Helper calls the callback on
   its own threads, `CancelMibChangeNotify2` stops it — and WAITS for running callbacks, so `Dispose` is never called from
-  inside one. Pinned by `WinNetworkMonitorTests` (Windows-only: an armed monitor idles under 250 ms CPU per 1 s window;
+  inside one; the callback reports default-route changes only, so idnet's own host routes never drop a healthy control link. Pinned by `WinNetworkMonitorTests` (Windows-only: an armed monitor idles under 250 ms CPU per 1 s window;
   `Dispose` is idempotent) and by the class's row in `WinPInvokeExportTests.Every_System_PInvoke_Resolves_To_A_Real_Export`
   (the Client.Windows half of the export check — the Core-owned types' rows are checked in IdNet.Core.Tests'
   `WinNetConfigTests`); the default-route row filter (`WinNetConfig.IsDefaultRouteChange`) is Core's code and its
@@ -311,8 +344,7 @@ join page's "Open in idnet app" button works; `-Remove` unregisters.
   identical to access-denied and are called out in the same message.
 - Member-only: joins and full-tunnels its own traffic; it does not act as a mesh exit gateway —
   `--exit-node` is refused with that reason and `state.exitNode` stays `false`.
-- The adapter-DNS override ([Client DNS](#client-dns-fixed-egress)) keeps narrow platform gaps — the old "one adapter only /
-  static DNS only" limitations are fixed (multi-adapter override, bind-fallback chain): an adapter appearing MID-SESSION (Wi-Fi off→on, dongles) keeps its own DNS until the next connect/re-setup; a user
+- The adapter-DNS override ([Client DNS](#client-dns-fixed-egress)) keeps narrow platform gaps (multi-adapter override, bind-fallback chain): an adapter appearing MID-SESSION (Wi-Fi off→on, dongles) keeps its own DNS until the next connect/re-setup; a user
   manually squatting `127.0.0.54..58` loses the marker-alias fallback (logged at selection); netsh's loopback interface name
   is localized, so on a non-English Windows whose alias adds fail the chain throws loudly instead of aliasing; each adapter
   write spawns powershell (~0.5-1 s, one-shot setup/teardown paths only).

@@ -17,18 +17,15 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Spec #621: internals are visible per test-assembly pair; spec #624 shrank this set to the own pair plus the three
-         test projects whose remaining Core-internal usages have no relocation-clean path (exact sites in
-         TestProjectBoundaryGuard's grant-set assertion): IdNet.Client.Core.Tests (DohClient's internal
-         handler ctor — the Engine DNS-mode matrix hermeticity — and the MeshNode local-egress cases steering through the
-         Engine-shaped IpDomainMap/Gateway fixtures), IdNet.Server.Tests (CoordinationServer.AcceptCall — the missing-tun
-         test's accepted-connection count, which has no public observable) and IdNet.Client.Mac.Tests (PfAnchor's internal
-         DefaultTempDirectory — the root-pin test's pf-temp-dir consumer assertion). The invariant's target is exactly
-         {IdNet.Core.Tests}; the guard pins this set so any drift is a visible red test. -->
+    <!-- Spec #621: internals are visible per test-assembly pair; spec #624 shrank this set to the own pair plus three
+         cross-project grants, and spec #642 narrowed it to exactly the own pair. The three dropped grants' sites now
+         ride narrow guarded PUBLIC test-support seams in this assembly — DohTestSupport (the Engine DNS-egress tests'
+         handler-injected DohClient), MeshNodeTestSupport (the Engine-shaped local-egress fixtures' stats/fragment
+         reads), CoordinationServerTestSupport (the missing-tun proof's accepted-connection count) and
+         PfAnchorTestSupport (the root-pin test's pf-temp-dir consumer assertion) — each refusing callers outside a
+         *.Tests assembly, so no test project outside this pair needs a grant any more. TestProjectBoundaryGuard pins
+         this set in both directions: a re-grant, a new grant or a removal is a visible red test. -->
     <InternalsVisibleTo Include="IdNet.Core.Tests" />
-    <InternalsVisibleTo Include="IdNet.Client.Core.Tests" />
-    <InternalsVisibleTo Include="IdNet.Server.Tests" />
-    <InternalsVisibleTo Include="IdNet.Client.Mac.Tests" />
   </ItemGroup>
 
 </Project>

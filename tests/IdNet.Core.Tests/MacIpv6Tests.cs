@@ -7,7 +7,7 @@ namespace IdNet.Tests;
 /// <summary>Spec #639 AC 6 (macOS): a connect installs the v6 overlay route — the utun is dual-stack, so the /128
 /// address and the /48 mesh route ride the same ifconfig/route family, and the full tunnel's /1 split grows its
 /// <c>::/1</c> + <c>8000::/1</c> v6 twins. Everything here is pure construction (the routing inputs / the pf block),
-/// the same discipline as <see cref="MacPlatformTests"/> — no utun and no route(8) is ever touched. The exit role's
+/// the same discipline as MacPlatformTests — no utun and no route(8) is ever touched. The exit role's
 /// v6 twin (AC 7) pins the pf NAT block a v6 WAN loads; the named refusal itself is the Linux half's contract.</summary>
 public class MacIpv6Tests
 {

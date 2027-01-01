@@ -254,14 +254,14 @@ public sealed record ExitNatEvidence(bool IpForwardOn, bool NatChainPresent, boo
 /// and a late success reaches the mesh listener through <see cref="OverlayIpChanged"/>.</summary>
 public sealed class EmbeddedServerNode : IAsyncDisposable
 {
-    /// <summary>Budget for the first registration — same 15 s overlay-IP wait the client engine uses (Engine.PumpAsync).</summary>
+    /// <summary>Budget for the first registration — same 15 s overlay-IP wait the client engine uses (SessionPump.PumpAsync).</summary>
     private static readonly TimeSpan DefaultRegistrationTimeout = TimeSpan.FromSeconds(15);
 
     /// <summary>The production tun name pattern — a distinct prefix from the client's "idnet%d" so the server node's
     /// device never collides with an idnet-client on the same host.</summary>
     private const string TunPattern = "idnetE%d";
 
-    /// <summary>How often the overlay-IP watch rechecks — the client engine's discipline (Engine.PumpAsync polls every 5 s).</summary>
+    /// <summary>How often the overlay-IP watch rechecks — the client engine's discipline (SessionPump.PumpAsync polls every 5 s).</summary>
     private static readonly TimeSpan IpPollInterval = TimeSpan.FromSeconds(5);
 
     public ServerNodeState State { get; } = new();
@@ -446,7 +446,7 @@ public sealed class EmbeddedServerNode : IAsyncDisposable
                     NetworkId: NetworkInfo.DefaultNetworkId, Name: identity.Name, Diag: _nodeDiag));
                 _node = node;
 
-                // The Engine.PumpAsync pattern: surface the REAL registration fault instead of letting it masquerade as an overlay-IP timeout. OverlayIp is set by ApplyRegistration during StartAsync.
+                // The SessionPump.PumpAsync pattern: surface the REAL registration fault instead of letting it masquerade as an overlay-IP timeout. OverlayIp is set by ApplyRegistration during StartAsync.
                 var startTask = node.StartAsync(attemptCts.Token);
                 var ipWait = NetConfig.WaitForOverlayIpAsync(() => node.OverlayIp, _registrationTimeout); // the same "registered" signal clients poll for
                 if (await Task.WhenAny(startTask, ipWait).ConfigureAwait(false) == startTask && startTask.IsFaulted)
@@ -571,7 +571,7 @@ public sealed class EmbeddedServerNode : IAsyncDisposable
         }
     }
 
-    /// <summary>The Engine.PumpAsync watch loop: every <see cref="IpPollInterval"/> recheck the assigned IP; on a
+    /// <summary>The SessionPump.PumpAsync watch loop: every <see cref="IpPollInterval"/> recheck the assigned IP; on a
     /// reassignment re-apply the host shape and raise <see cref="OverlayIpChanged"/> (the web mesh
     /// listener's hook). Exits when cancelled. Never sets Disabled: a live
     /// session with a moved IP is a reconfiguration, not a loss of service.</summary>

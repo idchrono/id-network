@@ -123,8 +123,9 @@ public static class Tai64N
     /// <summary>Admission bound (#212): a stamp more than this ahead of the server clock is refused, never accepted.
     /// TryDecode bounds the stamp's shape, not its sanity — a year-9999 stamp would otherwise pass the replay floor test
     /// and raise the node's floor into the future, after which every honest stamp looks stale: a permanent self-DoS
-    /// (the floor table is memory-only; only a server restart releases it). The window absorbs slightly fast client
-    /// clocks without letting one lock itself out.</summary>
+    /// (the floor table persists to <c>&lt;data&gt;/replay-floor.json</c>; a server restart does not release it — only
+    /// losing or quarantining the file does, and a crash loses only the stamps accepted since the last flush). The
+    /// window absorbs slightly fast client clocks without letting one lock itself out.</summary>
     public static readonly TimeSpan MaxFutureSkew = TimeSpan.FromMinutes(5);
 
     /// <summary>True when the stamp decodes and is not more than <see cref="MaxFutureSkew"/> ahead of

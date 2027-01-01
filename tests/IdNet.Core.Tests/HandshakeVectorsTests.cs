@@ -120,10 +120,19 @@ public class HandshakeVectorsTests
     {
         // Where a version-mismatched reply lands in the mesh: MeshNode.OnHandshakeReply catches exactly this
         // CryptographicFailure and drops it — no keys installed, so no session and nothing goes back (#212
-        // posture; the same discipline drops an unopenable m1 before GetOrCreatePeer — covered by
+        // posture; the same discipline drops an unopenable m1 before any peer entry is touched — covered by
         // ActiveProbe_ForgedMessages_OnlyEverThrowCryptographicFailure and the forged-claim relay test in
-        // LanOutageTests). A mixed-version attempt stays silent: no session, no reply, no peer entry bound
-        // to a failed handshake.
+        // LanOutageTests). A mixed-version attempt stays silent — no live session on either side: the
+        // mismatched side rejects the reply as unverifiable, nothing goes back. The upgraded node's directory
+        // peer entry is gated on completion (#681): m1 is wire-identical across versions (k1 and the m1 layout
+        // never moved), so it opens normally, but for a source the directory does NOT already carry the
+        // responder holds the keys in a transient pending structure instead of creating an entry — the entry
+        // materialises only when the first Data frame from that source opens under the pending keys, and the
+        // pending expires after the handshake retry window, so a version-mismatched (or any other) handshake that
+        // never completes leaves no directory peer entry behind (MeshResponderGateTests). A source the directory
+        // DOES carry keeps the install-on-m1 path — its entry is directory-driven, not handshake-driven — but a
+        // never-completing handshake over it carries no live session either way, and the stale-session teardown
+        // reaps the dead keys.
         var sA = Priv(V.StaticA);
         var sR = Priv(V.StaticR);
         var eA = Priv(V.EphemeralA);

@@ -1,10 +1,10 @@
 ---
 type: Guide
 title: Exposing the web admin publicly (built-in TLS or Nginx Proxy Manager)
-description: The two supported public-HTTPS shapes — the built-in TLS (the admin serves https itself with the operator's own PEM certificate on the existing web port — fail-closed startup validation, manual renewal, the 14-day expiry Warn) and Nginx Proxy Manager in front of the loopback admin (host-network or Docker bridge + hostloop DNAT), SSE settings, trusted-proxy headers, NPM hardening and a go-live checklist — plus the upgrade note for the removed Let's Encrypt subsystem.
+description: The two supported public-HTTPS shapes — the built-in TLS (the admin serves https itself with the operator's own PEM certificate on the existing web port — fail-closed startup validation, manual renewal, the 14-day expiry Warn) and Nginx Proxy Manager in front of the loopback admin (host-network or Docker bridge + hostloop DNAT), SSE settings, trusted-proxy headers, NPM hardening and a go-live checklist.
 tags: [deployment, security, reverse-proxy, nginx, tls, docker, firewall, guide]
 status: stable
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T06:41:11+05:00 }
+generated: { by: agent/deepseek-flash, at: 2027-01-01T21:06:25+05:00 }
 ---
 
 # Purpose
@@ -18,7 +18,7 @@ card, so a proxy in front of loopback keeps working instead of the server exitin
 and normally you reach it via `ssh -L` ([deploy-run](deploy-run.md)). This guide covers the two supported shapes of
 publishing it to the internet over **HTTPS**: the **built-in TLS** — the admin serves https itself with the operator's
 own PEM certificate on the existing web port, no proxy and no ACME
-([Built-in TLS](#built-in-tls-the-operatings-own-certificate)) — and **Nginx Proxy Manager (NPM)** in front of the
+([Built-in TLS](#built-in-tls-the-operators-own-certificate)) — and **Nginx Proxy Manager (NPM)** in front of the
 loopback endpoint, whether NPM runs on the host's network namespace or in a Docker bridge container — without losing
 per-client lockout or leaking credentials into logs and archives. Everything from
 [Server side: flags](#server-side-flags-to-set-before-creating-the-proxy-host) down is the NPM path.
@@ -28,27 +28,7 @@ https, and with NPM (or any other TLS terminator you run) TLS is terminated in f
 is in [security-and-limitations](../core/security-and-limitations.md) and the endpoint shapes in
 [web-api-contract](../server/web-api-contract.md).
 
-## Upgrading from the removed Let's Encrypt path
-
-The server's **built-in Let's Encrypt** path is gone: its
-**TLS card on the Access page** and the `--tls-domain` / `--tls-email` / `--tls-ca-staging` deploy pins (env
-`IDNET_TLS_*`) no longer exist, and nothing binds the public :443/:80 any more. (The Access page's **transport
-security** card today is the [built-in TLS](#built-in-tls-the-operatings-own-certificate) below — a different thing:
-your own certificate, no ACME.) Upgrading a host that used it:
-
-- **A unit still passing `--tls-*` exits 2** after the binary update (unknown option, usage echo) — the supported
-  fix is one re-run of `idnet-server install-service --force`, which rewrites the unit from the current flags.
-- **An installed unit keeps `CAP_NET_BIND_SERVICE`** until that `--force` rewrite (a re-run without it keeps the
-  existing unit as is). It is no longer needed: a freshly written unit carries `CAP_NET_ADMIN` only.
-- **`<data>/tls/` is read again — it is the built-in TLS's default pair directory** (`cert.pem` + `key.pem`): keep the
-  pair and enable the [built-in TLS](#built-in-tls-the-operatings-own-certificate), reuse it behind NPM, or delete it —
-  backups never archived it, then as now. Automatic renewal stopped with the old subsystem and did not return: the
-  certificate is yours to renew by hand (the built-in path Warns daily inside the 14-day expiry window).
-- **(Historical, before)** a stored `https://<domain>/downloads/` public update source had to be repointed once
-  NPM fronted the domain. The server announces no
-  update source at all — clients update from GitHub Releases ([official update feed](../features/client-updates/official-update-feed.md)).
-
-Two paths are supported: the [built-in TLS](#built-in-tls-the-operatings-own-certificate) and NPM. NPM stays the path
+Two paths are supported: the [built-in TLS](#built-in-tls-the-operators-own-certificate) and NPM. NPM stays the path
 when you want ACME automation, HSTS or a dedicated :443/:80 front; the built-in TLS is the path when you run no proxy.
 The NPM path continues below.
 
@@ -63,13 +43,12 @@ scheme live; the card reports `restartRequired` until the next start) — edited
 security** card, which shows the serving status, the loaded certificate's subject + expiry and the resolved paths, and
 answers on [`GET/PUT /api/settings/tls`](../server/web-api-contract.md#get--put-apisettingstls--the-admins-https-built-in-tls).
 The paths are the `tls.certPath` / `tls.keyPath` keys, defaulting to the **`<data>/tls/cert.pem` +
-`<data>/tls/key.pem` convention** — the directory the removed subsystem left behind, so an existing pair may be
-reused as is.
+`<data>/tls/key.pem` convention**, so an existing pair at that path may be reused as is.
 
 **When to use it vs the reverse proxy.** The built-in TLS is the shape for operators who run no proxy: the login and
 the join-link hand-over become confidential in transit with one toggle and no extra infrastructure. NPM (below) stays
 the shape when you want ACME automation, HSTS, a dedicated :443/:80 front, or the admin to keep answering plain HTTP
-on loopback behind a proxy. Both are supported; nothing about the proxy path changed. The join link and the admin
+on loopback behind a proxy. Both are supported. The join link and the admin
 origin follow the scheme natively — origin-based construction, so "Add device" hands out
 `https://<host>:<web-port>/join/<token>` with no trust-list entry — and the clients' join-fetch policy is
 TLS-or-local-network, so an https origin needs no client change.
@@ -87,8 +66,7 @@ host access — fix the file, restart** — the same posture as the `security.js
 ([security-and-limitations](../core/security-and-limitations.md)). An expired certificate makes the admin unreachable
 until fixed: the next start refuses the pair, and clients already refuse it.
 
-**What it does not cover.** No ACME and no public :443/:80 bind (the two reasons the old subsystem was removed — they
-stay out); no HSTS or redirects (not meaningful on a custom port); no self-signed auto-generation (a TOFU model
+**What it does not cover.** No ACME and no public :443/:80 bind; no HSTS or redirects (not meaningful on a custom port); no self-signed auto-generation (a TOFU model
 without pinning is worse than the operator's own certificate). The **mesh listener stays plain HTTP** on purpose: its
 traffic rides the mesh's end-to-end encrypted sessions, so a second certificate surface would add nothing (the one
 shape where the primary's https covers the mesh endpoint is a wildcard bind + TLS — `WebServer.MainCovers`; the mesh
@@ -98,7 +76,7 @@ backup exclusion still holds: the cert/key never ride an archive.
 
 ## Server side: flags to set before creating the proxy host
 
-- **Pin a strong admin code**: env `IDNET_WEB_TOKEN` — argv is never a token source (`--web-token` was removed; env `IDNET_WEB_TOKEN` > the 0600 `<data>/web-token` file > generated).
+- **Pin a strong admin code**: env `IDNET_WEB_TOKEN` — argv is never a token source (there is no `--web-token` flag; env `IDNET_WEB_TOKEN` > the 0600 `<data>/web-token` file > generated).
   An operator-supplied code is **never written to
   disk** and never leaves the mask in logs: every admin-code line prints only `AdminToken.MaskToken` (first 4 chars +
   `…`; ≤4 chars → just `…`; empty → `(none)`), e.g. `web ui : http://127.0.0.1:8787/   admin code: S3cr…`
@@ -115,11 +93,10 @@ backup exclusion still holds: the cert/key never ride an archive.
     `token file  : <path>   generated admin code stored here (0600) — the full code is never shown in the log; …`.
     The login gate says the same. Read it with e.g. `sudo cat /var/lib/idnet/web-token`.
   - **The file is an input too.** Resolution is env `IDNET_WEB_TOKEN` > `<data>/web-token` > freshly
-    generated, so a generated code **survives restarts** — the old every-unpinned-boot re-mint is gone. A stored code
+    generated, so a generated code **survives restarts**. A stored code
     an operator no longer trusts is replaced by stopping the server, changing/deleting the file, and starting again
-    (a missing/empty/unreadable file mints fresh; an unreadable one warns). Pinning via `IDNET_WEB_TOKEN` stays the
-    recommended way to keep the credential out of the data dir, but it is no longer the only way to keep one code
-    across restarts.
+    (a missing/empty/unreadable file mints fresh; an unreadable one warns). Pinning via `IDNET_WEB_TOKEN` is
+    recommended to keep the credential out of the data dir; the stored file keeps one code across restarts.
   - **Backup/rotation consequences.** `<data>/web-token` lives in the data dir, so it **rides in every backup
     archive** (the exclusions are only `security.json`, `tls/`, `idnet.db*`, `bundle-extract/`, the backup dir and
     `*.tmp`): the archive is a
@@ -292,10 +269,10 @@ browser ──443──▶ NPM container 172.31.99.x ──▶ 172.31.99.1:8787 
    # the firewall step adds: ufw allow proto tcp from 172.31.99.0/24 to any port 8787
    ```
 
-   NPM's own 80/443 need no ufw rule — Docker-published ports bypass ufw. There is no downloads port any more
-, and no `/downloads/` route either. On an older host, the separate downloads port is **removed — delete the stale
-   rule** after the redeploy: `sudo ufw status numbered | grep 8789`, then `sudo ufw delete allow 8789/tcp`
-   (firewalld: `sudo firewall-cmd --permanent --remove-port=8789/tcp && sudo firewall-cmd --reload`).
+   NPM's own 80/443 need no ufw rule — Docker-published ports bypass ufw. There is no downloads port
+and no `/downloads/` route. A host that still carries a rule for port 8789 should **delete that stale
+rule** after the redeploy: `sudo ufw status numbered | grep 8789`, then `sudo ufw delete allow 8789/tcp`
+(firewalld: `sudo firewall-cmd --permanent --remove-port=8789/tcp && sudo firewall-cmd --reload`).
 
 ## NPM hardening (Advanced tab)
 
@@ -314,8 +291,8 @@ more_set_headers "Content-Security-Policy: frame-ancestors 'none'";
 ```
 
 No `location /downloads/` block: the server serves no `/downloads/` (the path answers `404`). A host
-configured before the downloads feature may still carry `location /downloads/ { proxy_pass http://…:8789; … }` here — **delete the
-stale block**: it proxies to a port nothing listens on any more.
+with a leftover `location /downloads/ { proxy_pass http://…:8789; … }` block should **delete the
+stale block**: it proxies to a port nothing listens on.
 
 - **Why `more_set_headers`, not `add_header`.** nginx inherits `add_header` from the server level into a location
   only if that location has **no** `add_header` of its own — and NPM's generated `location /` has one (HSTS, when
@@ -343,7 +320,7 @@ stale block**: it proxies to a port nothing listens on any more.
 - **No `/downloads/` to expose.** The server
   hosts no client downloads and announces no update source: clients update from the [official update feed](../features/client-updates/official-update-feed.md) (GitHub
   Releases) and the server updates itself from the Maintenance page's **Server updates** card, so nothing about
-  updates goes through this proxy ([deploy-run → Moving to GitHub-only updates](deploy-run.md#moving-to-github-only-updates)).
+  updates goes through this proxy ([deploy-run](deploy-run.md)).
 - **Pin the NPM image** (`image: jc21/nginx-proxy-manager:<release tag>`, never `:latest`), then
   `docker compose pull && docker compose up -d` in the compose dir. Upgrade deliberately: re-check `curl -sI` for the
   headers after every bump (the headers-more module is what this snippet relies on).
@@ -352,35 +329,24 @@ stale block**: it proxies to a port nothing listens on any more.
   `Content-Security-Policy: frame-ancestors 'none'` and your HSTS header, and no `Server:` line. After a login and a
   few seconds of live updates, `sudo grep -c 'session=' /opt/npm/data/logs/proxy-host-*_access.log` → `0` (or no file).
 
-## What changed for exposure
-
-| area | before | now |
-|---|---|---|
-| startup log lines | full admin code printed (`admin code: <token>`) in all three web-UI lines | masked everywhere: first 4 chars + `…` (`AdminToken.MaskToken`, `src/IdNet.Server/Program.cs`) — journald, the stored logs in `<data>/idnet.db` and the Logs tab all see only the mask |
-| weak operator codes | accepted silently | one startup Warn below 16 chars (length only; recommends ≥32 random), non-fatal |
-| backup archives | contained root-level `security.json` (base32 TOTP secret) | excluded from every tar.gz (`src/IdNet.Server/Backup/BackupService.cs`) ⇒ **restoring an archive brings the admin up with 2FA OFF** — re-enroll via the Access page (2FA) or clear state with `--web-totp-reset` |
-| auth/config POSTs with missing or malformed JSON body / Content-Type | raw 500 on some routes; login failures could bypass lockout accounting | defined client errors: `POST /api/auth/login` counts it as a failed login (uniform 1 s delay, 401, toward lockout); `/api/security/totp/confirm·disable`, `POST /api/clients`, `PATCH /api/backups/config` answer their existing 400s (`AuthEndpoints.cs`, `ClientsEndpoints.cs`, `BackupsEndpoints.cs`) |
-| behind a reverse proxy | forwarded headers never honored — every client shared the proxy's address (one lockout bucket, http join links) | opt-in trust list via the trust-proxy setting (Web UI list + env override); unset keeps direct-connect behavior exactly |
-| login brute force, code replay, login body size, pre-2FA sessions | lockout checked before the attempt was counted, so concurrent requests all got past it; one bucket per IPv6 address; a used code replayable for ~90 s; login read bodies up to Kestrel's 100 MB; sessions minted on the bare token while 2FA was off stayed valid after enabling it | atomic per-source admission (failures + in-flight attempts ≤ 5, else `429`), IPv6 sources grouped by `/64`; a server-wide budget — 10 correct-token/wrong-code logins in 15 min suspend code checks for 15 min with one `[security]` Warn naming a token compromise (a wrong token never counts); a used login/disable code is rejected (RAM-only, so a restart forgets it); login body capped at 4 KiB (oversize → uniform `401`, a failed login); confirming 2FA clears every session ([web-api-contract](../server/web-api-contract.md#post-apiauthlogin--obtain-a-session--token-code-)) |
-
 ## Go-live checklist
 
 1. **Pin a strong token first**: env `IDNET_WEB_TOKEN` (argv is never a token source), ≥32 random characters (below 16 the
-   server Warns at start). Remember the code lives only in your env file now — logs show just the mask; on
+   server Warns at start). The code lives only in your env file — logs show just the mask; on
    script-installed hosts that file is `/etc/idnet/web.env`. Without a pin the generated code is not in the log
    either: read it from `<data>/web-token` (0600, one Warn names the path) — that file is also read back, so the code
    survives restarts; pin anyway, before exposing anything, to keep the credential out of the data dir and its backups. A re-run of `idnet-server install-service` without a token keeps the
    token already stored there (`--web-token-stdin` / `--web-token-file` replaces it), so upgrades never rotate or lose
    your code.
-2. **Rotate any code that ever appeared in pre-fix logs.** Masking protects fresh boots only: day files and
-   journald written before the masking fix still contain the full old code, and `GET /api/logs` serves those lines
+2. **Rotate any code that appeared in logs from older builds.** Masking protects fresh boots only: day files and
+   journald written before masking may contain the full code, and `GET /api/logs` serves those lines
    back verbatim to anyone authenticated. If such a host was reachable beyond loopback, treat the code as
-   burned: restart with a new one and prune/archive the old log files.
+   burned: restart with a new one and prune/archive those log files.
 3. **Enroll TOTP BEFORE creating the public proxy host** — Access page (2FA) → setup → confirm
    (`/api/security/totp/setup·confirm`). Once the URL is on the internet, token-only auth means every bot
    on the net aims at your single static credential; sessions then guard everything under `/api/`.
    The guarantee holds even if `security.json`
-   becomes unusable: the server no longer falls back to token-only — the gate stays up, sign-in is refused
+   becomes unusable: the server does not fall back to token-only — the gate stays up, sign-in is refused
    with a `503` naming the fix, and the recovery is host access (step 6).
 4. **Put NPM's source IP/CIDR in the trust-proxy list** — live on the Web UI `server access` card (no restart), or scripted (`install-service --trust-proxy`, env override). Without it all login traffic shares one
    lockout bucket (NPM's address): five failures from any attacker 429 *every* admin for 60 s — and join
@@ -389,7 +355,7 @@ stale block**: it proxies to a port nothing listens on any more.
 5. **Smoke-test through the proxy**: login + SSE live updates (step 3 above), "Add device" shows a join link
    that is exactly `https://<your domain>/join/<token>` (no IP, no `:8787`) and opens from a phone, a backup
    create/download round-trip.
-6. **Know the restore semantics**: archives no longer carry `security.json`, so a restored server answers
+6. **Know the restore semantics**: archives carry no `security.json`, so a restored server answers
    with 2FA off until you re-enroll (or run once with `--web-totp-reset`) — a **missing** file stays
    "two-factor off", and that is what makes a clean restore work. A file that exists but cannot be used —
    invalid JSON, zero-length after a crash, or unreadable by the service user after a root-run copy or
@@ -418,7 +384,7 @@ stale block**: it proxies to a port nothing listens on any more.
   NPM forwards, but the scheme is the raw `http` between NPM and the server. NPM's Force SSL redirects it to https,
   yet that first request — carrying the single-use token, i.e. the device's private key and the server public key
   (`serverPubHex`) it will trust — goes out in clear (an on-path attacker could read the key or swap the server key). Set the
-  trust list (checklist step 4) so the link is `https://` from the start; with the [built-in TLS](#built-in-tls-the-operatings-own-certificate)
+  trust list (checklist step 4) so the link is `https://` from the start; with the [built-in TLS](#built-in-tls-the-operators-own-certificate)
   the scheme is https natively and this caveat does not apply.
 - Sessions are RAM-only: every server restart drops them and the SPA re-shows the login gate — expected, not
   a proxy bug ([web-api-contract](../server/web-api-contract.md)).

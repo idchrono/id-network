@@ -44,6 +44,16 @@ internal sealed class Peer(byte[] pubKey)
     private sealed record RxGeneration(CipherState Cipher, DateTime UntilUtc);
     private RxGeneration[] _rxGrace = [];
 
+    // Clock discipline (spec #651): the peer-session grace/deadline fields below — and the retained
+    // generations' `UntilUtc` — ride the WALL clock (`DateTime.UtcNow`), one discipline end to end:
+    // `Peer`'s established choice, shared with its whole timestamp family (`LastSpoofDiagUtc` up top)
+    // and the staleness comparisons (`SessionLooksStale`/`PeerOnline`). `DatagramPlane`'s per-
+    // generation grace is the monotonic outlier (`Environment.TickCount64`); aligning these to it
+    // would mix clock types inside the stuck-rekey retry-horizon decision, which reads the wall-clock
+    // `LastHandshakeAttemptUtc` and arms `NextRekeyUtc` from that horizon (`MeshNode`). Bound: a
+    // clock step can only fire a rekey, a grace expiry or a stale teardown early or late — the
+    // session keeps working on the old keys until a rekey completes and the grace/retry machinery
+    // bounds the exposure; nothing is lost uncounted.
     public DateTime LastHandshakeAttemptUtc;      // gates re-initiation of a stalled handshake
     public DateTime LastEncryptedRxUtc = DateTime.UtcNow;  // last frame that AUTHENTICATED from this peer — the staleness clock
     public DateTime LastDataTxUtc;                // last Data frame we sent it ("we're talking, they answer nothing" detector)
@@ -67,6 +77,14 @@ internal sealed class Peer(byte[] pubKey)
     /// spec #636). Returns true when the pair replaced a LIVE session — a rekey — false on the first
     /// install. Caller holds <c>lock (peer)</c>.</summary>
     public bool InstallSessionKeys(byte[] sendKey, byte[] recvKey, TimeSpan grace)
+        => InstallSessionKeys(sendKey, new CipherState(recvKey), grace);
+
+    /// <summary>#681: the receive-cipher form — installs a ready <see cref="CipherState"/> as the receive side
+    /// instead of building a fresh one from a raw key. The pending-responder materialization hands over the very
+    /// cipher that opened the completing Data frame, so its replay window already carries that frame's counter and
+    /// the frame is not replayable through the fresh-entry boundary (a fresh cipher would re-admit it). The send
+    /// side is always fresh (the responder has sent nothing under these keys yet). Caller holds <c>lock (peer)</c>.</summary>
+    public bool InstallSessionKeys(byte[] sendKey, CipherState recv, TimeSpan grace)
     {
         var rekeyed = SessionReady;
         if (Recv is { } replaced)
@@ -83,7 +101,7 @@ internal sealed class Peer(byte[] pubKey)
         }
 
         Send = new CipherState(sendKey);
-        Recv = new CipherState(recvKey);
+        Recv = recv;
         return rekeyed;
     }
 

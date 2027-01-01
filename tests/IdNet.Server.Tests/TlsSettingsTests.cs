@@ -106,7 +106,9 @@ public class TlsSettingsTests
         Assert.Null(cert);
         Assert.Equal("expired", failure!.Class);
         Assert.Contains(certPath, failure.Detail, StringComparison.Ordinal);
-        Assert.Contains(now.AddDays(-1).ToString("yyyy-MM-dd"), failure.Detail, StringComparison.Ordinal); // names the expiry date
+        // Names the expiry date in the host-local zone — Load formats the Kind=Local NotAfter in that zone, so the
+        // expected date is read in the same one and the two can never flip apart near a zone's midnight (#692).
+        Assert.Contains(now.AddDays(-1).LocalDateTime.ToString("yyyy-MM-dd"), failure.Detail, StringComparison.Ordinal);
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
@@ -122,7 +124,9 @@ public class TlsSettingsTests
         Assert.NotNull(cert);
         Assert.True(cert!.HasPrivateKey);
         Assert.Contains("admin.example.test", cert.Subject, StringComparison.Ordinal);
-        Assert.Equal(now.AddDays(90).Date, cert.NotAfter.Date);
+        // NotAfter arrives host-local (Kind=Local); the expected date is the same instant's date in that same zone,
+        // so the served expiry is checked without a UTC-vs-local day flip near a zone's midnight (#692).
+        Assert.Equal(now.AddDays(90).LocalDateTime.Date, cert.NotAfter.Date);
 
         // The options record the host serves from reports the same subject + expiry (the card's two fields).
         var options = new TlsOptions(certPath, keyPath, cert);

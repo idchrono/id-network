@@ -1,10 +1,10 @@
 ---
 type: Component
 title: Client and server install (install-service / uninstall-service, GitHub install scripts)
-description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client, on the OpenWrt router client (procd + UCI lifecycle) and on idnet-server; the script install surface is INSTALL.md + the static GitHub Release bootstraps under install/ (install.sh|install.ps1|install-server.sh|install-openwrt.sh — read releases/latest/download/manifest.json, SHA-256 verify, hand over to install-service) — the only one; the server-rendered /downloads/ bootstraps are gone with the downloads feature; the server installer runs the service as root by default (confined unit, ReadWritePaths= for the binary dir, the chown migration on --force) and accepts the retired --dl flags with a warning; plus the retired shell installers/deploy scripts.'
+description: 'The product installs, updates and removes itself: `install-service` / `uninstall-service` on every desktop client, on the OpenWrt router client (procd + UCI lifecycle) and on idnet-server; the script install surface is INSTALL.md + the static GitHub Release bootstraps under install/ (install.sh|install.ps1|install-server.sh|install-openwrt.sh — read releases/latest/download/manifest.json, SHA-256 verify, hand over to install-service); the server installer runs the service as root by default (confined unit, ReadWritePaths= for the binary dir, the chown migration on --force) and accepts the legacy --dl flags with a warning.'
 tags: [client, server, install, deploy, systemd, launchd, windows-service, procd, openwrt]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-31T06:37:46+05:00 }
+generated: { by: agent/deepseek-flash, at: 2027-01-01T21:06:25+05:00 }
 ---
 
 # Purpose
@@ -14,9 +14,7 @@ binaries. Every desktop client and `idnet-server`
 expose the same two verbs; the root
 [`INSTALL.md`](../../../INSTALL.md) on GitHub turns them into one copyable command per platform — backed by the static
 bootstrap scripts under `install/` that read the official signed GitHub Release manifest. These scripts
-are the only script install surface: the
-server no longer hosts client downloads, so its `/downloads/` page and the server-rendered `/downloads/install*.sh`
-bootstraps are gone ([below](#retired-the-server-rendered-page-bootstraps)).
+are the only script install surface; the server hosts no client downloads.
 
 ```text
 idnet-client-linux install-service    [--join URL|FILE] [--web [PORT]|off] [--web-host HOST]
@@ -31,8 +29,8 @@ idnet-server install-service          [--prefix DIR] [--unit NAME] [--run-as USE
 idnet-server uninstall-service        [--prefix DIR] [--unit NAME] [--data DIR] [--purge-data] [--dry-run]
 ```
 
-Exit codes: `0` ok, `1` refused/failed (reason on stderr), `2` usage. The server's retired `--dl`, `--no-dl` and
-`--dl-dir DIR` are still accepted and ignored ([below](#server-install--update)).
+Exit codes: `0` ok, `1` refused/failed (reason on stderr), `2` usage. The server accepts and ignores the legacy
+`--dl`, `--no-dl` and `--dl-dir DIR` flags ([below](#server-install--update)).
 
 # Client install / update
 
@@ -68,8 +66,8 @@ installing works on a machine where nothing is running and no config exists.
 - **The Windows install dir carries a protected DACL before anything is written into it**:
   `WindowsSecretAcl.ApplyInstallDirectory` grants SYSTEM and BUILTIN\Administrators FullAccess and BUILTIN\Users
   ReadAndExecute, all inheritable, inherited ACEs stripped (`D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;RX;;;BU)`).
-  `install-service --prefix` into e.g. `C:\` used to inherit Authenticated-Users *Modify* onto a LocalSystem binary —
-  a standard user swapping the service exe was an escalation path. The grant fires at first install (right after
+  `install-service --prefix` into e.g. `C:\` would otherwise inherit Authenticated-Users *Modify* onto a LocalSystem
+  binary, leaving a standard user able to swap the service exe. The grant fires at first install (right after
   `CreateDirectory`), before the update replaces the image, and on the equal-version branch before it writes the
   argument file — and unlike `Apply`'s best-effort role for the artifact files, **a failed grant fails the install**
   (exit 1 with the manual `icacls` spelled out): an escalation-exposed install is worse than none.
@@ -93,15 +91,15 @@ installing works on a machine where nothing is running and no config exists.
   stays 0600 and the token is single-use with a 10-minute TTL.
 - **Service-artifact convergence** — the running service converges its own installed artifacts onto this
   binary's contract: `ConvergeServiceArtifacts()` runs at a service start right before the start-time routing drain,
-  under the same service-shape gate. On Linux that is the legacy-`ExecStopPost` migration: every unit in the unit
+  under the same service-shape gate. On Linux that is the `ExecStopPost` stop-hook migration: every unit in the unit
   directory that `ExecStart`s this binary (discovered by which binary it RUNS, like the scrub — a custom
   `--unit` is covered too) and still carries the bare `<self> cleanup-routing` stop hook gets exactly that one line
   rewritten to `"<self>" cleanup-routing --keep-leak-guard` — everything else byte-identical, mode 0600 kept, then
   one best-effort `systemctl daemon-reload`; a second start rewrites nothing, and units of other binaries or
   hand-edited stop hooks are never touched. Best-effort by contract: a failed migration never fails the service
-  start. The renderer itself now quotes the stop hook like `ExecStart` (`--prefix "/opt/my dir"` installs a quoted
+  start. The renderer quotes the stop hook like `ExecStart` (`--prefix "/opt/my dir"` installs a quoted
   binary path) and gives it the flag: an automatic stop drain must NOT lift the leak guard — a crash, `systemctl
-  restart` or a self-update restart used to open a fail-open window for `RestartSec` + start-up; the standing block
+  restart` or a self-update restart would otherwise open a fail-open window for `RestartSec` + start-up; the standing block
   belongs to the connect desire the next start re-dials (see [leak guard](../exit-routing/leak-guard.md)).
 - **No token in the service definition**: the macOS plist and the units carry no admin code; the client
   generates and persists its own 0600 token (`/root/.config/idnet/web-token`, `C:\Program Files\idnet\web-token.txt`,
@@ -110,8 +108,8 @@ installing works on a machine where nothing is running and no config exists.
   `IDNET_WEB_TOKEN=…` into the client's **own** `/etc/idnet-client/web.env` (0600) — the unit's optional
   `EnvironmentFile=-/etc/idnet-client/web.env`, absent = nothing read. It is never the server's `/etc/idnet/web.env`,
   so a host running both does not hand the client the server's admin token.
-- **Exit-node role** — `--exit-node` puts the flag into the service arguments and persists IPv4 forwarding exactly
-  like the retired installer: `/etc/sysctl.d/90-idnet.conf` on Linux, and on macOS an idempotent append to
+- **Exit-node role** — `--exit-node` puts the flag into the service arguments and persists IPv4 forwarding:
+  `/etc/sysctl.d/90-idnet.conf` on Linux, and on macOS an idempotent append to
   `/etc/sysctl.conf` of a **marked block** — `# idnet exit-node — managed by idnet-client-mac install-service` above
   `net.inet.ip.forwarding=1` — written exactly once and never next to an unmarked forwarding line (that line
   is somebody else's setting, and a duplicate would make the revert ambiguous); plus the runtime `sysctl -w`. The
@@ -167,7 +165,7 @@ pause func, so tests pause nowhere:
 | platform | the probe | the ensure-start | the bounded verification |
 |---|---|---|---|
 | Linux | `systemctl is-active --quiet <unit>` exits 0 (`LinuxPlatform.IsActive`; a host with no systemctl, or a failed spawn, reads "not active" — the installer only ever upgrades toward an honest failure, never a false success line) | `systemctl start <unit>` under `ProcessRunner.ServiceLifecycleTimeout` | `WaitActive`: 10 × 200 ms `is-active --quiet` polls, first poll immediate, so an already-up unit costs one probe |
-| macOS | `launchctl print system/<label>` exits 0 — the SAME seam self-update reads (`IsDaemonLoaded` behind `DaemonActiveProbe`; no parallel probe) | `BootstrapVerified` = `Bootstrap` (`launchctl bootstrap system <plist>`, with the legacy `launchctl load -w` fallback) followed by that probe | still not loaded afterwards ⇒ `launchd still reports system/<label> not loaded after bootstrap — run 'sudo launchctl bootstrap system <plist>'` |
+| macOS | `launchctl print system/<label>` exits 0 — the SAME seam self-update reads (`IsDaemonLoaded` behind `DaemonActiveProbe`; no parallel probe) | `BootstrapVerified` = `Bootstrap` (`launchctl bootstrap system <plist>`, with a `launchctl load -w` fallback) followed by that probe | still not loaded afterwards ⇒ `launchd still reports system/<label> not loaded after bootstrap — run 'sudo launchctl bootstrap system <plist>'` |
 | Windows | `sc.exe query idnet-client-win` names `RUNNING` (`IsServiceRunning`, whose default is the real `sc.exe query` through the runner) | `StartService`: `sc.exe start idnet-client-win`, where exit **1056** (`ERROR_SERVICE_ALREADY_RUNNING`) counts as success exactly like 0 — an idempotent re-run must not die on "already running" | `WaitServiceRunning`: 30 × 500 ms `RUNNING` polls (≈15 s in production, pinned low in tests) |
 
 The Linux and Windows bounds are poll budgets like macOS's below, not wall clocks: every probe carries its own timeout
@@ -230,7 +228,7 @@ before `AmbientCapabilities=` — the one writable system path, so the [server s
 can rename a new binary over the running one; the unprivileged unit could not write there anyway and carries none),
 `AmbientCapabilities=` / `CapabilityBoundingSet=CAP_NET_ADMIN`, `DeviceAllow=/dev/net/tun rw`, `KillSignal=SIGINT`,
 `TimeoutStopSec=10`, `Environment=DOTNET_BUNDLE_EXTRACT_BASE_DIR=…` and `EnvironmentFile=-/etc/idnet/web.env`. No
-`IDNET_DL` / `IDNET_DL_DIR` is rendered and no downloads dir is created or chowned any more.
+`IDNET_DL` / `IDNET_DL_DIR` is rendered and no downloads dir is created or chowned.
 Control characters in `--prefix`, `--unit`, `--run-as`, `--data`, `--trust-proxy` or in the token are refused at parse time
 (exit 2, nothing installed), and the `web.env` token is written byte-identical unquoted unless it holds whitespace, a quote,
 a backslash, a backtick or `$` — then it is double-quoted with backslash escapes for exactly those four characters
@@ -238,8 +236,9 @@ a backslash, a backtick or `$` — then it is double-quoted with backslash escap
 so the pinned admin code survives the round trip. Because the bounding
 set carries no `CAP_DAC_OVERRIDE`, root must **own** its state — hence the chown, which migrates a host that ran as
 `idnet` before; a backup dir configured outside the data dir (`directory` in `<data>/backups.json`) is re-owned
-`root:root` as well when it exists, never recursively — the dir itself and the `idnet-backup-*.tar.gz` archives directly
-in it (the glob is the plaintext shape — sealed `….tar.gz.idnetenc` archives are not re-owned; a known follow-up gap), each by a non-recursive `chown` (the dry-run prints `+ chown root:root '<dir>' …` and one `+ chown -h …` line per
+`root:root` as well when it exists, never recursively — the dir itself and the backup archives directly in it (the
+plaintext `idnet-backup-*.tar.gz` shape and the sealed `….tar.gz.idnetenc` shape, selected off the backup service's
+shared archive-name patterns — `BackupService.ArchiveSearchPatterns`), each by a non-recursive `chown` (the dry-run prints `+ chown root:root '<dir>' …` and one `+ chown -h …` line per
 archive). The archives are re-owned with `chown -h` and a symlink named like an archive is never listed: the old
 service user could write that dir, so a planted link must not make the root installer re-own its target. A
 backup dir that overlaps the data dir is skipped: one inside it is covered by the data-dir chown, one that contains it
@@ -247,21 +246,20 @@ or a filesystem root is never re-owned (the dry-run prints a note, as it does wh
 re-extracts it on the next start, so `BackupService` excludes it from every data-dir archive.
 `--trust-proxy` entries are never per-entry `ExecStart` arguments — since
 they land in one `Environment=IDNET_WEB_TRUST_PROXY=<comma-list>` line (the
-bind address is not a deploy flag at all anymore; it is the Web UI bind setting persisted in `settings.json`). Re-running it **updates the binary and restarts the service, keeping `/var/lib/idnet` (the
+bind address is a Web UI bind setting persisted in `settings.json`, not a deploy flag). Re-running it **updates the binary and restarts the service, keeping `/var/lib/idnet` (the
 server key) and the unit**; a supplied `--web-token-stdin`/`--web-token-file` **always replaces `web.env`** (token
 rotation works on a re-run), and `--force` **rewrites the unit from the flags given** — the supported way to change
-`--web-port`, `--trust-proxy` or `--run-as` on an existing install (and the fix for an old unit still passing a flag
-the server binary no longer accepts). `--force` on an existing unit first runs `EnsureUser` +
+`--web-port`, `--trust-proxy` or `--run-as` on an existing install (and the fix for a unit still passing a flag
+the server binary does not accept). `--force` on an existing unit first runs `EnsureUser` +
 `EnsureServerDirectories` — re-owning the data dir for the unit's user — **before** writing the unit, so an `idnet`
 host moving to the root default never starts a root unit over `idnet`-owned 0600 files; this one-time `--force` run
 (with the original flags, through `INSTALL.md`'s `install-server.sh`) is how an existing server gains the
-self-update. The retired downloads flags `--dl`, `--no-dl` and `--dl-dir DIR` (its value consumed) are accepted so an
-old deploy command keeps working and earn one stderr line each before anything else runs: "warning: `{flag}` is ignored
+self-update. The legacy downloads flags `--dl`, `--no-dl` and `--dl-dir DIR` (its value consumed) are accepted so an
+existing deploy command keeps working, and each earns one stderr line before anything else runs: "warning: `{flag}` is ignored
 — the server no longer hosts client downloads (clients update from GitHub Releases)". The install summary ends with an
 `update :` line — the root unit: "the web ui's Server updates card (Maintenance) installs new releases"; otherwise
-"runs as USER — the web ui checks for releases; install them with INSTALL.md's install-server.sh" (it replaced the
-`publish:` line). `scripts/update-server.sh` and `idnet-server publish-release` were deleted (the CLI answers
-`unknown command 'publish-release'`, exit 2).
+"runs as USER — the web ui checks for releases; install them with INSTALL.md's install-server.sh".
+`scripts/update-server.sh` does not exist, and `idnet-server publish-release` is an unknown command (exit 2).
 `uninstall-service --purge-data` deletes `/etc/idnet`, the state dir the **installed unit** runs — its own
 `--data`, read from the unit text before the unit file goes away (`systemctl cat <unit>`, else the unit file in
 `/etc/systemd/system`; an explicit `--data` option wins, the option default comes last) — every `<data>.pre-restore-*`
@@ -280,7 +278,7 @@ existed — its presence is the ownership proof — then best-effort drains the 
 chains (`ExitNode.TeardownNat`), all after `systemctl disable --now`; `--dry-run` prints every step.
 `restore` (`sudo idnet-server restore <archive>`) refuses an archive whose member paths
 would escape the data dir (the extraction runs as root) and reports a failed post-restore `chown` as a visible note.
-its success-path start is no longer best effort: the unit goes through the same `ServiceHealth` check, and
+its success-path start is verified: the unit goes through the same `ServiceHealth` check, and
 a start that fails or a unit that does not stay running across the settle window fails the restore — exit 1 with
 `restored '<archive>' into <data>, but <unit> did not stay running (…) — the previous state is in '<safety copy>'` on
 stderr (the journalctl hint rides inside). The failure-path restarts (after a failed copy or extraction) stay best
@@ -352,7 +350,7 @@ releases are cut only from `master`, so there are no prereleases to skip; Linux 
 `install.sh` stops with a clear no-artifact message).
 
 The four scripts under `install/` are self-contained (safe to pipe to `sh`/`iex`, no sibling sourcing) and carry **no
-baked offers and no `?base=` parameter** (unlike the retired page bootstraps below): each reads
+baked offers and no `?base=` parameter**: each reads
 `https://github.com/idchrono/id-network/releases/latest/download/manifest.json` — exactly
 `UpdateFeeds.OfficialRoot + "manifest.json"` — parses the latest version entry's artifact object for its platform with
 POSIX `awk` (no `jq`/Python dependency on the POSIX scripts) or `ConvertFrom-Json` (PowerShell), rejects a non-https
@@ -364,7 +362,7 @@ release — non-root/non-admin, unfetchable/malformed manifest, checksum mismatc
 downloaded file and names the cause plus `https://github.com/idchrono/id-network/releases/latest`; the install line
 reads `installing idnet [server] v<version> for <platform> from GitHub Releases`. PowerShell `install.ps1` takes
 `param([string]$Join = $env:IDNET_JOIN, [switch]$DryRun)` and passes `--join` / `--dry-run` to `install-service`.
-`install-openwrt.sh` reuses the retired page template's host checks BEFORE any download or host mutation (the OpenWrt 24.10+
+`install-openwrt.sh` runs its host checks BEFORE any download or host mutation (the OpenWrt 24.10+
 floor from `/etc/openwrt_release`, aarch64-only arch — an x86_64 router is refused explicitly — root,
 `ip-full`/iproute2, `iptables-nft`, `/dev/net/tun`,
 `ca-bundle`, `libstdcpp6`/`libgcc1`) and prefixes the absolute probes with the test-only root seam
@@ -402,34 +400,20 @@ leaves `$ErrorActionPreference` at the default `Continue` with no leftover funct
 harness in the `script-tests` job (`scripts/tests/run-all.sh`, also a release gate), the PowerShell one in
 `script-tests-windows` on a Windows runner.
 
-# Retired: the server-rendered page bootstraps
-
-The server-rendered page bootstraps are gone: the server renders no
-`GET /downloads/install.sh?base=<https-root>`, `/downloads/install.ps1`, `/downloads/install-server.sh` or
-`/downloads/install-openwrt.sh` — every `/downloads/*` path
-now falls through to the server's static catch-all and answers 404. A host provisioned by a page bootstrap updates by
-re-running the `INSTALL.md` one-liner (above); the OpenWrt router command is in `INSTALL.md` and the
-[OpenWrt client](../../clients/openwrt-client.md#build-release-distribution) doc, and
-[packaging/openwrt/README.md](../../../packaging/openwrt/README.md) documents the manual ipk path
-(`opkg install ./file.ipk`, no feed hosting).
-
 # Compatibility
 
 - The service names and paths are pinned by the running clients' self-update: `idnet-client-linux.service`
   (derived from the installed basename), `network.idnet.mac`, `idnet-client-win`, `idnet-server.service`, and the
   OpenWrt procd unit `/etc/init.d/idnet` (the self-update restart seam); install
-  paths as in the table above; state dirs unchanged. Installs created by the retired shell installers are updated in
-  place by the new verbs.
-- `idnet-server restore` (`sudo idnet-server restore <archive>.tar.gz`, host-side) replaces the deploy script's
-  restore step; the publishing step (`idnet-server publish-release`) was itself removed — releases are
-  published by CI to GitHub Releases ([official update feed](official-update-feed.md)). `scripts/build.sh --release`
-  still emits the canonical artifact names + `.release-stamp` — including the `idnet-server-linux-x64` /
+  paths as in the table above; state dirs unchanged. Installs created by earlier shell installers are updated in
+  place by the `install-service` verbs.
+- `idnet-server restore` (`sudo idnet-server restore <archive>.tar.gz`, host-side) is the host-side restore path;
+  releases are published by CI to GitHub Releases ([official update feed](official-update-feed.md)), and
+  `idnet-server publish-release` is not a command. `scripts/build.sh --release`
+  emits the canonical artifact names + `.release-stamp` — including the `idnet-server-linux-x64` /
   `-linux-arm64` copies (COPIED, so `install-service` still finds the original `idnet-server` in the release dir) and
   the `idnet-client-openwrt-arm64` musl artifact (arm64-only; cross-compiled on every pass unless
   `--no-openwrt`).
-- **Retired:** `scripts/install-service-linux.sh`, `install-service-macos.sh`,
-  `install-service-windows.ps1`, `deploy-client-node.sh`, `deploy-server.sh` and their build-reuse test. Developers
-  install from a local build with `scripts/build.sh` and run the binary directly (no service registration); bulk
+Developers install from a local build with `scripts/build.sh` and run the binary directly (no service registration); bulk
   client provisioning over ssh uses the GitHub one-liner
-  `ssh host 'curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install.sh | sudo sh -s -- --join …'`
-  (the server-rendered `https://<server>/downloads/install.sh?base=…` form is gone).
+  `ssh host 'curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install.sh | sudo sh -s -- --join …'`.

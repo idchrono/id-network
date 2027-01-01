@@ -1041,10 +1041,13 @@ public sealed class ServerInstallService
         }
     }
 
-    /// <summary>Spec #461: the backup archives directly in <paramref name="backupDir"/> (<c>idnet-backup-*.tar.gz</c>, not
-    /// recursive, ordinal order) — the only files of an operator-chosen external backup dir the root migration re-owns.
-    /// A symbolic link is never listed (the dir was writable by the old service user). None when the dir does not exist
-    /// or cannot be listed.</summary>
+    /// <summary>Spec #461: the backup archives directly in <paramref name="backupDir"/> (the plaintext and
+    /// the spec #638 sealed shapes, not recursive, ordinal order) — the only files of an operator-chosen
+    /// external backup dir the root migration re-owns. The selection enumerates the backup service's shared
+    /// <see cref="BackupService.ArchiveSearchPatterns"/>, so it never drifts from the names the service
+    /// writes (and adopts like them) and a future shape extends that one source. A symbolic link is never
+    /// listed (the dir was writable by the old service user). None when the dir does not exist or cannot be
+    /// listed.</summary>
     internal static IReadOnlyList<string> BackupArchivesIn(string backupDir)
     {
         try
@@ -1054,7 +1057,8 @@ public sealed class ServerInstallService
                 return [];
             }
 
-            var archives = Directory.GetFiles(backupDir, $"{BackupService.DefaultFileNamePrefix}*.tar.gz", SearchOption.TopDirectoryOnly)
+            var archives = BackupService.ArchiveSearchPatterns
+                .SelectMany(pattern => Directory.GetFiles(backupDir, pattern, SearchOption.TopDirectoryOnly)) // #678: the shared patterns — sealed archives are re-owned like plaintext ones
                 .Where(a => new FileInfo(a).LinkTarget is null)
                 .ToArray();
             Array.Sort(archives, StringComparer.Ordinal);

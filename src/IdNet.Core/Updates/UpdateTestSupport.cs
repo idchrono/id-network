@@ -11,7 +11,8 @@ namespace IdNet.Core.Updates;
 /// grants); the seam replaces those grants — the hooks stay internal, the product's public surface gains exactly these
 /// two guarded methods, and because the seam is public no test project needs an InternalsVisibleTo grant to reach the
 /// feed's two hooks any more (the wider Core-internals boundary is a separate invariant pinned by
-/// TestProjectBoundaryGuard, which keeps three grants for non-feed sites with no relocation-clean path).</summary>
+/// TestProjectBoundaryGuard: spec #642 narrowed it to exactly {IdNet.Core.Tests}, the former cross-project sites now
+/// riding their own guarded test-support seams).</summary>
 /// <para/>
 /// TEST-SUPPORT ONLY, and gated as such: every entry point refuses a caller outside a <c>*.Tests</c> assembly, so the
 /// seam cannot become a runtime hole — a product assembly wiring it in fails loudly here instead of silently overriding

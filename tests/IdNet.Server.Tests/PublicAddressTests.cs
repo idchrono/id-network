@@ -22,11 +22,19 @@ public class PublicAddressTests
     private sealed class FakeHttp : HttpMessageHandler
     {
         private readonly Func<HttpRequestMessage, HttpResponseMessage> _respond;
+        private readonly Task? _gate; // #663: when set, every answer waits on it first — holds a kicked probe's outcome back until the test releases the gate
 
-        public FakeHttp(Func<HttpRequestMessage, HttpResponseMessage> respond) { _respond = respond; }
+        public FakeHttp(Func<HttpRequestMessage, HttpResponseMessage> respond, Task? gate = null) { _respond = respond; _gate = gate; }
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
-            => Task.FromResult(_respond(request));
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            if (_gate is not null)
+            {
+                await _gate.ConfigureAwait(false);
+            }
+
+            return _respond(request);
+        }
     }
 
     private static HttpResponseMessage Text(HttpStatusCode code, string body)
@@ -59,7 +67,11 @@ public class PublicAddressTests
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task SetPin_Wins_Live_Replaces_An_Env_Pin_And_Clearing_Resumes_Auto_Detect() // xUnit1031: awaited probe
     {
-        var pa = PublicAddress.Create(null, new HttpClient(new FakeHttp(_ => Text(HttpStatusCode.OK, "198.51.100.9"))));
+        // #663: the final clear kicks an immediate probe whose answer the gated handler holds back, so the
+        // synchronous "none" read below cannot catch the probe's post-outcome value mid-flight; the gate is
+        // released after that read and the outcome is observed as before.
+        var probeRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pa = PublicAddress.Create(null, new HttpClient(new FakeHttp(_ => Text(HttpStatusCode.OK, "198.51.100.9"), probeRelease.Task)));
         int changes = 0;
         pa.Changed += () => changes++;
 
@@ -86,7 +98,8 @@ public class PublicAddressTests
         Assert.Equal("pin", bootPinned.Source);
 
         pa.SetPin(null);                                              // unpinned: auto-detection owns the value again…
-        Assert.Equal("none", pa.Source);
+        Assert.Equal("none", pa.Source);                              // #663: deterministic — the kicked probe is parked on the gate, not past it
+        probeRelease.SetResult();                                     // release the gate: the clear's immediate probe may answer now…
         await WaitUntilAsync(() => pa.Current == "198.51.100.9");     // …and the clear kicked an immediate http probe
         Assert.Equal("http", pa.Source);
     }

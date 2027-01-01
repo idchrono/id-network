@@ -1,10 +1,10 @@
 ---
 type: Guide
 title: Deploy and run
-description: 'End-to-end deployment: server install (INSTALL.md one-liner or install-service by hand), the GitHub Actions release (the official update feed — the only update source; the one-time manifest-key and APK release keystore mint), VPS hardening, client join, verification, revocation, transport and log-level choice, backups, update/rollback (the server updates itself from the web UI), and the one-time move to GitHub-only updates.'
+description: 'End-to-end deployment: server install (INSTALL.md one-liner or install-service by hand), the GitHub Actions release (the official update feed — the only update source), release signing (manifest key, APK keystore), VPS hardening, client join, verification, revocation, transport and log-level choice, backups, and update/rollback (the server updates itself from the web UI).'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/96-qwen4-35b-a3b, at: 2026-12-31T06:41:11+05:00 }
+generated: { by: agent/deepseek-flash, at: 2027-01-01T21:06:25+05:00 }
 ---
 
 # Deploy and run
@@ -27,9 +27,7 @@ secret.
 > `develop` or any other commit is refused without publishing) — the **only**
 > update source: clients update from it by themselves and the server updates itself from the web UI's **Server
 > updates** card; pull requests get a verification build + tests with no publishing
-> ([Release via GitHub Actions](#release-via-github-actions-the-official-client-update-feed)). Moving an
-> existing deployment over is a one-time, ordered step:
-> [Moving to GitHub-only updates](#moving-to-github-only-updates).
+> ([Release via GitHub Actions](#release-via-github-actions-the-official-client-update-feed)).
 
 ## 0. Build (any dev machine)
 
@@ -68,8 +66,7 @@ restore graph walks `IdNet.Client.Core`'s android TFM — no RID in these jobs, 
 restore fails NETSDK1147 without it; the Droid job references nothing Android-related (it links the five Android-free
 Droid sources instead), so it runs without the workload), `web-ui-tests`
 (both vitest suites concurrently, Node 24, then the two eslint gates — `npm run lint --workspace
-@idnet/client-ui` and `npm run lint --workspace @idnet/server-ui`: the lint debt grew invisible while
-it lived outside CI),
+@idnet/client-ui` and `npm run lint --workspace @idnet/server-ui`),
 `release-build` (the android workload + the verification build),
 `script-tests` (`scripts/tests/run-all.sh` — every hermetic `scripts/tests/*.test.sh` harness: the `build.sh
 --release` layout, the GitHub Release install bootstraps, `open-firewall.sh`, the pinned gh CLI install
@@ -87,8 +84,8 @@ fails on any gate result other than success; a new gate only joins its `needs`).
 runner of the fleet (`github-runner-1..4` at the time of writing, all online; the live source is the runners API,
 `gh api repos/idchrono/id-network/actions/runners`), each labelled `self-hosted`, `Linux`, `X64`, `idnet`. GitHub
 assigns each queued job to an idle runner, so the Linux gates run in parallel — wall-clock is bounded by the slowest
-gate while runners are idle, not the sum of the gates (the single-runner shape that queued the gates behind each
-other was retired on 2026-12-24, when its registration was deleted). `script-tests-windows` stays on GitHub-hosted
+gate while runners are idle, not the sum of the gates (each job takes its own runner, so the gates never queue behind
+each other). `script-tests-windows` stays on GitHub-hosted
 `windows-latest` (no Windows self-hosted runner exists), while `verify` (a pure `jq` pass over `toJSON(needs)` — no
 checkout and none of the host's caches; `jq` ships with the host) runs on `idnet` too since it only starts after
 every gate finished. `release.yml` also runs on the `idnet` fleet (`runs-on: [self-hosted, linux, x64, idnet]`): it
@@ -104,11 +101,9 @@ the repository is public, the fork-PR approval policy is `all_external_contribut
 only after the maintainer approves it, never automatically on the host. **Caches live on each runner host's own
 persistent directories, not the GitHub Actions cache**, so a run on a warm host costs almost no dependency traffic:
 `dotnet-tests` has no `actions/cache` step for NuGet — `~/.nuget/packages` persists across jobs on the host and
-`dotnet test` restores from the local global-packages folder, whereas the GitHub cache used to download its ~135 MB
-archive into that same folder on every run (and upload a fresh one whenever the key changed). `web-ui-tests` pins
+`dotnet test` restores from the local global-packages folder (no `actions/cache` step is needed). `web-ui-tests` pins
 `NPM_CONFIG_CACHE=$RUNNER_WORKSPACE/.npm-cache` (via `GITHUB_ENV`, runner-neutral instead of a hard-coded host path)
-and does **not** use `setup-node`'s `cache: npm`: the
-GitHub cache would fetch (and re-upload on a miss) a ~50 MB archive per run, while the local cache dir — populated by
+and does **not** use `setup-node`'s `cache: npm`: the local cache dir — populated by
 the job's first `npm ci`, never the developer's multi-gigabyte `~/.npm` — already holds every package, and
 `npm ci --prefer-offline --no-audit --no-fund` installs from it without registry or audit round-trips (a package
 missing from the cache is still fetched). The two remaining per-run downloads get the same treatment — pinned to
@@ -122,8 +117,7 @@ neither wintun.dll nor the gh CLI; a host's first run pays both downloads once �
 Both android-workload steps run `dotnet workload list` first and
 call `dotnet workload install android` only when the workload is missing: the persistent SDK in `~/.dotnet` already
 carries it, and a bare install queries the workload feed for updates on every run. No workflow uses the GitHub Actions
-cache any more — `release.yml` runs on the same fleet and pins the same `$RUNNER_WORKSPACE/.npm-cache` per host; the
-node cache entries the earlier self-hosted runs created were deleted. The repository ruleset (`develop` +
+cache — `release.yml` runs on the same fleet and pins the same `$RUNNER_WORKSPACE/.npm-cache` per host. The repository ruleset (`develop` +
 `master`, no bypass actors) requires `verify` from GitHub Actions for every merge — a repository setting, which the
 workflow cannot enforce itself — so every PR, the release's `develop` → `master` PR and the `master` → `develop` sync
 PR included, merges only once its CI run is green (repository auto-merge is off), and renaming the job blocks every
@@ -134,10 +128,8 @@ a `timeout-minutes` ceiling; the `concurrency` group cancels superseded PR runs 
 Wall-clock is bounded by the slowest gate while the fleet's runners are idle (the dotnet suite dominates, ~6 min);
 with more gates queued than idle runners, the surplus waits for a runner to free up.
 `release-build` runs `scripts/build.sh --release --android`; its `fetch_wintun` download bounds the `curl` transfer with
-`--connect-timeout 30 --max-time 120` and the `wget` fallback with `--connect-timeout=30 --read-timeout=30 --tries=2`
-(the unbounded fallback held the 2026-12-25 `release-build`
-to its full 30-minute job timeout on a stalled `wintun.net` response), so a stalled `wintun.net` response fails the
-gate instead of holding its runner (and the gates queued behind it when no idle runner is left). On a warm host the
+`--connect-timeout 30 --max-time 120` and the `wget` fallback with `--connect-timeout=30 --read-timeout=30 --tries=2`,
+so a stalled `wintun.net` response fails the gate instead of holding its runner (and the gates queued behind it when no idle runner is left). On a warm host the
 fetch never happens at all: the job pins `IDNET_WINTUN_CACHE_DIR` to the host's persistent `.cache/wintun` dir, and
 the cached DLL is verified against `WINTUN_DLL_SHA256` before use.
 The workflow does not deploy to the VPS: a running server finds the release itself (its ~6 h check, or **check now**
@@ -174,7 +166,7 @@ keytool -list -v -keystore idnet-release.p12 -alias idnet-release   # -> the cer
 3. **Commit the certificate's SHA-256** as `IDNET_ANDROID_CERT_SHA256` in `.github/workflows/release.yml` (the build
    step's `env:`; public, colons and upper case accepted). The workflow **fails closed** while the value is empty
    (`::error::IDNET_ANDROID_CERT_SHA256 in .github/workflows/release.yml is empty …`) — no APK is published whose
-   signer nothing pins. Minted 2026-12-22: the digest is committed and both secrets exist.
+   signer nothing pins. The digest is committed and both secrets exist.
 
 Until the secrets exist a release run stops at the keystore step (`::error::the secret IDNET_ANDROID_KEYSTORE_B64 … is
 not set`) and publishes nothing. The workflow reads the digest from the **tagged commit**, so the first release-signed
@@ -193,8 +185,7 @@ git tag 2027.01.15.1200 && git push origin 2027.01.15.1200
 ```
 
 A `v`-prefixed tag starts the workflow but fails at the tag-shape guard: the trigger admits `v[0-9]*` only so the
-guard can refuse it visibly — before that, a `v…` tag started no run at all, and the guard's error could never
-fire. The run goes red with `release tag 'v…' must match YYYY.MM.DD.HHMM with no 'v' prefix` and publishes nothing;
+guard can refuse it visibly. The run goes red with `release tag 'v…' must match YYYY.MM.DD.HHMM with no 'v' prefix` and publishes nothing;
 delete the tag (`git push --delete origin <tag>`) and push the bare one.
 
 `.github/workflows/release.yml` then runs on the tag on the `idnet` runner fleet (`[self-hosted, linux, x64, idnet]` — every platform cross-compiles from Linux via
@@ -225,7 +216,7 @@ the pinned `IDNET_ANDROID_CERT_SHA256`, empty → the step fails before building
 `tools/IdNet.ReleaseManifest` signs `manifest.json` with `IDNET_RELEASE_SIGN_KEY` (sha256 + size of the released bytes,
 absolute `releases/download/<tag>/<file>` URLs) → `gh release create "$TAG" --latest release/*` (every release is an
 ordinary/stable one — there is no prerelease channel) — the release carries the 6 canonical artifacts (+ the original `idnet-server`) + `manifest.json`;
-`.release-stamp` stays out (GitHub renames an asset whose name starts with a dot, so it used to land as a meaningless
+`.release-stamp` stays out (GitHub renames an asset whose name starts with a dot, which would produce a meaningless
 `default.release-stamp`). A red run publishes nothing — `gh release create` is the last step — so a gate that failed
 on a flake is recovered by re-running the workflow on the same tag (Actions → the run → Re-run jobs); no new tag.
 
@@ -251,8 +242,8 @@ host, verify its SHA-256 and run its `install-service` ([install and update](../
   `IDNET_ANDROID_CERT_SHA256`, is refused and leaves no `idnet-client-android.apk` in `--out`.
 - **versionCode.** The version stamp read as a mixed-radix number, seconds dropped:
   `((((Y−2024)×12 + (M−1))×31 + (D−1))×24 + H)×60 + Min` — `2026.12.21.0620` → `1591580`. Every digit stays below its
-  radix, so the code grows with the stamp (across a year end too) without calendar arithmetic; Android can now order
-  builds. Results outside 1…2,100,000,000 are refused. The csproj's `ApplicationVersion` `1` is only the IDE default.
+  radix, so the code grows with the stamp (across a year end too) without calendar arithmetic; Android orders
+  builds by it. Results outside 1…2,100,000,000 are refused. The csproj's `ApplicationVersion` `1` is only the IDE default.
 - **Self-built APKs conflict with release installs.** An APK built on any machine without the release keystore — the
   SDK debug key, or any other key — carries a different signer: Android refuses it as an update of a release-signed
   install (`STATUS_FAILURE_CONFLICT`, shown on the app's Updates page as "conflicts with the installed app — usually a
@@ -260,9 +251,9 @@ host, verify its SHA-256 and run its `install-service` ([install and update](../
   your server"), and a later release refuses to update it in turn. Phones must therefore install **the release's own
   APK** (`idnet-client-android.apk` from the [latest release](https://github.com/idchrono/id-network/releases/latest));
   self-built APKs are for test devices only ([Android test device](android-test-device.md)).
-- **One-time switch from debug-signed releases.** Every release before the first release-key-signed one
-  (`2026.12.21.0620` and `2026.12.21.1958`) was debug-signed with a key minted per run, so a phone running one of
-  them must **uninstall idnet once** before installing a release-key-signed APK. Uninstalling deletes the device's
+- **Phones on debug-signed releases.** A debug-signed release (the earliest releases through `2026.12.21.0620`
+  and `2026.12.21.1958`, signed with a key minted per run) conflicts with a release-key-signed
+  APK, so a phone running one must **uninstall idnet once** before installing a release-key-signed APK. Uninstalling deletes the device's
   profile and node key (`android:allowBackup="false"`), so issue a new join link from the web UI and delete the old
   device there ([`INSTALL.md`](../../INSTALL.md) carries the same note). Later releases update in place from the
   app's **Updates** page.
@@ -277,7 +268,7 @@ script reads `https://github.com/idchrono/id-network/releases/latest/download/ma
 sha256 and runs the binary's own `install-service`, which installs the client as a system service or updates an
 existing install in place; re-running the same command updates it
 ([install and update](../features/client-updates/install-service.md)). The server hosts no downloads
-(its `/downloads/` page and `/downloads/install*.sh` routes are gone). A manual
+(no `/downloads/` page and no `/downloads/install*.sh` routes). A manual
 `scp` of the built binary still works for a machine with no GitHub access (`chmod +x` it there; `--config <link>` to
 enrol).
 
@@ -305,10 +296,10 @@ scp release/idnet-server root@1.2.3.4:/tmp/
 ssh root@1.2.3.4 'sudo /tmp/idnet-server install-service'                    # root unit, data dir, enable + start
 ```
 
-`scripts/update-server.sh` and `idnet-server publish-release` were deleted: the server hosts no client artifacts, so there is nothing
-to publish to it.
+The server hosts no client artifacts, so there is nothing to publish to it (`scripts/update-server.sh` and
+`idnet-server publish-release` are not present).
 
-- **`install-service`** (`src/IdNet.Server/Install/ServerInstallService.cs`) does what the deleted shell installer did:
+- **`install-service`** (`src/IdNet.Server/Install/ServerInstallService.cs`) does the server install:
   copies the binary to `/usr/local/bin/idnet-server`, runs the service **as root by default** (no service
   account; `chown -R root:root` of the data dir — `--run-as USER` keeps an unprivileged account, which can check for
   updates but not install them), creates `/var/lib/idnet` + `bundle-extract`, the optional `/etc/idnet/web.env` (0600;
@@ -319,7 +310,7 @@ to publish to it.
   with the same `MainPID` and `NRestarts` — a unit that never activates, or that crash-loops in between, fails the run
   (exit 1, stderr names `journalctl -u <unit>`) instead of printing the success line.
   `--web-port [PORT]` / `--web-port off`, `--trust-proxy` (repeatable), `--tcp`, `--udp`, `--data`, `--run-as`,
-  `--prefix`, `--unit`, `--force`, `--dry-run`; the retired `--dl` / `--no-dl` / `--dl-dir DIR` are accepted and
+  `--prefix`, `--unit`, `--force`, `--dry-run`; the `--dl` / `--no-dl` / `--dl-dir DIR` options are accepted and
   ignored with a warning. Re-running it **updates the binary and restarts the service while keeping state, unit and
   env file**; `uninstall-service` removes it, and `--purge-data` also deletes `/etc/idnet`, the state dir the
   installed unit runs (its `--data` unless `--data` is given), every `<data>.pre-restore-*` restore safety copy and
@@ -329,7 +320,7 @@ to publish to it.
 - **One `--release` pass covers the server and one Linux RID's clients**; a second pass
   (`--release -r linux-arm64 --out release`) adds that client and merges `.release-stamp`. macOS/Windows cross-builds
   ride the first pass as before — and the OpenWrt musl cross-build (`idnet-client-openwrt-arm64`,
-  `linux-musl-arm64`; arm64-only dropped the x64 build) rides every pass too (`--no-openwrt` skips it),
+  `linux-musl-arm64`; arm64-only, no x64 build) rides every pass too (`--no-openwrt` skips it),
   its `openwrt-arm64` key joining `.release-stamp`. Reuse markers (server binary + release stamp) now live in `build.sh`, keyed by the
   clean HEAD commit. The pass also **copies** `idnet-server` to the canonical artifact name for its RID
   (`idnet-server-linux-x64` / `idnet-server-linux-arm64`) — a copy, not a rename, so `install-service` still
@@ -385,20 +376,18 @@ supported alternative or addition
   `<host>` a literal the operator replaces. The pinned admin token is the only guard; pin one at install with
   `--web-token-stdin` / `--web-token-file` (sent over ssh stdin, never argv/logs) — on the target it lands in
   **`/etc/idnet/web.env`** (`0600 root:root`, written atomically); units read it via `EnvironmentFile=-/etc/idnet/web.env`,
-  so it appears in no `ExecStart` / `ps` anymore. The token is written byte-identical `IDNET_WEB_TOKEN=<token>`
+  so it appears in no `ExecStart` or `ps`. The token is written byte-identical `IDNET_WEB_TOKEN=<token>`
   unquoted unless it holds whitespace, a quote, a backslash, a backtick or `$` — then it is double-quoted with
   backslash escapes for exactly those four characters (the set systemd's env-file parser unescapes inside double
   quotes), so the pinned code survives the round trip; a token or a `--data`/`--trust-proxy` value carrying a control
   character is refused at parse time (exit 2), nothing installed.
   Without a pinned code the server generates one, logs it **masked**
   in every log line (`admin code: S3cr…` — first 4 chars + …) and persists it 0600 to **`<data>/web-token`** (one
-  startup `Warn` names the path; the file is re-minted on every unpinned start): still pin your own to keep one code across restarts. An operator-supplied code under 16 chars warns once at startup (≥32 random recommended).
+  startup `Warn` names the path; the file is read back on later starts, so the generated code survives restarts). An operator-supplied code under 16 chars warns once at startup (≥32 random recommended).
   Exposing the UI publicly over HTTPS is documented in
   [web-admin-public-exposure](web-admin-public-exposure.md) in two supported shapes — the **built-in TLS** (the admin
   serves https itself on the same web port with the operator's own PEM pair, `tls.enabled`, restart-applied and
-  fail-closed; no ACME, no public :443/:80) and **Nginx Proxy Manager** in front of the loopback port. The old
-  built-in Let's Encrypt subsystem was removed; the guide's
-  [upgrade note](web-admin-public-exposure.md#upgrading-from-the-removed-lets-encrypt-path) covers it. Trusted proxies are set per deploy with repeatable
+  fail-closed; no ACME, no public :443/:80) and **Nginx Proxy Manager** in front of the loopback port. Trusted proxies are set per deploy with repeatable
   `idnet-server install-service --trust-proxy <IP|CIDR>` — on a `--force` unit rewrite they land in one
   `Environment=IDNET_WEB_TRUST_PROXY=…` line (the runtime list is edited live on the Web UI `server access` card).
 - **Backups** are a server feature in the web UI (schedule/retention, **opt-in passphrase encryption**, Create now,
@@ -419,9 +408,20 @@ supported alternative or addition
   request's field or the `IDNET_BACKUP_PASSPHRASE` env var (the request's field wins when both are supplied; env is
   read per run) — never argv, never logged, never persisted (the setting carries only `encryption.enabled` +
   `encryption.iterations`); with encryption on and no passphrase supplied the run refuses **before any write**
-  (`POST /api/backups` → 400), and scheduled runs live on the env var. Plaintext archives stay valid byte-for-byte
-  as before.
-  **Restore** — manual, as always. A plaintext archive: `sudo idnet-server restore idnet-backup-….tar.gz` on the host
+  (`POST /api/backups` → 400), and scheduled runs live on the env var — set it **persistently for the service**
+  before scheduling an encrypted backup, or every scheduled run refuses: there is no installer flag for it (the
+  passphrase must never ride argv or the installer's logs), so it rides the service's environment — the same
+  `Environment=` / `EnvironmentFile=` seam the unit already carries (`IDNET_WEB_TRUST_PROXY=…` for the trusted
+  proxies, `EnvironmentFile=-/etc/idnet/web.env` for the token, above). The durable shape is a drop-in:
+  `sudo systemctl edit idnet-server` → `[Service]` / `Environment=IDNET_BACKUP_PASSPHRASE=…`, then
+  `sudo systemctl restart idnet-server` (the seam is read per run, but the process environment is set at start) —
+  a drop-in is a separate file the installer never rewrites, so it survives re-deploys and `--force` unit rewrites
+  alike (the [log level](#log-level) route, below). A line edited into the unit file itself survives a plain re-run
+  (which keeps the unit), but `--force` rewrites the unit from its flags and drops it; a line added to
+  `/etc/idnet/web.env` holds until the next `--web-token-stdin`/`--web-token-file` re-run replaces that file
+  wholesale with the token line. An environment file or drop-in carrying the passphrase is a secret: keep it
+  `0600 root:root` like `web.env`, so no other local user can read it. Plaintext archives stay valid byte-for-byte.
+  **Restore** — manual. A plaintext archive: `sudo idnet-server restore idnet-backup-….tar.gz` on the host
   (stop → safety-copy the data dir to `/var/lib/idnet.pre-restore-<stamp>` → extract → fix ownership → start). A
   sealed archive must be **decrypted with the passphrase first** — `idnet-server restore` consumes a plaintext
   `.tar.gz` (a sealed file fails its read-only `tar -tzf` probe) — via the server's own reader
@@ -437,27 +437,20 @@ supported alternative or addition
   Re-running `idnet-server install-service` (or the one-liner) still updates in place: the binary is replaced and the
   service restarted; the unit, `/var/lib/idnet` and the token already in `/etc/idnet/web.env` are kept
   (`--web-token-stdin` replaces it). Add `--force` to rewrite the unit from changed `--web-port`/`--trust-proxy`/`--run-as`
-  flags (and re-own the data dir for the unit's user) — without it the existing service definition stays authoritative. **Breaking:**
-  an existing unit whose `ExecStart` passes a removed flag (`--web`, `--web-host`, the trust-proxy/public-IP/networks/downloads/token
+  flags (and re-own the data dir for the unit's user) — without it the existing service definition stays authoritative. **Unit flag compatibility:**
+  an existing unit whose `ExecStart` passes a flag the binary no longer accepts (`--web`, `--web-host`, the trust-proxy/public-IP/networks/downloads/token
   flags) exits 2 after the binary update — the supported fix is one re-run of `install-service --force` (the self-update path);
   everything those flags carried lives in `settings.json` / the `Environment=` lines of the rewritten unit.
-  **Breaking:** the built-in TLS flags
-  (`--tls-domain` / `--tls-email` / `--tls-ca-staging`) are gone — a unit still passing them exits 2 the same way;
-  re-run `install-service --force` and follow the guide's
-  [upgrade note](web-admin-public-exposure.md#upgrading-from-the-removed-lets-encrypt-path) (the stored update source;
-  `<data>/tls/` is now the built-in TLS's default certificate directory — see the guide's
-  [built-in TLS section](web-admin-public-exposure.md#built-in-tls-the-operatings-own-certificate)).
+  `<data>/tls/` is the built-in TLS's default certificate directory — see the guide's
+  [built-in TLS section](web-admin-public-exposure.md#built-in-tls-the-operators-own-certificate).
   Publishing a release is the GitHub Actions release (push a version tag; see
   [Release via GitHub Actions](#release-via-github-actions-the-official-client-update-feed)) — the only
   publishing path. The version stamp lives inside the binary
   (`InformationalVersion`, `YYYY.MM.DD.HHMMSS`), not an image tag — build with a pinned `$BUILD_VERSION` for
   reproducible stamps; rollback is a re-run built from the older source state (data — the server key included — and web token survive).
   Clients update themselves independently of server deploys: every client checks the official update feed at start,
-  every ~6 h and on "check now", whether connected or not; the server announces nothing any more
+  every ~6 h and on "check now", whether connected or not; the server announces nothing
   ([official update feed](../features/client-updates/official-update-feed.md), [client self-update](../features/client-updates/client-self-update.md)).
-  Upgrading an older host: the separate downloads port is removed — delete the stale `ufw` rule for
-  it (`sudo ufw delete allow 8789/tcp`) and any NPM `location /downloads/` that proxied to it
-  ([web-admin-public-exposure](web-admin-public-exposure.md#npm-hardening-advanced-tab)).
 
   `--remove [--purge-data]` tears the unit down (+ optionally `/etc/idnet`, `/var/lib/idnet`).
 
@@ -469,7 +462,7 @@ device's X25519 node key, stores the record, and shows a **one-time join link**
 `ssh -L` tunnel, `https://<domain>/…` behind the [reverse proxy](web-admin-public-exposure.md), `https://<host>:8787/…`
 with the built-in TLS enabled) with a **QR code** and a live expiry countdown. The link is the credential
 (it hands over the device's private key): 128-bit random token, **single-use** (the first import burns it), **valid
-10 minutes**, never persisted or logged. The admin UI no longer shows the key itself — only the link.
+10 minutes**, never persisted or logged. The admin UI shows only the link, never the key itself.
 
 - **phone**: scan the QR (camera → browser → join page) → tap **"Open in idnet app"** → the profile is imported; press
   Connect.
@@ -485,7 +478,7 @@ sent. For a server not behind TLS with no mesh or LAN path, put it behind the [r
 — or, understanding the cleartext key hand-over, pass `--allow-insecure-config-url` (env `IDNET_ALLOW_INSECURE_CONFIG_URL`):
 CLI-only, one `Warn` per fetch, and the desktop web UI import and Android offer no such override.
 
-Treat the link like the old config file — credential material, never log it. An expired/used link of a device that
+Treat the link as credential material — never log it. An expired/used link of a device that
 has **never connected** is recoverable: **regenerate join link** on its Devices row (burns the old link, fresh
 working one — [contract](../server/web-api-contract.md#post-apiclientsclientidjoin-link--re-issue-or-replace-a-join-link-iclientadminrotateclientidentity)).
 The same action also recovers a device that has
@@ -532,13 +525,13 @@ checked when the link is redeemed); the record stays for the audit trail (and it
 
 The server hosts exactly ONE network — the implicit **`default`** (`100.64.0.0/16` over IPv4 plus a random UULA /48
 over IPv6); there is no network management
-(create/rename/delete are gone from the API and the web UI) and no per-network anything. Every client joins
+(no create/rename/delete in the API or the web UI) and no per-network anything. Every client joins
 `default`; `<data>/networks.json` holds only its id / name / subnet / ipv6Subnet:
 
 - Client configs carry `network: "default"` (the wire field stays); a `Register` naming another network is refused
   silently.
-- An older `networks.json` (created network rows, or the removed network-secret field) loads and is rewritten at boot
-  to the single current row; old `clients.json` rows (extra `network` field) deserialize-tolerated. See
+- A `networks.json` carrying extra network rows or a network-secret field loads and is rewritten at boot
+  to the single current row; a `clients.json` row carrying an extra `network` field deserializes-tolerated. See
   [security-and-limitations.md](../core/security-and-limitations.md) for what the single network changes in the trust model.
 
 ### DNS (client-side; fixed egress)
@@ -572,115 +565,38 @@ IK session ([PROTOCOL.md](../core/PROTOCOL.md#session-layer-client--server)); th
   reissue every config. Treat backups as secret — they contain this key (or seal them with the opt-in passphrase
   encryption, above: a sealed archive stays unreadable without the passphrase, and a lost passphrase makes it
   unrecoverable) ([residual risks](../core/security-and-limitations.md#residual-risks-of-the-session-layer)).
-- **No key flags.** `--psk-file` / `--psk-hex` and the old network-secret file are removed: as the first argument
+- **No key flags.** There is no `--psk-file` / `--psk-hex` and no network-secret file: as the first argument
   the server rejects them as unknown options (exit 2); later on a command line the server does not validate flags, so
-  an old unit line would start and ignore them — re-run `idnet-server install-service` to rewrite the unit. The
-  binary no longer takes or writes them (`install-service --psk-file` is an unknown option), and an old
-  `/etc/idnet/psk.hex` on a deployed host is simply unused (`--remove --purge-data` deletes `/etc/idnet`).
-- **One-time step when upgrading to this release: reissue every device's config.** Configs issued before the server key became part of them carry no
-  `serverPubHex`, so they cannot connect (the client refuses them with `profile '<name>': missing or malformed server key — import a
-  fresh config from the server's web ui`; there is no compatibility mode). For **every** device: in the web UI **Revoke** it and **Add device**
+  a unit line carrying them starts and ignores them — re-run `idnet-server install-service` to rewrite the unit.
+  `install-service --psk-file` is an unknown option, and `/etc/idnet/psk.hex` on a host is unused
+  (`--remove --purge-data` deletes `/etc/idnet`).
+- **Configs without `serverPubHex`.** Client configs must carry the server's public key: a config lacking
+  `serverPubHex` cannot connect (the client refuses it with `profile '<name>': missing or malformed server key — import a
+  fresh config from the server's web ui`; there is no compatibility mode). For **every** device with such a config: in the web UI **Revoke** it and **Add device**
   again (or create a new join link for it), then import the new link / config on the device. Plan a maintenance
   window: all devices must be reissued at once. The embedded server node re-registers by itself. The same step applies
   whenever the server key changes.
 - **Serve the join link over TLS.** A join link delivers the device's private key and the server public key; over plain
   HTTP an on-path attacker can read it or swap `serverPubHex` for its own key. Hand links out through the `ssh -L`
   tunnel, publish the web UI behind a TLS reverse proxy, or enable the
-  [built-in TLS](web-admin-public-exposure.md#built-in-tls-the-operatings-own-certificate)
+  [built-in TLS](web-admin-public-exposure.md#built-in-tls-the-operators-own-certificate)
   ([web-admin-public-exposure](web-admin-public-exposure.md)).
 
-## Moving to GitHub-only updates
+## Operating updates
 
-The [official update feed](../features/client-updates/official-update-feed.md)
-(the project's GitHub Releases) is the only update source: the server no longer hosts client downloads, announces no
-update root and mints no update-signing key, and it updates itself from the Maintenance page's **Server updates**
-card ([server self-update](../features/server-web-ui/server-self-update.md)). A deployed older client, however,
-stores the root its server last announced and keeps polling it — once the server stops serving `/downloads/`, that
-client would never find a new build. The move is therefore **one ordered, one-time operator step**:
+The [official update feed](../features/client-updates/official-update-feed.md) — the
+project's GitHub Releases — is the only update source: clients check it themselves at start,
+every ~6 h and on **check now**, whether connected or not, and the server updates itself from the
+Maintenance page's **Server updates** card
+([server self-update](../features/server-web-ui/server-self-update.md)).
 
-1. **Merge and tag a release** (the first GitHub-only build). GitHub publishes the new GitHub-only clients and server.
-2. **Before upgrading the server, publish that same release one last time through the CURRENT server's upload** —
-   the Downloads card or `idnet-server publish-release` of the old build. Connected clients self-update to the new
-   build as before; on its first load the `update-settings.json` `feedEpoch 2` migration drops the stored server
-   source, and from then on the client checks GitHub only
-   ([client self-update](../features/client-updates/client-self-update.md#update-source-the-official-feed)).
-3. **Only then update the server once by hand** with `INSTALL.md`'s `install-server.sh`, passing `--force` plus the
-   flags the host was installed with — `--force` rewrites the unit from the flags given:
-
-   ```bash
-   curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-server.sh | sudo sh -s -- --force --web-port 8787 --trust-proxy 172.31.99.0/24
-   ```
-
-   The rewritten unit runs as **root** with `ReadWritePaths=` for the binary's directory, and `--force` re-owns the
-   data dir (`chown -R root:root`) before writing it, so a host that ran as `idnet` keeps reading its 0600 state; a
-   backup dir configured outside the data dir (the `directory` in `<data>/backups.json`) is re-owned too, but never
-   recursively — only the dir itself and the `idnet-backup-*.tar.gz` archives directly in it (the glob is the
-   plaintext shape — sealed `….tar.gz.idnetenc` archives in an external dir are not re-owned; a known follow-up gap)
-   — so backups keep writing;
-   a backup dir that contains the data dir (or a filesystem root) is skipped with a note ([install and update](../features/client-updates/install-service.md#server-install--update)). From then on the
-   **Server updates** card installs new releases. An old deploy command's `--dl` / `--no-dl` / `--dl-dir` are
-   accepted with a warning.
-
-**Stranded devices.** A device that missed step 2 — offline, or never connected during it — and every older client
-(which does not know the official feed at all) never update by themselves: reinstall them once with the `INSTALL.md`
-one-liner (on Android, the APK from the [latest release](https://github.com/idchrono/id-network/releases/latest)).
-
-**Leftovers safe to delete** after step 3: the old downloads dir `/var/lib/idnet-downloads` (or wherever
-`IDNET_DL_DIR` pointed) and the retired signing key `<data>/update-sign-key.json`. Nothing reads either any more. The
-retired `settings.json` keys (`downloadsEnabled`, `downloadsDir`, `publicDownloadsUrl`) drop by themselves on the
-next settings save. A unit that still carries `--public-url` or `IDNET_DL`, `IDNET_DL_DIR`, `IDNET_PUBLIC_URL`,
-`IDNET_DL_PORT` keeps starting but logs one "… is ignored: the server no longer hosts client downloads …" Warn per
-input at **every** start until step 3's `--force` rewrite removes them. A reverse-proxy `location /downloads/` (the
-[public-exposure guide](web-admin-public-exposure.md)) can go too — the path now answers `404`.
-
-**The repository must stay public.** Release assets of a private repository are not downloadable without a token, and
-there is no fallback source any more: every client and the server would record `unreachable` on every check.
+**The repository must stay public.** Release assets of a private repository are not downloadable without a
+token: every client and the server would record `unreachable` on every check.
 
 **Recovering from a bad server build.** The self-update has no automatic rollback: a new binary that crash-loops
 leaves the server down. Download the previous release's `idnet-server-linux-x64` asset from the
 [releases page](https://github.com/idchrono/id-network/releases) and run `sudo ./idnet-server-linux-x64 install-service`
 on the host — it replaces the binary and keeps the unit, the data and the token.
-
-## One-time steps when upgrading to the 2026-10-31 release
-
-This release reads, writes and accepts only the current shapes
-— no settings migration, old-flag tolerance or older-build cleanup runs any more. Do these once by hand:
-
-- **Upgrade every peer together** (server and all clients): the protocol now requires the fields current builds always
-  send (`Register.Network`, `Registered.DataToken`), so a mixed fleet does not connect.
-- **Reinstall services whose arguments carry a removed flag** — a client with `--stealth` (launchd plist, Windows
-  `service-args.json`) or a server unit with `--verbose` exits with a usage error (exit 2). Re-run `install-service`
-  on that host (client or server) to rewrite the service definition; drop `IDNET_VERBOSE` from server environments (it
-  is ignored).
-- **Linux hosts that ran builds from before 2026-10-27:** reboot once, or delete the old-build rules by hand
-  (`sudo ip rule del fwmark 0x4945 priority 101 lookup 200`, plus any `to <LAN CIDR> priority 98 lookup main` rule
-  without a fwmark) — `cleanup-routing` removes only the current rule forms. The tunnel-subnet rules that also live at
-  101 are current; leave those.
-- **Leak-guard debris after a killed guarded client:**
-  a client killed while its guard stood leaves the OS internet block in place — deliberately strict (the block IS the
-  leak prevention). Restore internet the honest way in the UI (**Disconnect**), or drain the leftovers with
-  `idnet-client-linux cleanup-routing` (same command on the other desktop builds): Linux deletes the `IDNETGUARD`/
-  `IDNETGUARD2` and `IDNETGUARD6`/`IDNETGUARD62` chains (both atomic-rotation slots of each family) and their
-  OUTPUT jumps, macOS flushes its pf anchors and strips any older `/etc/pf.conf`
-  marker block, Windows deletes the
-  `idnet leak guard` rule group and restores the pre-guard profile policy from the snapshot file. Reboot semantics
-  differ: Linux/macOS blocks do not survive reboot (plain internet returns until the next guarded connect), the Windows
-  policy flip DOES survive until cleanup/restore. The manual
-  `cleanup-routing` is drain **plus guard lift** (`--keep-leak-guard` drains the routing and keeps the block — that is what
-  the Linux unit's `ExecStopPost` stop hook runs, so crash/`restart`/self-update restarts no longer fail open until the next
-  start re-arms); the routing/DNS drain itself runs automatically on **every service start** before connecting — keyed on
-  the service shape (`--config` present, the Windows `--service` entry, or a Unix parent PID 1), not on `--config`, which
-  is scrubbed after the first boot — and that automatic drain never touches the guard. The manual command runs
-  the one shared `NetworkReset.Run` sequence, which the web UI's **Diagnostics → Network settings**
-  action runs too (idle only, desktops with the teardown privilege), and it also tears down the **exit-node NAT** — in both
-  modes, `--keep-leak-guard` included, because that NAT is crash debris rather than state a standing connect desire owns.
-- **Re-enter settings on devices that never ran a migrating build:** a desktop that skipped the 2026-09-27 build loses
-  its per-profile LAN subnets and DNS choice, an Android phone upgrading straight from the pre-SPA APK loses its
-  profiles, rules and port forwards, and a `routing.json` still carrying a top-level `AllowedApps` list, ungrouped exit
-  rules or a bygone `RouteMode` value (`apps|domains`, later `full|mesh`) reads as defaults — the keys are ignored and
-  vanish on the next save. Re-create what matters in the web UI.
-- Container installs are no longer converted by the scripts: every host must already run the binary deploy with
-  `/etc/idnet/web.env`.
 
 ## Log level
 
@@ -699,9 +615,9 @@ flag/env wins for the whole boot and the UI says so with a warning). Use the env
 setting that survives even UI changes and re-deploys pinned in the unit.
 
 **The server ships quiet; debug is opt-in.** With no setting the server keeps only warn/error in its log store and Logs
-view (journald still sees info+) — the stabilization-period `debug` default is gone on the server. When diagnosing a node, flip its
+view (journald still sees info+). When diagnosing a node, flip its
 level live from its web UI (persists; nothing to restart) or pin it with the env/flag route below; the client
-binaries still default to `debug` while they stabilize.
+binaries default to `debug`.
 
 | node | how to set the level |
 |---|---|
@@ -738,12 +654,12 @@ Diagnostics follow the log level only — there is no separate verbose switch (`
   `/var/lib/idnet`, so the key and the records survive and configs keep working. tcp-transport nodes
   re-open their data-link with the new registration's token on their own.
 - **Peer session never establishes between mixed builds** → the peer ↔ peer handshake (protocol name
-  `IdNet-XK-2`) commits its transcript into the transport keys; a node still on the older derivation
-  (`IdNet-XK-1`) and an upgraded node establish **no** peer session until both sides upgrade — the mismatch
-  fails closed: the mismatched side establishes no session and silently drops the reply (the upgraded side
+  `IdNet-XK-2`) commits its transcript into the transport keys; a node deriving keys under a different protocol name
+  (`IdNet-XK-1`) and an `IdNet-XK-2` node establish **no** peer session — the mismatch
+  fails closed: the mismatched side establishes no session and silently drops the reply (the `IdNet-XK-2` side
   still answers the version-invariant m1; the reply is rejected as unverifiable). The client ↔ server control
   plane is untouched, so members still register and coordinate; only member-to-member sessions need both
-  sides. Upgrade the server and all clients together.
+  sides on the same protocol name. Upgrade the server and all clients together.
 
 ### TCP data-plane transport
 
@@ -913,7 +829,7 @@ ufw (preferred when installed) — the rules in the order they are applied:
 | 5 | `ufw default deny incoming` · `ufw default allow outgoing` | the policy; the routed (FORWARD) policy is left untouched — FORWARD is already `DROP` with idnet's/Docker's own jumps |
 | 6 | `ufw --force enable` | **last**, when every allow is in place |
 
-There is no downloads-port rule (the server hosts no downloads); an old unit's `IDNET_DL_PORT` env is accepted and ignored with one startup Warn. A rule for the removed downloads port left on an older host is not deleted by the
+There is no downloads-port rule (the server hosts no downloads); a unit's `IDNET_DL_PORT` env is accepted and ignored with one startup Warn. A leftover rule for port 8789 is not deleted by the
 script — remove it by hand (`sudo ufw delete allow 8789/tcp`).
 
 - **firewalld** (when ufw is absent): the same set as permanent rules — one `--add-port` call for ssh + idnet
@@ -972,7 +888,7 @@ Notes:
   `ExecStopPost="<binary>" cleanup-routing --keep-leak-guard` — quoted like `ExecStart`, and it
   DRAINS THE ROUTING BUT KEEPS THE LEAK GUARD: a stop,
   crash or self-update restart must not restore plain internet while the connect desire still stands; the next service
-  start drains the routing debris itself. A unit installed by an older build (the legacy `<binary> cleanup-routing`
+  start drains the routing debris itself. A unit installed by an older build (its `<binary> cleanup-routing`
   line) is rewritten in place by the running service at its next start — only that line, the unit stays 0600, one
   best-effort `daemon-reload` — and `uninstall-service` drains routing + guard after `disable --now`
   ([install-service](../features/client-updates/install-service.md)).
@@ -1016,8 +932,8 @@ floor, architecture and dependencies before any download or host change, verifie
 ssh root@router 'curl -fsSL https://raw.githubusercontent.com/idchrono/id-network/master/install/install-openwrt.sh | sh -s -- --join "<link>" --web-host 192.168.1.1'
 ```
 
-The server-hosted commands (`/downloads/install.sh?base=…`, `/downloads/install-openwrt.sh?base=…`) are gone with the
-server's downloads — use the GitHub bootstraps above.
+The server hosts no install commands (`/downloads/install.sh?base=…`, `/downloads/install-openwrt.sh?base=…` have
+no routes) — use the GitHub bootstraps above.
 
 The role is part of the service arguments (`--exit-node`); changing it means re-installing with or without the flag (or
 editing the unit), because an update deliberately never rewrites the service definition. `--exit-node` writes

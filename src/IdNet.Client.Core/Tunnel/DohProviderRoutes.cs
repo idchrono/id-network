@@ -22,6 +22,7 @@ public sealed class DohProviderRoutes : IDisposable
     private readonly IClientPlatform _platform;
     private readonly string _statePath;
     private readonly Action<string> _diag;
+    private readonly RouteInstallDispatcher _installs; // #645: the dedicated route-install thread — the blocking platform adds never ride the re-pin (pool) thread
 
     private readonly object _gate = new();
     private volatile HashSet<IPAddress> _pins = [];    // read lock-free by Owns (LocalExitRouter's apply thread)
@@ -34,6 +35,8 @@ public sealed class DohProviderRoutes : IDisposable
         _platform = platform;
         _statePath = statePath;
         _diag = diag;
+        _installs = new RouteInstallDispatcher("idnet-doh-provider-routes", TimeSpan.FromMilliseconds(RouteInstallDispatcher.DefaultCoalesceMilliseconds),
+            e => _diag($"a route-install pass failed: {e.Message}"));
     }
 
     /// <summary>True when <paramref name="ip"/> is a pinned provider address — LocalExitRouter's exclusion predicate.</summary>
@@ -44,8 +47,13 @@ public sealed class DohProviderRoutes : IDisposable
 
     /// <summary>Replace the per-provider pin groups (plan dns-doh-failover-cache) and remove routes for addresses no
     /// longer pinned by ANY provider — but do NOT add the new ones yet: the caller first lets LocalExitRouter drop any
-    /// route of its own for the newly excluded IPs, then calls <see cref="Apply"/>.</summary>
+    /// route of its own for the newly excluded IPs, then calls <see cref="Apply"/>. #645: runs on this owner's
+    /// dedicated route-install thread; this call waits for it (the re-pin's ordering — routes before the pinned
+    /// client — rides on that).</summary>
     public void SetPins(IReadOnlyList<(string Url, IReadOnlyList<IPAddress> Pins)> providers)
+        => _installs.Run(() => SetPinsLocked(providers));
+
+    private void SetPinsLocked(IReadOnlyList<(string Url, IReadOnlyList<IPAddress> Pins)> providers)
     {
         lock (_gate)
         {
@@ -61,8 +69,11 @@ public sealed class DohProviderRoutes : IDisposable
         }
     }
 
-    /// <summary>Converge the kernel on the wanted set: remove what is no longer wanted, add (or retry) the rest.</summary>
-    public void Apply()
+    /// <summary>Converge the kernel on the wanted set: remove what is no longer wanted, add (or retry) the rest.
+    /// #645: runs on the dedicated route-install thread; this call waits for it.</summary>
+    public void Apply() => _installs.Run(ApplyConverge);
+
+    private void ApplyConverge()
     {
         lock (_gate)
         {
@@ -98,6 +109,8 @@ public sealed class DohProviderRoutes : IDisposable
     /// <summary>Session end: remove everything installed (best effort) and delete the state file.</summary>
     public void Dispose()
     {
+        _installs.Stop(); // #645: the dedicated install thread ends after the queue drains — before the teardown below, so an in-flight pass finishes and no later pass re-adds
+
         lock (_gate)
         {
             if (_disposed)

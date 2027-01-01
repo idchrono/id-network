@@ -34,8 +34,14 @@ public sealed class ServerWebHostCliTests
             var banner = run.OutSnapshot().First(l => l.Contains("web ui    : http://127.0.0.1:"));
             var port = int.Parse(Regex.Match(banner, @"http://127\.0\.0\.1:(\d+)").Groups[1].Value);
 
-            Assert.Contains(run.OutSnapshot(), l => l.Contains("(remote access: ssh -L")); // loopback ⇒ the tunnel hint stays
-            Assert.DoesNotContain(run.OutSnapshot(), l => l.Contains("reachable beyond loopback")); // no Warn on the default bind
+            // Issue #693: the hint is the line AFTER the banner, and the banner's WaitOut match only proves the
+            // banner reached the queue — the parent's async output pump raises the two lines' events from its own
+            // continuation, and a loaded run's storm can stall it between the two, so a one-shot snapshot read here
+            // can catch the pre-delivery state (the serve-hint flake at #661's gate, green in isolation). The line
+            // is waited for outcome-based — the ServerRun contract: WaitOut for the asserted lines before
+            // snapshotting — with a budget carrying the stall class the pump's delivery gap can span.
+            Assert.True(await run.WaitOut(l => l.Contains("(remote access: ssh -L"), TimingBudget.BeatWithStall(500)), run.Dump()); // loopback ⇒ the tunnel hint stays
+            Assert.DoesNotContain(run.OutSnapshot(), l => l.Contains("reachable beyond loopback")); // no Warn on the default bind — the hint's arrival proves the loopback arm ran, so the Warn arm can never follow
 
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
             var resp = await http.GetAsync($"http://127.0.0.1:{port}/");
@@ -590,6 +596,21 @@ public sealed class ServerWebHostCliTests
             try
             {
                 await Wait.UntilAsync(() => _out.Any(match), TimingBudget.Beat((timeoutMs + Wait.PollMs - 1) / Wait.PollMs));
+                return true;
+            }
+            catch (TimeoutException)
+            {
+                return false; // the caller's assertions report what was missing
+            }
+        }
+
+        /// <summary>The budget-shaped <see cref="WaitOut(Func{string,bool}, int)"/> — the ceiling says what it is
+        /// (a <see cref="TimingBudget"/> policy shape) instead of a millisecond literal at the call site.</summary>
+        public async Task<bool> WaitOut(Func<string, bool> match, TimingBudget budget)
+        {
+            try
+            {
+                await Wait.UntilAsync(() => _out.Any(match), budget);
                 return true;
             }
             catch (TimeoutException)
