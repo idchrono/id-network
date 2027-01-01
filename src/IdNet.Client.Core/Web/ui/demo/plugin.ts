@@ -15,6 +15,7 @@
 //   IDNET_UI_DEMO_TRACE=ok|mismatch|unreachable npm run dev:demo (what Diagnostics → Route trace answers for any URL — fixtures.ts demoTrace, spec #300; default ok; the sub-tab is absent on the android hosts)
 //   IDNET_UI_DEMO_RESET=ok|leftovers npm run dev:demo (what POST /api/diag/reset-network answers on an idle host — fixtures.ts demoResetState, spec #337; default ok; the demo boots connected, so the card is blocked until IDNET_UI_DEMO_PROFILES=none)
 //   IDNET_UI_DEMO_SLOTS=band|overflow npm run dev:demo (the Traffic rules slot-ceiling states — fixtures.ts demoSlots, spec #370; default off. "band": 16 app rows cross the host's 15 slots, the advisory band shows; "overflow": 18 rows with the last three slotless, the runtime banner + row markers show. Pair "band" with IDNET_UI_DEMO_PROFILES=none for the idle, band-only capture)
+//   IDNET_UI_DEMO_APPROWS=on npm run dev:demo (the inert-app-rows posture — fixtures.ts demoAppRows, issue #662; default off. The table runs the "this device" default with the block rows out; the `appRowsInertReason` hint only answers where the platform refuses "this device" for app groups (`appLocal:false`), so pair it with IDNET_UI_DEMO_PLATFORM=macos to see GET /api/routing's `appRowsInertReason` and the Traffic page's one dim hint line — on the default linux host the switch reshapes the table only, no hint line)
 //
 // demo/dev.mjs sets IDNET_UI_DEMO=1 and starts vite; vite.config.ts imports this file ONLY then, so `npm run build` and
 // `npm test` never load it (the bundle stays byte-identical, tsc's include does not reach demo/). The middleware answers
@@ -32,7 +33,7 @@
 // (domain regex / ip CIDR / app id, in table order), or the Default answer when none does.
 // Not emulated: the Android native bridge (/__idnet/*), self-update.
 import type { Connect, Plugin } from "vite";
-import { createDemoState, demoDiagReport, demoResetState, demoTrace, demoTraceReport, demoTraceState, logText, parseTraceTarget, RESET_LEFTOVERS_DETAIL, RESET_SUCCESS_DETAIL, statsFrame, type DemoLogEntry, type DemoState } from "./fixtures";
+import { createDemoState, demoDiagReport, demoResetState, demoTrace, demoTraceReport, demoTraceState, appRowsInertFor, logText, parseTraceTarget, RESET_LEFTOVERS_DETAIL, RESET_SUCCESS_DETAIL, statsFrame, type DemoLogEntry, type DemoState } from "./fixtures";
 import type { DiagRunReport, PlatformInfo, Profile, RouteTrace, WireRule } from "../src/types";
 
 type Req = Connect.IncomingMessage;
@@ -213,10 +214,11 @@ function routingCheck(s: DemoState, b: Body): Reply {
 }
 
 // GET /api/routing as RoutingApi answers it (plan one-routing-table #283): `default` is written only when set —
-// auto reads back as the key absent.
-function routingView(r: DemoState["routing"]): DemoState["routing"] {
+// auto reads back as the key absent. Issue #662: `appRowsInertReason` rides recomputed from the ANSWERED table +
+// platform — a PUT that moves the default or the rows answers the new posture immediately, like the host's GET.
+function routingView(r: DemoState["routing"], platform: PlatformInfo | null | undefined): DemoState["routing"] {
   const { default: d, ...rest } = r;
-  return d ? { ...rest, default: d } : rest;
+  return { ...rest, ...(d ? { default: d } : {}), appRowsInertReason: appRowsInertFor(platform, r.rules ?? [], d ?? "") };
 }
 
 let seq = 100;
@@ -272,7 +274,7 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
     // #347: no POST /api/gateway/:id — the live-switch route is gone with the client's live-select path; the exit target
     // saves through PUT /api/routing (below) and applies at the next connect.
     case "GET /api/routing":
-      return [200, routingView(s.routing)];
+      return [200, routingView(s.routing, s.st.platform)];
     case "PUT /api/routing": {
       // The retired slots answer BY NAME naming their replacement — RoutingApi's exact wording (plan one-routing-table #283).
       if ("localSubnets" in b) return [400, { error: "localSubnets is retired — an “ip → local” row in the rules table is the LAN bypass now" }];
@@ -300,7 +302,7 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
         ...(typeof b.leakGuard === "boolean" ? { leakGuard: b.leakGuard } : {}),
       };
       s.routing = next;
-      return [200, routingView(s.routing)];
+      return [200, routingView(s.routing, s.st.platform)];
     }
     case "POST /api/routing/:id": // /api/routing/check
       return routingCheck(s, b);

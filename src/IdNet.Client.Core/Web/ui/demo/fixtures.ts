@@ -183,6 +183,30 @@ const demoLeakGuard = (): boolean => {
   return k === "on";
 };
 
+// Issue #662: the inert-app-rows switch (`IDNET_UI_DEMO_APPROWS=on npm run dev:demo`): the routing table runs the
+// "this device" default with the enabled block rows out (the posture the store's own law keeps legal — a block row
+// needs the tunnel as default); the hint only renders on a host whose platform answers `appLocal:false` (macOS), so
+// pair it with IDNET_UI_DEMO_PLATFORM=macos to see GET /api/routing's `appRowsInertReason` and the Traffic page's
+// one dim line — on the default linux host the switch reshapes the table only, no hint. Default off keeps the
+// committed captures byte-for-byte comparable.
+const demoAppRows = (): boolean => {
+  const k = typeof process !== "undefined" && process.env ? process.env.IDNET_UI_DEMO_APPROWS : undefined;
+  return k === "on";
+};
+
+/** Issue #662: the one posture sentence — the demo twin of the host's (Engine.AppRowsInertSentence): the connect-time
+ * Warn and GET /api/routing's `appRowsInertReason` speak it verbatim, the platform name through the seam. */
+export const appRowsInertSentence = (platformName: string): string =>
+  `under the "this device" target on ${platformName}, an app → node row steers only traffic a domain or ip rule already routes into the tunnel — the app's own connections leave direct until app mode is verified`;
+
+/** Issue #662: the posture's answer for a (platform, table) pair — present ⟺ the platform refuses "this device" for
+ * app groups (appLocal false), the table's default is this device and an enabled `app → gateway` row stands;
+ * null = not applicable. The host computes the same from its own surfaces (DesktopApp.AppRowsInertReason). */
+export const appRowsInertFor = (platform: PlatformInfo | null | undefined, rules: WireRule[], def: string): string | null =>
+  platform?.appLocal === false && def === "local" && rules.some((r) => r.kind === "app" && r.action === "gateway" && r.enabled !== false)
+    ? appRowsInertSentence(platform.name || "this device")
+    : null;
+
 // The app inventory per kind of host: Linux application-menu entries (.desktop ids), Android launchable packages or macOS .app bundles
 // (bundle ids) — long labels on purpose.
 // The Temporary files seed for Diagnostics → Storage (spec #237 S3). Default: a machine that installed a couple of
@@ -393,6 +417,11 @@ export function createDemoState(platformKey = "linux"): DemoState {
             ...appRows.slice(0, 1),
           ]
         : [...directRows, ...streamRows, { id: "ip1", kind: "ip", match: "198.51.100.0/24", action: "gateway", nodeId: id(0), enabled: true }, ...workRows, ...offlineRows, { id: "x1", kind: "domain", match: "(?:^|\\.)doubleclick\\.net$", action: "block", nodeId: null, enabled: true }, { id: "x2", kind: "ip", match: "203.0.113.0/24", action: "block", nodeId: null, enabled: true }, ...(slotRows.length > 0 ? slotRows : appRows)];
+  // Issue #662: the APPROWS=on posture — the "this device" default with the enabled block rows out (the store's law:
+  // a block row needs the tunnel as default; a seed the real host could never store would be dishonest fixture data).
+  const appRowsOn = demoAppRows();
+  const inertRules = appRowsOn ? rules.filter((r) => !(r.enabled !== false && r.action === "block")) : rules;
+  const routingDefault = appRowsOn ? "local" : tableKey === "whitelist" ? "block" : "";
 
   return {
     st: {
@@ -421,8 +450,8 @@ export function createDemoState(platformKey = "linux"): DemoState {
       { id: "p-home", name: "home-network-via-frankfurt-office-gateway-primary", host: "mesh-control.example-company-infrastructure.net", tcpPort: 443, udpPort: 51820, network: "corp", serverPubHex: hex(32), clientId: "c-4f2a9e1b", deviceName: "work-laptop" },
     ],
     routing: {
-      rules,
-      default: tableKey === "whitelist" ? "block" : "", // the whitelist posture refuses everything unmatched; auto (= absent on the wire) otherwise
+      rules: inertRules,
+      default: routingDefault, // the whitelist posture refuses everything unmatched; auto (= absent on the wire) otherwise; issue #662: APPROWS=on runs "this device"
       // #352: dnsMode/dnsProviders/systemDns are gone from the contract — DNS egress is fixed (every non-exit
       // session forwards through this device's detected resolver); nothing to mirror, nothing to display.
       // #353: observeDns is gone too — the capture flag retired; observation rides domain-row presence only.
@@ -443,6 +472,10 @@ export function createDemoState(platformKey = "linux"): DemoState {
             : platform.name === "Linux"
               ? "the kernel split carries no per-flow identity, so an app “block” row cannot be enforced here"
               : null,
+      // issue #662: the read-only posture key — computed exactly like the host answers it (appRowsInertFor): present
+      // only on a host whose platform refuses "this device" for app groups (macOS), under the "this device" default
+      // with an enabled `app → gateway` row; null = not applicable. The Traffic page renders it as its one dim line.
+      appRowsInertReason: appRowsInertFor(platform, inertRules, routingDefault),
     },
     apps: inventory,
     update: demoUpdate(),

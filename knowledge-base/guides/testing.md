@@ -29,8 +29,8 @@ Classify a change to the suite before editing: [change risk](change-risk.md).
   assembly, and its per-test timeout cancellation needs the runner's own execution model.
 - `IsTestingPlatformApplication=false` keeps the suite on the VSTest path — `dotnet test`, TRX and coverlet,
   and the CI matrix (`dotnet test tests/<Project>.Tests -c Release`, one job per project, fanned into the
-  `verify` aggregator) are unchanged.
-- The build carries `NoWarn` for three v3 analyzer advisories the mechanical migration must not rewrite:
+  `verify` aggregator).
+- The build carries `NoWarn` for three v3 analyzer advisories:
   xUnit1051 (tests calling product methods that take a `CancellationToken` without forwarding
   `TestContext.Current.CancellationToken`), xUnit1069 (every Timeout-stamped test that does not reference the
   same token — the stamp is mechanical, and the timeout fires and fails the test with or without the
@@ -56,7 +56,7 @@ rules:
 - Every `[Fact]`/`[Theory]` carries `Timeout = TestTimeouts.DefaultMs`; the ceiling is uniform by design.
 - A legitimately longer test gets a *named* `TestTimeouts` policy constant, never an ad-hoc literal —
   `Timeout = 5000` is a violation and `TestTimeoutGuardTests` fails on it.
-- 120 s is ~2.85× the slowest observed test (~42 s, measured post-migration), so it cannot cause false failures;
+- 120 s is ~2.85× the slowest observed test (~42 s), so it cannot cause false failures;
   re-measure only if the suite's slowest legitimate test grows, sanity-checked against the measured durations
   ([load-verify.sh](../../scripts/tests/load-verify.sh) and the TRX records).
 
@@ -64,11 +64,11 @@ The stamped shape:
 
 ```csharp
 [Fact(Timeout = TestTimeouts.DefaultMs)]
-public void A_Loud_Webhook_Without_Auth_Is_Rejected() { /* body unchanged */ }
+public void A_Loud_Webhook_Without_Auth_Is_Rejected() { /* test body */ }
 
 [Theory(Timeout = TestTimeouts.DefaultMs)]
 [InlineData(1)]
-public void Malformed_Frame_Is_Dropped(int kind) { /* body unchanged */ }
+public void Malformed_Frame_Is_Dropped(int kind) { /* test body */ }
 ```
 
 ### The inner outcome waits
@@ -86,11 +86,15 @@ waits for a produced value; the condition is the outcome ("the relay is ready", 
 budget only bounds how long a real defect may take to surface. The two slack numbers stay apart on purpose:
 raising `LoadFloor` is not unconditionally safe — a `SettleAsync` window that a product/test TTL bounds from
 above breaks once the floor pushes the window past that TTL — so `StallClass` rides only the budgets that span
-stalled continuations, today the redial pacing family: `RedialGap(rung)`, the ceiling a wall-clock gap between
-two failed redial attempts carries (the rung × the 1 s step + the stall class + the floor), and
-`RedialSeries(attempts)`, the span of a series of failed attempts — the sum of those gaps, each wait carrying
-the shape of `RedialGap`, so the wait outlasts every gap it lets through. A timing flake is fixed at its cause
-(a call-site budget, a liveness knob, a collection lane), never by raising the floor.
+stalled continuations. Today they are the redial pacing family — `RedialGap(rung)`, the ceiling a wall-clock
+gap between two failed redial attempts carries (the rung × the 1 s step + the stall class + the floor), and
+`RedialSeries(attempts)`, the span of a series of failed attempts: the sum of those gaps, each wait carrying
+the shape of `RedialGap`, so the wait outlasts every gap it lets through — and the general shape
+`BeatWithStall(beats)`: beats × the 20 ms sampling beat + the stall class + the floor, the ceiling a wall-clock
+window spanning stalled thread-pool continuations carries, its beat part `Beat`'s generic fallback (the product
+work the window waits for), the stall class the slack a full-suite storm imposes on the continuations bracketing
+it. A timing flake is fixed at its cause (a call-site budget, a liveness knob, a collection lane), never by
+raising the floor.
 
 A budget's margin carries the storm's measured stall class, and a test's cancellation token outlasts every wait
 below it — a loaded box must not cancel a test mid-chain. The wait stays outcome-based in all of it: a fixed
@@ -141,7 +145,7 @@ structural guard (`EngineSessionCollectionTests` recomputes each class's lane fr
 - **no collection** — a class that neither shares a static nor runs a session.
 
 Three rules keep the lanes honest: a collection NAME with no other members does not serialize anything (a lane
-member left behind in a retired name runs in parallel with the very swappers it was meant to serialize), a
+member left behind in a collection name no other class uses runs in parallel with the very swappers it was meant to serialize), a
 class that swaps a static it does not own belongs in the lane that serializes the swappers, and **a class whose
 engine WRITES lines another class's test asserts on belongs in the lane that serializes the reader** — the
 guard's static-state signals see USE, not EMISSION, so an emitter left in `engine-session` runs in parallel with
@@ -355,7 +359,7 @@ end state — the end state is load-invariance, the gate green without attributi
 
 | Class | How it presents | Fix shape |
 |---|---|---|
-| Storm-stalled thread-pool continuation | The product timer/continuation a wait polls (rekey ok, close wait, register-timeout conversion, redial ladder, heartbeat/cadence loop, drain continuation) stalls in the 16–26 s class and holds the outcome past a tight budget; the cts fires mid-chain and the failure reads as a timeout/OCE, not the assertion. A per-attempt window narrower than the storm's delivery latency consumes the outcome in the NEXT attempt (index mismatch) and silently drops it. The same narrow per-attempt window can cut a stalled real exchange mid-chain instead: the walk falls through to the next provider, whose healthy outcome wins the assertion, so the failure reads as an answer-content mismatch, not a timeout — while the product's own transition stays correct (test timing, not a product race). | Budgets carry the stall class with margin; the cts outlasts every wait; waits stay outcome-based; per-attempt windows wider than the delivery-latency class; a marker accepted from ANY attempt (a marker surfacing IS the claim). Sequential work whose server-side span would sum storm-stalled latencies runs concurrently (`Task.WhenAll`). |
+| Storm-stalled thread-pool continuation | The product timer/continuation a wait polls (rekey ok, close wait, register-timeout conversion, redial ladder, heartbeat/cadence loop, drain continuation, an unattended multi-stage pipeline of pure thread-pool stages) stalls in the 16–26 s class and holds the outcome past a tight budget; the cts fires mid-chain and the failure reads as a timeout/OCE, not the assertion. A one-shot output read catches a pre-delivery state because the storm stalled the delivery continuation between two output lines — the failure reads as the missing line, not a timeout. A per-attempt window narrower than the storm's delivery latency consumes the outcome in the NEXT attempt (index mismatch) and silently drops it. The same narrow per-attempt window can cut a stalled real exchange mid-chain instead: the walk falls through to the next provider, whose healthy outcome wins the assertion, so the failure reads as an answer-content mismatch, not a timeout — while the product's own transition stays correct (test timing, not a product race). | Budgets carry the stall class with margin; the cts outlasts every wait; waits stay outcome-based; per-attempt windows wider than the delivery-latency class; a marker accepted from ANY attempt (a marker surfacing IS the claim). Sequential work whose server-side span would sum storm-stalled latencies runs concurrently (`Task.WhenAll`). |
 | Process-wide statics across parallel classes | Foreign lines leak into an AppLog-ring diff window or the stderr mirror; the 500-line ring rolls a line out before the wait's first poll; a concurrent `ConfigPaths` override swap races a state-file read (`DirectoryNotFoundException`); an unobserved-task spin ends on a foreign fault. | The `engine-shared` lane serializes every class touching the static; T0 `AppLog.Last()` capture OR'd into the ring diff; marker-filtered spin; stderr-mirror filter; search scoped to a baseline taken AT the event. |
 | Ephemeral-port reserve→bind race | The OS-assigned port is taken between the TCP reservation and the UDP bind (or an `HttpListener` bind): "Address already in use" under parallel sockets. | Bounded re-reservation retry (a fresh port per collision, capped so a genuinely exhausted range cannot loop); the original error shape still surfaces after the bound. |
 | Kernel UDP tail-drop | Both directions share the server's one UDP socket buffer (~213 KB ≈ 130 datagrams); a loaded run starves the read loops and the kernel silently tail-drops the excess inside tolerance; open-loop pacing pushes into a ~3-frame buffer; a quiet-wall-clock drain misses late frames behind a lagging writer. The server's rekey admission budget (sized for the production 5-min cadence) refuses a deliberate fast-cadence rekey. | Closed-loop pacing riding the relayed counter; lag tolerance sized to the kernel buffer (worst-case pile-up < buffer); exhaustive drain (no wall-clock quiet assumption); the `floodGuard` fixture seam sizes the admission budget to the test's cadence (every assertion stands; the budget has its own dedicated tests). |
@@ -375,4 +379,4 @@ bash scripts/tests/load-verify.sh               # the timing families under busy
 bash scripts/tests/storm-verify.sh              # the whole project under storm load (busy-loop burners + full-suite parallelism)
 ```
 
-The CI matrix is unchanged: one job per test project, fanned into the `verify` aggregator.
+The CI matrix runs one job per test project, fanned into the `verify` aggregator.

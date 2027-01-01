@@ -4,7 +4,7 @@ title: Android test device — emulator or real phone
 description: Set up an Android emulator (AVD) or connect a real phone over USB / wireless adb, build and install the idnet APK, join it to a test mesh without a camera, and verify/diagnose the tunnel from the command line.
 tags: [android, testing, guide, adb, emulator]
 status: stable
-generated: { by: agent/128-qwen4-35b-a3b, at: 2026-12-27T06:12:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2027-01-01T21:06:25+05:00 }
 ---
 
 # Android test device — emulator or real phone
@@ -19,7 +19,7 @@ same state — `adb devices` lists the device, the APK is installed, the device 
 | Setup cost | SDK + system image (~2 GB), hardware acceleration | Developer options + USB driver (Windows) |
 | Network | NAT behind the host (`10.0.2.2` = host loopback) | Its own Wi-Fi/LTE — the real thing |
 | Good for | UI flows, join/import, connect/disconnect, DNS modes, regressions, CI-like loops | Handover, battery/Doze, OEM quirks, UDP loss on real networks |
-| Known quirk | Some API 35/36 images race netd on a fresh tunnel interface — the "dead-on-arrival" path in [android-client.md](../clients/android-client.md#in-session-auto-reconnect) was found exactly here | OEMs (Xiaomi, Huawei, Samsung) add extra install/debug toggles and kill background services |
+| Known quirk | Some API 35/36 images race netd on a fresh tunnel interface — the "dead-on-arrival" path in [android-client.md](../clients/android-client.md#in-session-auto-reconnect) | OEMs (Xiaomi, Huawei, Samsung) add extra install/debug toggles and kill background services |
 
 ## 1. Toolchain (once per dev machine)
 
@@ -202,7 +202,7 @@ lands the app's Connection page showing *"profile '<name>' imported — press Co
 failure). Only the join *fetch* goes through the forward; the tunnel itself connects to the address stored in the
 config (hostnames are resolved by the Engine at connect time). Alternatives: open the SPA's **import modal** with the
 same `…/config` URL or the raw config JSON from the join page's "Download config" (paste into the textarea); or paste
-the link there directly. A burned or expired link is gone — mint a new device.
+the link there directly. A burned or expired link cannot be reused — mint a new device.
 
 Then flip **Connect** on the Connection page (accept the tunnel consent dialog unless pre-granted).
 
@@ -253,8 +253,8 @@ scripts/android-shell-soak.sh --check-log FILE    # offline re-run of the detect
 ```
 
 - It interleaves random UI-churn families (focus-walks, taps, navigations, Routing saves, rotations, recreates, fg/bg flips; pin one with `SOAK_FORCE_FAMILY=<family>`) while watching logcat and tracking pid deaths. Exit 0 = clean; 1 = abort hits or process deaths, each listed. Settings it touches are restored on exit.
-- Detector pattern: `JNI DETECTED ERROR|A/libc.*abort|Fatal signal 6|FATAL EXCEPTION`. For the interceptor race specifically also grep captures for `accessed deleted Global`, `attempt to use stale Global` and `attempt to remove stale Global` — all fired on pool threads (`ThreadPoolForeg`) pre-fix.
-- **Recreate trick**: font-scale changes stay undeclared in the shell's `ConfigurationChanges` (everything else churn-related is declared), so `adb shell settings put system font_scale <alt>` forces a real Activity recreation — back-to-back toggles *without* settle delays were the pre-fix killer sequence (the discriminator bisect used exactly this).
+- Detector pattern: `JNI DETECTED ERROR|A/libc.*abort|Fatal signal 6|FATAL EXCEPTION`. For the interceptor race specifically also grep captures for `accessed deleted Global`, `attempt to use stale Global` and `attempt to remove stale Global` — pooled on pool threads (`ThreadPoolForeg`).
+- **Recreate trick**: font-scale changes stay undeclared in the shell's `ConfigurationChanges` (everything else churn-related is declared), so `adb shell settings put system font_scale <alt>` forces a real Activity recreation — back-to-back toggles *without* settle delays are a known killer sequence.
 - Idle/screen-off gaps between rounds matter: one crash shape only fired at idle or during Doze.
 - Teardown/session markers under tag `idnet-ui`: every recreation logs `shell destroy:` once and `bridge close-all drained=N remaining-sessions=0`; `bridge session open` / `bridge session closed` counts must stay balanced, with zero frames delivered to a dead view.
 

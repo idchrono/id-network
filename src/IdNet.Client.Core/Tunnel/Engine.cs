@@ -474,6 +474,23 @@ public sealed class Engine
     internal static Func<FlowKey, string?>? FlowAppHookFor(ConnectParams p, IClientPlatform platform) =>
         p.RulesApply && platform is IAppFlowIdentities a ? a.AppFor : null;
 
+    /// <summary>Issue #662: the one sentence naming the inert-app-rows posture — a platform whose
+    /// <see cref="IClientPlatform.AppLocalUnsupported"/> is set cannot steer an app's OWN connections under the
+    /// "this device" target (per-app pinning fires only inside the mesh walk, and nothing routes an app's flows into
+    /// the LOCAL base), so an <c>app → node</c> row steers only what a domain or ip rule already carves into the
+    /// tunnel. BOTH surfaces speak it verbatim: the session pump's connect-time Warn and GET /api/routing's
+    /// <c>appRowsInertReason</c> (through <c>DesktopApp.AppRowsInertReason</c>). The platform name rides the seam
+    /// (<see cref="IClientPlatform.Name"/>), so the wording stays honest if another platform adopts the same gate.</summary>
+    internal static string AppRowsInertSentence(string platformName) =>
+        $"under the \"this device\" target on {platformName}, an app → node row steers only traffic a domain or ip rule already routes into the tunnel — the app's own connections leave direct until app mode is verified";
+
+    /// <summary>Issue #662: whether the compiled table carries at least one ENABLED <c>app → gateway</c> row — the
+    /// rows the LOCAL base cannot steer on a platform without app mode. A disabled row is no row (the per-row switch
+    /// replaced the group switches, plan one-routing-table #283); an <c>app → local</c> row is refused at save on such
+    /// a platform, so gateway rows are the whole answer.</summary>
+    internal static bool HasEnabledAppGatewayRow(RoutePolicy? policy) =>
+        policy?.Rows.Any(r => r.Enabled && r.Kind == RouteMatchKind.App && r.Action == RouteActionKind.Gateway) == true;
+
     /// <summary>The data-plane transport actually in use by the live session ("udp" | "tcp", plan tcp-data-transport);
     /// null while idle. Differs from <see cref="RequestedTransport"/> exactly when TCP fell back to UDP.</summary>
     public string? ActiveTransport => _ctx.Session is not null ? (_ctx.Session.Node.ActiveTransport == DataTransport.Tcp ? "tcp" : "udp") : null;

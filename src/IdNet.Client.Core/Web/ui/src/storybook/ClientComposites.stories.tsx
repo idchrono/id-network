@@ -66,6 +66,16 @@ const SLOTS_ROWS = Array.from({ length: 16 }, (_, i) => ({
 // Spec #370: the slot-capable platform patch — the composite's Linux host answers the 15-slot ceiling (Rt.AppSlots 16
 // − the reserved slot 0) with per-app exit nodes on; hosts without the mechanism keep STATE.platform as it is.
 const SLOTS_PLATFORM = { ...STATE.platform, appExitNodes: true, appExitNodeSlots: 15 };
+// Issue #662 — the inert-app-rows posture: a macOS-shaped host (appLocal false) whose table runs the "this device"
+// default with an enabled app→gateway row (no block rows — the store's law keeps that posture legal). GET /api/routing
+// answers `appRowsInertReason` and the page shows its one dim line (#routing-app-inert) under the policy strip.
+const APP_INERT_ROWS = [
+  { id: "a1", kind: "ip", match: "192.168.1.0/24", action: "local", nodeId: null, enabled: true },
+  { id: "a3", kind: "domain", match: "mail\\.", action: "gateway", nodeId: "gw1", enabled: true },
+  { id: "a5", kind: "app", match: "ru.keepcoder.Telegram", action: "gateway", nodeId: "gw1", enabled: true },
+] as const;
+const APP_INERT_PLATFORM = { ...STATE.platform, name: "macOS", appLocal: false, appLocalReason: "this device for app groups on macOS is awaiting verification on macOS 26" };
+const APP_INERT_REASON = `under the "this device" target on macOS, an app → node row steers only traffic a domain or ip rule already routes into the tunnel — the app's own connections leave direct until app mode is verified`;
 const OFFER: UpdateResponse = { state: "update-available", version: "2026.10.26-9f8e7d", latestVersion: "2026.10.26-9f8e7d", autoUpdate: false, source: "https://github.com/idchrono/id-network/releases/latest/download/" };
 // The UpdatePanel states (plan #183): every variant renders the same composite with a different /api/update fixture.
 const UP_TO_DATE: UpdateResponse = { state: "up-to-date", version: "2026.10.20-1a2b3c", latestVersion: "2026.10.20-1a2b3c", autoUpdate: false, source: "https://github.com/idchrono/id-network/releases/latest/download/" };
@@ -165,8 +175,9 @@ function rolePatch(role: Role): Partial<StateFrame> {
     : { exitNode: true, exitNat: { ok: false, reason: "iptables -t nat -A IDNET failed: Permission denied — the exit role needs root" } };
 }
 
-function makeStore(page: "connection" | "routing" | "devices" | "diagnostics", role: Role = "off", stPatch: Partial<StateFrame> = {}, diagSub?: DiagSub, table: "full" | "empty" | "slots" = "full"): ClientStore {
-  const rows = table === "empty" ? [] : (table === "slots" ? SLOTS_ROWS : TABLE_ROWS).map((r, i) => ({ uid: `u${i}`, ...r }));
+function makeStore(page: "connection" | "routing" | "devices" | "diagnostics", role: Role = "off", stPatch: Partial<StateFrame> = {}, diagSub?: DiagSub, table: "full" | "empty" | "slots" | "appInert" = "full"): ClientStore {
+  const appInert = table === "appInert"; // issue #662: the inert-app-rows posture — the "this device" default + the reason on the store
+  const rows = (table === "empty" ? [] : table === "slots" ? SLOTS_ROWS : appInert ? APP_INERT_ROWS : TABLE_ROWS).map((r, i) => ({ uid: `u${i}`, ...r }));
   return createStore(reducer, {
     ...initStore(),
     page,
@@ -176,13 +187,14 @@ function makeStore(page: "connection" | "routing" | "devices" | "diagnostics", r
     // plan one-routing-table #283: the composite renders the table with the fixture rows — saved, no draft; the strip's
     // Refused tile reads the same stats refusal counter (stats drops.refusedFilter) the block rows drive.
     rules: rows,
-    exitSaved: { rules: rows, default: "" },
-    exitDefault: "",
+    exitSaved: { rules: rows, default: appInert ? "local" : "" },
+    exitDefault: appInert ? "local" : "",
+    appRowsInertReason: appInert ? APP_INERT_REASON : null,
     stats: { rxBps: 120_000, txBps: 15_000, session: { uptimeSec: 3600, rxBytes: 9e8, txBytes: 8e7, rxPackets: 1e6, txPackets: 9e5 }, cumulative: { drops: { refusedFilter: 486 } } },
   });
 }
 
-function Providers({ page, update = OFFER, role = "off", st: stPatch = {}, diagSub, table = "full", children }: { page: Parameters<typeof makeStore>[0]; update?: UpdateResponse | typeof PENDING; role?: Role; st?: Partial<StateFrame>; diagSub?: DiagSub; table?: "full" | "empty" | "slots"; children: ReactNode }) {
+function Providers({ page, update = OFFER, role = "off", st: stPatch = {}, diagSub, table = "full", children }: { page: Parameters<typeof makeStore>[0]; update?: UpdateResponse | typeof PENDING; role?: Role; st?: Partial<StateFrame>; diagSub?: DiagSub; table?: "full" | "empty" | "slots" | "appInert"; children: ReactNode }) {
   const store = makeStore(page, role, stPatch, diagSub, table);
   const api = async (path: string) => {
     const key = path.split("?")[0];
@@ -279,6 +291,9 @@ const SLOTS_IDLE: Partial<StateFrame> = { state: "idle", status: "disconnected",
 const SLOTS_OVERFLOW: Partial<StateFrame> = { platform: SLOTS_PLATFORM, appSlotOverflow: ["node-16"] };
 export const RulesSlotBand: Story = { name: "Traffic — slot advisory (idle, draft over the ceiling)", render: () => <Providers page="routing" table="slots" st={SLOTS_IDLE}><RoutingPage hidden={false} /></Providers> };
 export const RulesSlotOverflow: Story = { name: "Traffic — live slot overflow (banner + row marker)", render: () => <Providers page="routing" table="slots" st={SLOTS_OVERFLOW}><RoutingPage hidden={false} /></Providers> };
+// Issue #662 — the app-rows-inert hint: the macOS-shaped host under the "this device" default with an enabled app
+// row carries GET /api/routing's `appRowsInertReason`; the page shows it as its one dim line (#routing-app-inert).
+export const RulesAppRowsInert: Story = { name: "Traffic — app rows inert under this device (macOS)", render: () => <Providers page="routing" table="appInert" st={{ platform: APP_INERT_PLATFORM }}><RoutingPage hidden={false} /></Providers> };
 export const PeerTable: Story = { render: () => <Providers page="devices"><DevicesPage hidden={false} /></Providers> };
 export const DiagnosticLayer: Story = { render: () => <Providers page="diagnostics"><DiagnosticsPage hidden={false} /></Providers> };
 // Spec #337: the Network settings card under the Checklist — the default frame is CONNECTED (the button disabled with the
