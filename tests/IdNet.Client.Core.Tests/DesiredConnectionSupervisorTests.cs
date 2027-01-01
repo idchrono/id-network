@@ -384,7 +384,7 @@ public sealed class DesiredConnectionSupervisorTests
 
         var p = fx.AddDeadProfile("storm", FreeLoopbackPort());
         Assert.Null(fx.App.RequestConnect(p)); // the first attempt is the user's — the supervisor only paces from the failure on
-        await Wait.UntilAsync(() => steps.Count >= 6, TimingBudget.Beat(1000)); // six scheduled steps ⇒ five supervisor attempts have already fired
+        await Wait.UntilAsync(() => steps.Count >= 10, TimingBudget.Beat(1000)); // ten scheduled steps ⇒ nine supervisor attempts have already fired
 
         lock (steps)
         {
@@ -400,16 +400,21 @@ public sealed class DesiredConnectionSupervisorTests
             // Growth is measured where it dwarfs the jitter. Every gap carries a whole connect attempt (TUN recreate + the
             // refused dial) on top of its wait, and under a loaded CI runner that attempt varies by more than the 100 ms step
             // between neighbouring waits — comparing each gap with the previous one failed a release gate once (the gap before
-            // attempt 4, 302 ms, trailed a predecessor whose attempt ran long). The last two gaps are armed 600 ms longer than
-            // the first two; a pacer that waits a fixed delay whatever the step (constant gaps) still fails this by far.
+            // attempt 4, 302 ms, trailed a predecessor whose attempt ran long), and a full-suite storm flattened this very
+            // differential once too: the early gaps' attempts inflated ~520 ms and the first two gaps read 828 ms against the
+            // last two's 904 ms (#663's gate run, the #686 hardening). So the growth window is widened past the observed
+            // stall class: the last two gaps (armed 800 + 900 ms) must exceed the first two (armed 100 + 200 ms) by at least
+            // 300 ms of the designed 1400 ms — the widened window tolerates ~1.1 s of adverse attempt-duration jitter, ~2×
+            // the observed class, while a pacer that waits a fixed delay whatever the step (constant gaps) reads ~0 and
+            // still fails this by far.
             var firstTwo = steps[2].At - steps[0].At; // armed 100 + 200 ms
-            var lastTwo = steps[5].At - steps[3].At;  // armed 400 + 500 ms
+            var lastTwo = steps[9].At - steps[7].At;  // armed 800 + 900 ms
             Assert.True(lastTwo - firstTwo >= TimeSpan.FromMilliseconds(300),
                 $"the backoff did not grow across the sequence: the first two gaps took {firstTwo.TotalMilliseconds:F0} ms, the last two {lastTwo.TotalMilliseconds:F0} ms");
         }
 
-        Assert.True(fx.Platform.TunCreations >= 6, $"expected the user's attempt plus five supervisor attempts to have run the connect path, saw {fx.Platform.TunCreations}");
-        Assert.True(Volatile.Read(ref transientFailures) >= 5);
+        Assert.True(fx.Platform.TunCreations >= 10, $"expected the user's attempt plus nine supervisor attempts to have run the connect path, saw {fx.Platform.TunCreations}");
+        Assert.True(Volatile.Read(ref transientFailures) >= 9);
     }
 
     /// <summary>#339 AC: intent still wins over backoff — a user Connect press during a growing backoff sequence restarts the pacing at
