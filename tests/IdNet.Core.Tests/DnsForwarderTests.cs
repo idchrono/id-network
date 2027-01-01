@@ -121,7 +121,13 @@ public class DnsForwarderTests
         using var server = new FakePlainDnsServer();
         server.UdpAct = (_, _) => DnsWire.BuildResponse(1, "example.com", DnsWire.TypeA, DnsWire.RcodeNoError, true, 60, IPAddress.Parse("192.0.2.41"));
         var clock = new FakeClock();
-        var (fwd, doh) = MakeMixed(server, clock);
+        // Issue #718: the storm-stalled-continuation class's per-attempt-window shape, the same one #702 hardened the
+        // half-open probe against — the old 250 ms window was narrower than the storm's delivery-latency class, so
+        // under a loaded runner the plain answer (192.0.2.41) could be cut mid-exchange, the walk fell through to DoH,
+        // and 192.0.2.99 won the assertion. The window is not this test's subject — the plain slot's PRIORITY is — so
+        // the stall-class-scaled window keeps the subject intact (the assertions below still demand the plain answer
+        // win and DoH stay idle) while delivery can no longer be cut under load.
+        var (fwd, doh) = MakeMixed(server, clock, plainTimeout: TimingBudget.StallClass + TimingBudget.LoadFloor);
         using (fwd)
         {
             Answer(doh, "192.0.2.99"); // would answer too — must not be dialed
