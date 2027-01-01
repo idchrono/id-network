@@ -79,6 +79,7 @@ function routingSettingsFrom(data: RoutingResponse): RoutingSettings {
     transport: data.transport === "tcp" ? "tcp" : "udp", // plan tcp-data-transport: an unknown value reads as udp, like routing.json itself
     leakGuard: data.leakGuard === true, // issue #490: the opt-in — GET always carries it; only true is ever stored
     appBlockReason: typeof data.appBlockReason === "string" && data.appBlockReason ? data.appBlockReason : null, // plan refuse-app-block-on-linux #285: the block gate's reason, read-only — absent / empty reads as "accepted", like the server's null
+    appRowsInertReason: typeof data.appRowsInertReason === "string" && data.appRowsInertReason ? data.appRowsInertReason : null, // issue #662: the inert-app-rows posture reason, read-only — absent / empty reads as "not applicable", like the server's null
     exitDefault: data.default || "", // plan one-routing-table #283: the table's Default — absent / null reads as auto
     rules: normalizeRules(rules), // a foreign-shaped file still renders with local rows leading, the law the editor keeps
   };

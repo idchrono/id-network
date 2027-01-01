@@ -48,6 +48,7 @@ export interface Store {
   // through this device's detected resolver); there is no stored choice to mirror and no display left for it.
   // #353: observeDns is gone — the capture flag retired; observation rides domain-row presence only.
   appBlockReason: string | null; // plan refuse-app-block-on-linux #285: why an `app → block` row is refused HERE (server truth, never PUT) — the rules editor disables the action with it as the hint; null = accepted
+  appRowsInertReason: string | null; // issue #662: why an `app → node` row steers nothing of the app's OWN traffic under the "this device" target on a platform without app mode (server truth, never PUT) — the Traffic page shows it as its one dim hint line; null = not applicable
   transport: Transport; // the Connection page's UDP | TCP selector (plan tcp-data-transport) — a pre-feature file reads as udp
   leakGuard: boolean; // issue #490: the leak-guard opt-in (routing.json) — off by default, arms at the next connect when on
   exitDefault: string; // the table's Default ("" = auto): the Connection page's picker and the table toolbar write the same slot
@@ -185,6 +186,7 @@ export function initStore(): Store {
     // #352: no dnsMode/dnsProviders/systemDns — DNS egress is fixed, there is nothing to mirror from GET /api/routing.
     // #353: no observeDns either — the capture flag is retired; observation rides domain-row presence only.
     appBlockReason: null, // plan refuse-app-block-on-linux #285: nothing refused until GET /api/routing says otherwise
+    appRowsInertReason: null, // issue #662: nothing to say until GET /api/routing carries a reason
     transport: "udp", // udp is the historical data plane — the default until /api/routing says otherwise
     leakGuard: false, // issue #490: off by default — the absent routing.json key; the toggle arms it at the next connect
     exitDefault: "", // auto until routing.json names a Default
@@ -207,6 +209,8 @@ export type RoutingSettings = Pick<Store, "transport" | "exitDefault" | "rules" 
   // plan refuse-app-block-on-linux #285: the host's block gate reason — optional for the same hand-built-snapshot
   // reason (snapshots built by hand may leave it out), an absent key keeping the stored view.
   appBlockReason?: string | null;
+  // issue #662: the inert-app-rows posture reason — the same optional shape for the same reason.
+  appRowsInertReason?: string | null;
 };
 
 export type Action =

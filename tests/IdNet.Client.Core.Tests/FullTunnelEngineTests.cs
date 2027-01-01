@@ -705,6 +705,95 @@ public sealed class FullTunnelEngineTests
         finally { engine.Shutdown(); }
     }
 
+    // ---- issue #662: the inert app rows under "this device" ----------------------------------------------------------------
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task The_Inert_App_Rows_Reason_Reads_The_Sessions_Frozen_Target()
+    {
+        // Issue #662 AC2: the reason reads the session's FROZEN target — a session connected with "this device" keeps
+        // the reason while a saved Default moves to a node mid-session, and a session connected under a node target
+        // never carries it while the saved Default says "local" (the #347 pattern, the same reading LeakGuardQualifies uses).
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        using var app = new AppFixture(new ReflectingPlatform { AppLocalReason = "not yet" });
+        const string Sentence = "under the \"this device\" target on recording, an app → node row steers only traffic a domain or ip rule already routes into the tunnel — the app's own connections leave direct until app mode is verified";
+        Assert.Null(app.App.Routing.MergeRules([Row("a1", "app", "org.example.video", "gateway", "gw-eu")], setDefault: false, defaultRaw: null));
+
+        // Idle: the stored Default is the effective target — "this device" + the enabled app row → the reason stands.
+        Assert.Null(app.App.Routing.MergeRules(null, setDefault: true, defaultRaw: Gateway.Local));
+        Assert.Equal(Sentence, app.App.AppRowsInertReason());
+
+        // Connected with "this device" frozen …
+        var profile = app.AddProfile(fx);
+        Assert.Null(app.App.RequestConnect(profile));
+        await WaitUntilAsync(() => app.App.Engine.State == TunnelState.Connected, cts.Token, 15_000);
+        Assert.Equal(Gateway.Local, app.App.Engine.ConnectTarget);
+
+        // … a saved Default that moves to a node mid-session does NOT move the reason (the frozen target wins) …
+        Assert.Null(app.App.Routing.MergeRules(null, setDefault: true, defaultRaw: "gw-eu"));
+        Assert.Equal(Sentence, app.App.AppRowsInertReason());
+        await app.App.Engine.DisconnectAsync();
+
+        // … while idle the moved default reads back — "gw-eu" is no "this device", the reason goes away.
+        Assert.Null(app.App.AppRowsInertReason());
+
+        // A session connected under the NODE target never carries it while the saved Default says "this device".
+        Assert.Null(app.App.RequestConnect(profile));
+        await WaitUntilAsync(() => app.App.Engine.State == TunnelState.Connected, cts.Token, 15_000);
+        Assert.Equal("gw-eu", app.App.Engine.ConnectTarget);
+        Assert.Null(app.App.AppRowsInertReason());
+        Assert.Null(app.App.Routing.MergeRules(null, setDefault: true, defaultRaw: Gateway.Local)); // the saved default moves …
+        Assert.Null(app.App.AppRowsInertReason());                                                  // … the frozen node target keeps the reason away
+        await app.App.Engine.DisconnectAsync();
+    }
+
+    public enum AppRowsWarnCase { InertPosture, AppMode, NodeTarget, NoAppRows, UnsupportedFallback }
+
+    [Theory(Timeout = TestTimeouts.DefaultMs)]
+    [InlineData(AppRowsWarnCase.InertPosture)]      // LOCAL base + no app mode + an enabled app row: exactly ONE Warn
+    [InlineData(AppRowsWarnCase.AppMode)]           // app mode runs the TUN base — the apps' flows are reflected, nothing inert
+    [InlineData(AppRowsWarnCase.NodeTarget)]        // a node target: the tunnel carries the unmatched traffic — nothing inert
+    [InlineData(AppRowsWarnCase.NoAppRows)]         // no enabled app row: nothing to say
+    [InlineData(AppRowsWarnCase.UnsupportedFallback)] // the OS lacks per-destination routing: the base falls back to the tunnel — nothing inert
+    public async Task The_Local_Base_Logs_The_Inert_App_Rows_Once_And_No_Other_Posture_Does(AppRowsWarnCase which)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new ReflectingPlatform
+        {
+            AppLocalReason = which == AppRowsWarnCase.AppMode ? null : "not yet",
+            LocalExitReason = which == AppRowsWarnCase.UnsupportedFallback ? "VpnService routes are fixed at connect" : null,
+        };
+        var engine = NewEngine(platform, TempFile());
+        var rules = new List<RouteRule> { new("r1", true, RouteMatchKind.Domain, "^mail\\.", RouteActionKind.Gateway, "gw-mail") };
+        if (which != AppRowsWarnCase.NoAppRows)
+        {
+            rules.Add(new RouteRule("a1", true, RouteMatchKind.App, "org.example.video", RouteActionKind.Gateway, "gw-eu"));
+        }
+
+        engine.ExitRouting = new RoutePolicy(rules, which == AppRowsWarnCase.NodeTarget ? "gw-eu" : Gateway.Local);
+        var sentence = Engine.AppRowsInertSentence("recording");
+        var before = CountLog(sentence);
+        try
+        {
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding, appMode: which == AppRowsWarnCase.AppMode));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected, cts.Token, 15_000);
+
+            if (which == AppRowsWarnCase.InertPosture)
+            {
+                Assert.Equal(before + 1, CountLog(sentence)); // exactly one line …
+                Assert.Contains(AppLog.Entries(), e => e.Message.StartsWith(sentence, StringComparison.Ordinal)); // … the one sentence (platform + target named in it)
+            }
+            else
+            {
+                Assert.Equal(before, CountLog(sentence)); // no line under any other posture
+            }
+
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task App_Mode_Survives_A_Failed_Reflection_Install_Without_Wiring_The_Sink()
     {

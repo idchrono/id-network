@@ -246,6 +246,11 @@ export interface RoutingResponse {
   // cgroup v2 the kernel split names no flow) — null/absent = accepted. Read-only display: GET carries it, PUT never
   // sends it; the rules editor disables the block action for app rows with it as the hint.
   appBlockReason?: string | null;
+  // issue #662: why an `app → node` row steers nothing of the app's OWN traffic under the "this device" target on a
+  // platform without app mode (macOS until its relay is verified) — the row still steers whatever a domain or ip rule
+  // carves into the tunnel. null/absent = not applicable. Read-only display: GET carries it, PUT never sends it; the
+  // Traffic page renders it as its one dim hint line (#routing-app-inert).
+  appRowsInertReason?: string | null;
 }
 
 // Diagnostics ("doctor", plan diagnostics-doctor-page). POST /api/diag/run and GET /api/diag/last answer with a full
