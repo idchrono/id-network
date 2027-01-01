@@ -77,6 +77,14 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
     /// elevated desktop run is never the service.</summary>
     public bool IsServiceProcess => ServiceRuntime.IsServiceMode;
 
+    /// <summary>The service-process shape the self-update reads — the per-instance <see cref="ServiceModeOverride"/>
+    /// when a test set one, else the process-wide <see cref="ServiceRuntime.IsServiceMode"/> mark (set by the
+    /// --service dispatch). The mark is process-wide static state: a sibling test can flip it between the
+    /// self-update's read and the branch it decides (issue #677's race — the mark read back as not-service and a
+    /// service install answered the interactive branch), so a test's decision rides its own instance; production
+    /// never sets the override and always reads the mark.</summary>
+    private bool ServiceMode => ServiceModeOverride ?? ServiceRuntime.IsServiceMode;
+
     public ITun CreateTun()
     {
         // Fail with an actionable message BEFORE the P/Invoke layer does: elevation is a hard requirement for both
@@ -573,6 +581,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
     internal Func<string, bool>? RecoveryActionsRunner { get; set; } // one recovery self-ensure sc.exe command, given its argument string (production: the redirect-and-drain sc.exe spawn); tests record the arguments and answer true — the SCM is never touched from tests
     internal Func<int>? WriteAttempts { get; set; }                // the write attempt budget (production: WriteAttemptBudget — three; the failure-path tests drive 1 so they stay fast)
     internal Func<Task>? WriteRetryPause { get; set; }             // the pause between write attempts (production: ~1.5 s Task.Delay; tests: an already-completed task)
+    internal bool? ServiceModeOverride { get; set; }               // the service-process shape THIS instance's self-update reads (production: null → the process-wide ServiceRuntime.IsServiceMode mark; tests: the one mark their own instance decides on — issue #677, the static mark is process-wide state a parallel test can flip mid-decision)
 
     /// <summary>The write attempt budget (plan windows-service-self-update-restart): the rename-aside + copy unit retries up to three attempts before the failure is reported — the incident's transient "cannot write" (an AV sharing violation on a fresh image) outlived one press but not the seconds of a manual retry, and a bounded retry turns exactly that into a successful update.</summary>
     private const int WriteAttemptBudget = 3; // ≤3 attempts per the plan; the final failure still answers the unchanged CannotWriteError text
@@ -604,9 +613,9 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
         // #319 follow-up: the protected InstallDirSddl belongs to the INSTALLED SERVICE's directory only. For the
         // interactive (non-service) client `target` sits in the user's own folder (e.g. Downloads) and the protected
         // DACL would strip the owner's inherited write ACE — the copy below would fail and non-service auto-update
-        // would break. Gate on the service-process shape (IsServiceProcess — the same mark the restart plan below
+        // would break. Gate on the service-process shape (ServiceMode — the same mark the restart plan below
         // already reads): a non-service self-update touches no ACL at all.
-        var serviceInstallDir = IsServiceProcess ? Path.GetDirectoryName(target)! : null; // the dir holding the running image, for the service only
+        var serviceInstallDir = ServiceMode ? Path.GetDirectoryName(target)! : null; // the dir holding the running image, for the service only
         for (var attempt = 1; ; attempt++)
         {
             try
@@ -656,14 +665,14 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
         }
 
         AppLog.Info($"self-update installed at {target}");
-        AppLog.Debug($"self-update: planning the restart (service mode = {ServiceRuntime.IsServiceMode})"); // the live 05:54 press stalled silently somewhere between this line and the self-stop — every step of the gap must announce itself
+        AppLog.Debug($"self-update: planning the restart (service mode = {ServiceMode})"); // the live 05:54 press stalled silently somewhere between this line and the self-stop — every step of the gap must announce itself
         // The restart-plan decision: a service process KNOWS it is the service (ServiceRuntime.IsServiceMode, set by
         // the --service dispatch) — its answer wins outright and the restart takes the SCM self-stop branch. The
         // `sc.exe` probe stays for interactive runs only: its child spawn can fail under AV pressure at the worst
         // moment and read as "not running" (the 2026-10-18 press: a running service was sent down the interactive
         // branch, whose console-less ctrlc "exit" turned out to be a silent no-op — the process stayed alive and the
         // restart never happened).
-        var plan = PlanSelfRestart(target, SelfInstall.OwnArguments(), ServiceRuntime.IsServiceMode || (ServiceRunningProbe ?? IsClientWinServiceRunning)());
+        var plan = PlanSelfRestart(target, SelfInstall.OwnArguments(), ServiceMode || (ServiceRunningProbe ?? IsClientWinServiceRunning)());
         return (RestartRunner ?? RunRestartPlan)(plan); // the old instance exits itself as part of this — nothing must follow a successful call
     }
 

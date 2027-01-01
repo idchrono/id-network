@@ -2,10 +2,12 @@ namespace IdNet.Tests;
 
 /// <summary>Spec #617: the budget policy every timing wait rides — one <see cref="Wait"/> helper, and every
 /// ceiling a RATIO of a product interval (the mirrored constants below, each naming the product member it
-/// mirrors) plus the measured load floor — never an ad-hoc literal at the call site. The ~28 private
+/// mirrors) plus the measured load floor — and, where a window spans two thread-pool-driven events, the
+/// measured stall class — never an ad-hoc literal at the call site. The ~28 private
 /// WaitUntilAsync copies with their divergent magic budgets (5/8/10/12/15/20/45 s) are what this replaces:
-/// a budget now says WHAT it is a multiple of, and <see cref="LoadFloor"/> is the one number tuned by
-/// measurement (scripts/tests/load-verify.sh) instead of per test.</summary>
+/// a budget now says WHAT it is a multiple of, and <see cref="LoadFloor"/> and <see cref="StallClass"/> are
+/// the numbers tuned by measurement (scripts/tests/load-verify.sh and #628's full-suite stall measurement)
+/// instead of per test.</summary>
 internal readonly record struct TimingBudget
 {
     // ---- The product intervals the budgets are ratios of ----------------------------------------------
@@ -28,14 +30,29 @@ internal readonly record struct TimingBudget
     /// <summary>Mirrors <c>CoordinationServer</c>'s production presence timeout (null default → 45 s).</summary>
     internal static readonly TimeSpan PresenceTimeout = TimeSpan.FromSeconds(45);
 
-    /// <summary>The worst-case runner stall every ceiling carries as slack — the one tuned number in the policy,
+    /// <summary>Mirrors the control redial ladder's series start (<c>ControlPlaneLink.RunAsync</c>: the backoff
+    /// starts at 1 s and every failed attempt doubles the wait, <c>NextLinkReconnectBackoff</c>) — the product
+    /// interval a redial pacing budget is a ratio of (issue #677).</summary>
+    internal static readonly TimeSpan RedialStep = TimeSpan.FromSeconds(1);
+
+    /// <summary>The worst-case runner stall every ceiling carries as slack — a tuned number in the policy,
     /// set from the stalls scripts/tests/load-verify.sh reports under busy-loop load (raise it if a family flakes
     /// under load; it only ever widens ceilings, never narrows them). Issue #628 measured a full-suite run's stalls
     /// but did NOT raise it: the widen is not unconditionally safe — a <see cref="Wait.SettleAsync"/> window that a
     /// product/test TTL bounds from above (IpDomainMapTests' floored-TTL settle, Beat(125) = 2.5 s + floor, must stay
-    /// under its 5 s floor) breaks once the floor pushes the window past that TTL. The #628 timing flakes were each
+    /// under its 5 s floor) breaks once the floor pushes the window past that TTL — which is why the measured
+    /// stall class lives in <see cref="StallClass"/> instead. The #628 timing flakes were each
     /// fixed at their cause (a call-site budget, a liveness knob, a collection lane) instead.</summary>
     public static TimeSpan LoadFloor { get; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>The thread-pool stall class a full-suite run imposes — the slack a wall-clock window spanning two
+    /// thread-pool-driven events carries, the way every ceiling carries <see cref="LoadFloor"/>. #628 measured the
+    /// class at 16–26 s under busy-loop load (the storm-stalled-continuation class in guides/testing.md); this is
+    /// its top, the worst of the measured class. Kept apart from <see cref="LoadFloor"/> on purpose: the floor's
+    /// widen is not unconditionally safe (a SettleAsync window a product/test TTL bounds from above breaks once the
+    /// floor pushes past that TTL), so the stall class rides only the budgets that span stalled continuations —
+    /// the redial pacing family (issue #677) among them.</summary>
+    public static TimeSpan StallClass { get; } = TimeSpan.FromSeconds(26);
 
     /// <summary>Four handshake retry windows plus the floor: covers the 10 s control-dial timeout, the redial
     /// ladder's first steps (1 s, 2 s, 4 s) and a stall — the shape of "the handshake/relay outcome landed".</summary>
@@ -59,7 +76,32 @@ internal readonly record struct TimingBudget
     /// while sourcing every number from one policy.</summary>
     public static TimingBudget Beat(int beats) => new(TimeSpan.FromMilliseconds(Wait.PollMs * (long)beats) + LoadFloor);
 
-    /// <summary>The ceiling every wait under this budget is bounded by (the product part plus the load floor).</summary>
+    /// <summary>The nth rung of the redial ladder plus the stall class plus the floor — the ceiling a wall-clock
+    /// gap between two failed redial attempts carries: the gap IS the armed rung, stretched by whatever stall the
+    /// runner's thread pool imposes on the continuations bracketing it (#628's measured class). The call site's
+    /// FLOOR (a fraction of the rung) stays the defect catch — a fixed shorter step (the storm's own one-second
+    /// pacing) reads below it; the ceiling only bounds how long a stalled run takes to surface (issue #677).</summary>
+    public static TimingBudget RedialGap(int rung) => new(rung * RedialStep + StallClass + LoadFloor);
+
+    /// <summary>The span of a redial series of <paramref name="attempts"/> failed attempts: every wait between
+    /// them — the ladder's rungs (2 s, 4 s, …), each carrying the stall class and the floor, the shape of
+    /// <see cref="RedialGap"/> — so the wait outlasts the sum of the gaps it lets through. The budget only bounds
+    /// how long a real defect takes to surface.</summary>
+    public static TimingBudget RedialSeries(int attempts)
+    {
+        var span = TimeSpan.Zero;
+        var rung = RedialStep;
+        for (var i = 1; i < attempts; i++)
+        {
+            rung *= 2; // the series starts at 1 s and every failed attempt doubles the wait (NextLinkReconnectBackoff)
+            span += rung + StallClass + LoadFloor;
+        }
+        return new(span);
+    }
+
+    /// <summary>The ceiling every wait under this budget is bounded by (the product part plus the measured
+    /// slack the factory adds — the load floor, and the stall class where the budget spans stalled
+    /// continuations).</summary>
     public TimeSpan Ceiling { get; }
 
     private TimingBudget(TimeSpan ceiling) => Ceiling = ceiling;
