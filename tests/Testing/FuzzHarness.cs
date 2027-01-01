@@ -71,12 +71,14 @@ internal sealed record FuzzSweepResult(string Target, IReadOnlyList<FuzzFailure>
 /// deterministic: the committed seed plus the case index fully determine the mutant, so a failure reproduces
 /// exactly from the seed alone. A crash is any exception type outside the target's documented contract
 /// (<see cref="FuzzCheck.Allows"/>, or a <see cref="FuzzInvariantViolation"/> the target's own assertions
-/// raise) or a hang beyond the per-case budget (<see cref="TimingBudget"/>-shaped, with the suite's 120 s
-/// <see cref="TestTimeouts"/> net as the outer backstop). A crash minimizes — remove/zero bytes until minimal
-/// — and the failing test carries the minimal input. The case count defaults to a budget that fits the suite
-/// gate and scales with the <see cref="CasesEnvVar"/> env var for a deeper extended sweep (out of the gate).
-/// Linked into the test project that owns the targets as a plain source (the tests/Testing shared-infrastructure
-/// pattern, #621) — never a compiled helper assembly.</summary>
+/// raise) or a hang the per-case budget's outcome classification reads: a delegate that STARTED and never
+/// finished is a hang, while a probe the storm's pool starvation queued (never started) gets the stall-class
+/// grace first (#719) — with the suite's 120 s <see cref="TestTimeouts"/> net as the outer backstop. A crash
+/// minimizes — remove/zero bytes until minimal — and the failing test carries the minimal input. The case
+/// count defaults to a budget that fits the suite gate and scales with the <see cref="CasesEnvVar"/> env var
+/// for a deeper extended sweep (out of the gate). Linked into the test project that owns the targets as a
+/// plain source (the tests/Testing shared-infrastructure pattern, #621) — never a compiled helper
+/// assembly.</summary>
 internal static class FuzzHarness
 {
     /// <summary>The default per-target case count: small enough that the whole sweep family stays well inside
@@ -93,10 +95,20 @@ internal static class FuzzHarness
     /// one seeded random mutant per case.</summary>
     internal const int ExhaustiveFamilyMaxBytes = 16;
 
+    /// <summary>The grace a probe whose delegate never STARTED within its per-case budget gets before the
+    /// classification may read it as a hang: <see cref="TimingBudget.StallClass"/> + <see cref="TimingBudget.LoadFloor"/>
+    /// — the measured stall class with the floor, the shape every stall-spanning ceiling carries. Issue #719:
+    /// under a full-suite storm the pool starves a probe's queued delegate for the 16–26 s stall class, and a
+    /// budget narrower than that class misread the stall as a hang (the shrink step then shrank a repro to an
+    /// empty byte string). The grace only ever widens the wait for a probe that never started; a probe whose
+    /// delegate starts within the budget takes none, so the fast pins stay fast.</summary>
+    private static readonly TimeSpan StallGrace = TimingBudget.StallClass + TimingBudget.LoadFloor;
+
     /// <summary>The per-case hang budget in polling beats: <see cref="TimingBudget.Beat"/> turns it into a
-    /// ceiling (beats × the 20 ms poll beat + the load floor). A target that outstays it is a hang-crash; the
-    /// hung task cannot be cancelled from here (the targets take CancellationToken.None) and leaks until the
-    /// process ends — the suite's 120 s net is the outer backstop either way.</summary>
+    /// ceiling (beats × the 20 ms poll beat + the load floor). A target that outstays it — once a never-started
+    /// probe has had its <see cref="StallGrace"/> (#719) — is a hang-crash; the hung task cannot be cancelled
+    /// from here (the targets take CancellationToken.None) and leaks until the process ends — the suite's
+    /// 120 s net is the outer backstop either way.</summary>
     private const int PerCaseBeats = 100;
 
     /// <summary>The minimized-input step budget cap: how many remove/zero probes one crash may spend before
@@ -267,10 +279,23 @@ internal static class FuzzHarness
     }
 
     /// <summary>One mutant through one check under the budget: null when in contract (clean, or the contract's
-    /// own allowed exception), otherwise the crash reason — the exception type + message, or the hang.</summary>
+    /// own allowed exception), otherwise the crash reason — the exception type + message, or the hang. The hang
+    /// verdict is outcome-based, not wall-clock (#719): a probe whose budget expires before its delegate has
+    /// even STARTED is the storm's pool starvation queuing it behind the suite's parallel load — it gets
+    /// <see cref="StallGrace"/> to start and answer before a stall may read as a hang, and is then classified
+    /// by its outcome. A delegate that started and did not finish IS a hang on the budget: once a pool thread
+    /// holds the check it runs to completion (the committed checks are pure parses or MemoryStream framings —
+    /// none awaits pending I/O), so the only probe that outstays the budget without the starvation shape is a
+    /// genuine hang.</summary>
     private static string? RunWithinBudget(FuzzCheck check, byte[] input, TimeSpan budget)
     {
-        var work = Task.Run(async () => await check.Run(input).ConfigureAwait(false));
+        var started = new TaskCompletionSource();
+        var work = Task.Run(async () =>
+        {
+            started.TrySetResult();
+            await check.Run(input).ConfigureAwait(false);
+        });
+
         try
         {
             work.Wait(budget); // Wait throws AggregateException on a faulted task — classified below, against the contract
@@ -280,9 +305,26 @@ internal static class FuzzHarness
             // the target threw; IsFaulted below decides whether it is in contract
         }
 
+        if (!work.IsCompleted && !started.Task.IsCompleted)
+        {
+            // The probe never started — pool-starved, not hung (the storm-stalled-continuation class, #719):
+            // give the queued delegate the stall class + floor to start and answer, so a stalled continuation
+            // is classified by its outcome instead of reading as a hang. A started delegate takes no grace.
+            try
+            {
+                work.Wait(StallGrace);
+            }
+            catch (AggregateException)
+            {
+                // the grace's own fault classifies below, against the contract
+            }
+        }
+
         if (!work.IsCompleted)
         {
-            return $"hang: {check.Entry} did not finish within {budget.TotalMilliseconds:F0} ms";
+            return started.Task.IsCompleted
+                ? $"hang: {check.Entry} did not finish within {budget.TotalMilliseconds:F0} ms"
+                : $"hang: {check.Entry} never started within {budget.TotalMilliseconds:F0} ms + the {StallGrace.TotalMilliseconds:F0} ms stall-class grace — the pool stayed starved past the measured stall class";
         }
 
         if (work.IsFaulted)
