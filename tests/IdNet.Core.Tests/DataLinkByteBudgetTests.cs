@@ -15,8 +15,14 @@ namespace IdNet.Tests;
 /// NEWEST frames are the ones that survive.</summary>
 public class DataLinkByteBudgetTests
 {
-    private const int BodyBytes = 60_000; // max-size-ish relay frames: 60 KB payloads, well under DataLinkFraming.MaxDatagram
-    private const int Frames = 200;       // 200 × 60 KB ≈ 12 MB ≫ the 8 MiB budget
+    // Flood sizing follows the HOST's loopback ceiling: Linux's lo carries 65536 B, so max-size-ish 60 KB frames
+    // (well under DataLinkFraming.MaxDatagram) ride there — and in the Linux CI. macOS reports lo0 MTU 16384 but
+    // caps loopback UDP sends lower (observed on macOS 27.3: 9216 B rides, 9217 B fails the send with EMSGSIZE),
+    // so elsewhere the flood takes a sub-ceiling body with a proportionally larger frame count — the same ~12 MB
+    // total (≫ the 8 MiB budget), per-frame semantics intact. A sealed datagram is at most body + 106 B (37 B Wire
+    // envelope + 12 nonce + 8 seq + 1 padLen + ≤32 pad + 16 tag): 8,106 B fits the observed 9216 B ceiling.
+    private static readonly int BodyBytes = OperatingSystem.IsLinux() ? 60_000 : 8_000;
+    private static readonly int Frames = OperatingSystem.IsLinux() ? 200 : 1_500; // 200 × 60 KB or 1500 × 8 KB ≈ 12 MB ≫ the 8 MiB budget
 
     private sealed class Raw(RawControlConn conn, Registered reg, KeyPair kp) : IDisposable
     {

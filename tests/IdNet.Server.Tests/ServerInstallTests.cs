@@ -210,8 +210,18 @@ public class ServerInstallTests : IDisposable
         var uninstallText = uninstallOut.ToString();
         Assert.Contains("+ rm -f " + DropInPath(), uninstallText, StringComparison.Ordinal);
         Assert.Contains("sysctl -w net.ipv4.ip_forward=0", uninstallText, StringComparison.Ordinal);
-        Assert.Contains("iptables", uninstallText, StringComparison.Ordinal);
-        Assert.Contains("IDFWD", uninstallText, StringComparison.Ordinal);
+        if (OperatingSystem.IsLinux())
+        {
+            // #334: the exit-NAT teardown is Linux-only — the service prints its plan line under the same gate.
+            Assert.Contains("iptables", uninstallText, StringComparison.Ordinal);
+            Assert.Contains("IDFWD", uninstallText, StringComparison.Ordinal);
+        }
+        else
+        {
+            // Elsewhere the teardown is a no-op and the service claims nothing about it — the plan names no NAT step.
+            Assert.DoesNotContain("iptables", uninstallText, StringComparison.Ordinal);
+            Assert.DoesNotContain("IDFWD", uninstallText, StringComparison.Ordinal);
+        }
         Assert.True(File.Exists(DropInPath())); // --dry-run writes (and deletes) nothing
         Assert.Empty(runner.Calls);
     }
