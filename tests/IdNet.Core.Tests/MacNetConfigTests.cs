@@ -107,8 +107,8 @@ public class MacNetConfigTests
         Assert.Equal(("route", "delete -host 203.0.113.10"), cmds[0]);
         Assert.Equal(("route", "delete -net 0.0.0.0/1"), cmds[1]);
         Assert.Equal(("route", "delete -net 128.0.0.0/1"), cmds[2]);
-        Assert.Equal(("route", "-inet6 delete -net ::/1"), cmds[3]);
-        Assert.Equal(("route", "-inet6 delete -net 8000::/1"), cmds[4]);
+        Assert.Equal(("route", "delete -inet6 -net ::/1"), cmds[3]);
+        Assert.Equal(("route", "delete -inet6 -net 8000::/1"), cmds[4]);
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
@@ -118,8 +118,8 @@ public class MacNetConfigTests
         Assert.Equal(4, cmds.Count); // the /1 pair of each family — spec #639's v6 twins are unconditional (a v4-only session never installed them; the quiet delete reads as success)
         Assert.Equal(("route", "delete -net 0.0.0.0/1"), cmds[0]);
         Assert.Equal(("route", "delete -net 128.0.0.0/1"), cmds[1]);
-        Assert.Equal(("route", "-inet6 delete -net ::/1"), cmds[2]);
-        Assert.Equal(("route", "-inet6 delete -net 8000::/1"), cmds[3]);
+        Assert.Equal(("route", "delete -inet6 -net ::/1"), cmds[2]);
+        Assert.Equal(("route", "delete -inet6 -net 8000::/1"), cmds[3]);
     }
 
     // ---- local exit node: per-destination host routes (plan local-exit-node) ------------------------------

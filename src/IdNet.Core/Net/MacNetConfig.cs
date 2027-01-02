@@ -23,7 +23,7 @@ public static class MacNetConfig
     {
         if (subnetIpv6 is not null && ipv6 is not null)
         {
-            RunIpcQuiet("route", $"-inet6 delete -net {subnetIpv6}"); // converge: the prefix is stable across reassigns, the gateway may be the previous assignment's
+            RunIpcQuiet("route", $"delete -inet6 -net {subnetIpv6}"); // converge: the prefix is stable across reassigns, the gateway may be the previous assignment's
         }
 
         foreach (var (cmd, args) in ConfigureCommands(iface, ip, subnet, ipv6, subnetIpv6))
@@ -45,7 +45,7 @@ public static class MacNetConfig
         if (ipv6 is not null && subnetIpv6 is not null) // spec #639: the dual-stack halves — /128 address + the /48 mesh route via the utun's own v6 address
         {
             list.Add(("ifconfig", $"{iface} inet6 {ipv6} prefixlen 128"));
-            list.Add(("route", $"-inet6 add -net {subnetIpv6} {ipv6}"));
+            list.Add(("route", $"add -inet6 -net {subnetIpv6} {ipv6}"));
         }
 
         return list;
@@ -104,8 +104,8 @@ public static class MacNetConfig
         if (overlayIpv6 is not null) // spec #639: the v6 /1 split — the utun's own v6 address is the gateway (macOS 26 rule); no v6 LAN bypass or escape (LAN subnets stay v4, the server is dialed over v4)
         {
             var tunGw6 = overlayIpv6.ToString();
-            list.Add(("route", $"-inet6 add -net ::/1 {tunGw6}"));
-            list.Add(("route", $"-inet6 add -net 8000::/1 {tunGw6}"));
+            list.Add(("route", $"add -inet6 -net ::/1 {tunGw6}"));
+            list.Add(("route", $"add -inet6 -net 8000::/1 {tunGw6}"));
         }
 
         return list;
@@ -296,8 +296,8 @@ public static class MacNetConfig
 
         list.Add(("route", "delete -net 0.0.0.0/1"));
         list.Add(("route", "delete -net 128.0.0.0/1"));
-        list.Add(("route", "-inet6 delete -net ::/1"));      // spec #639: the v6 /1 split goes with its v4 twin — absent reads as success (a v4-only session never installed it)
-        list.Add(("route", "-inet6 delete -net 8000::/1"));
+        list.Add(("route", "delete -inet6 -net ::/1"));      // spec #639: the v6 /1 split goes with its v4 twin — absent reads as success (a v4-only session never installed it)
+        list.Add(("route", "delete -inet6 -net 8000::/1"));
         return list;
     }
 
@@ -335,10 +335,10 @@ public static class MacNetConfig
         if (overlayIpv6 is not null) // spec #639: the v6 /1 split — delete-then-add converges over a crashed run
         {
             var tunGw6 = overlayIpv6.ToString();
-            RunIpcQuiet("route", "-inet6 delete -net ::/1");
-            RunIpcQuiet("route", "-inet6 delete -net 8000::/1");
-            RunIpc("route", $"-inet6 add -net ::/1 {tunGw6}");
-            RunIpc("route", $"-inet6 add -net 8000::/1 {tunGw6}");
+            RunIpcQuiet("route", "delete -inet6 -net ::/1");
+            RunIpcQuiet("route", "delete -inet6 -net 8000::/1");
+            RunIpc("route", $"add -inet6 -net ::/1 {tunGw6}");
+            RunIpc("route", $"add -inet6 -net 8000::/1 {tunGw6}");
         }
     }
 
@@ -352,8 +352,8 @@ public static class MacNetConfig
 
         RunIpcQuiet("route", "delete -net 0.0.0.0/1");
         RunIpcQuiet("route", "delete -net 128.0.0.0/1");
-        RunIpcQuiet("route", "-inet6 delete -net ::/1");
-        RunIpcQuiet("route", "-inet6 delete -net 8000::/1");
+        RunIpcQuiet("route", "delete -inet6 -net ::/1");
+        RunIpcQuiet("route", "delete -inet6 -net 8000::/1");
         if (serverIp is not null)
         {
             RunIpcQuiet("route", $"delete -host {serverIp}"); // the escape route goes with its /1s — in local-default mode idnet's own traffic takes the physical default naturally
