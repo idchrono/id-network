@@ -4,7 +4,7 @@ title: Full tunnel (the only connection shape)
 description: Every desktop connection is a full tunnel (or an exit-node-role session) — the rule order is the ONE routing rule table (app/domain/ip rows, first enabled match wins, local rows lead, the Default catches the rest), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows, openwrt]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2027-01-01T21:06:25+05:00 }
+generated: { by: agent/qwen4-35b-a3b, at: 2027-01-02T19:07:25+05:00 }
 ---
 
 # Purpose
@@ -123,7 +123,7 @@ A platform that can do only part of the order applies that part:
   `appBlockReason` pattern): under the "this device" target with at least one ENABLED `app → gateway` row,
   `GET /api/routing` answers the read-only `appRowsInertReason` with the platform's sentence (`Engine.AppRowsInertSentence`
   — the apps' own connections leave direct until app mode is verified; the effective target is the session's FROZEN
-  `ConnectTarget`, the #347 reading), the Traffic page shows it as its `#routing-app-inert` hint line, and a LOCAL-base
+  `ConnectTarget` — frozen at connect), the Traffic page shows it as its `#routing-app-inert` hint line, and a LOCAL-base
   connect logs exactly ONE `AppLog.Warn` carrying the same sentence — no line under any other posture (app mode, a node
   target, the unsupported fallback, no enabled app row). Observed on a macOS 26.6.2 host:
   a `local`-gateway rule's match injects an `en0` host route for

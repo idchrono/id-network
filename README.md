@@ -2,12 +2,13 @@
 
 **idnet** is a self-hosted **Home Lab Network**: one private, encrypted network that ties together everything you run —
 home servers, NAS boxes, Raspberry Pis, workstations, laptops and phones — wherever they are. Every device gets a stable
-address in `100.64.0.0/16` and a name like `nas.default.idnet`, talks to the others directly (or through the relay when
-NAT gets in the way), and you manage the whole thing from one small server you run yourself.
+overlay address — an IPv4 in `100.64.0.0/16` plus a unique-local IPv6 — and a name like `nas.default.idnet`, talks to
+the others directly (or through the relay when NAT gets in the way), and you manage the whole thing from one small
+server you run yourself.
 
 No third-party control plane, no accounts, no subscriptions: the coordination server, the relay and the admin UI are a
-single binary on a host you own. Written in C# / .NET 10; clients for Linux, macOS, Windows and
-Android.
+single binary on a host you own. Written in C# / .NET 10; clients for Linux, macOS, Windows, Android and
+OpenWrt routers.
 
 ```
    laptop ─┐                                     ┌─ home-server / NAS
@@ -35,14 +36,14 @@ Android.
   traffic through your own host. Review the trust note: an exit — the server included — sees the traffic it NATs.
 - **Traffic rules.** One ordered rules table — `app`, `domain` and `ip` rows sending matching traffic to an exit node,
   straight out this device's own connection, or refusing it; first match wins, and the **Default** catches the rest.
-- **Reach the LAN behind a member.** A gateway can advertise its physical subnets, so the rest of the network reaches
-  the printers, cameras and appliances behind it.
-- **Client-side DNS.** Each client answers the `<name>.default.idnet` zone itself and, per machine, either leaves
-  system DNS untouched (default) or resolves foreign names over DoH.
+- **A router brings the home LAN into the mesh.** The OpenWrt client joins as an ordinary member and full-tunnels the
+  router's LAN — the LAN's devices reach the mesh through it, and a FORWARD leak guard holds the line.
+- **Client-side DNS.** Every session answers the `<name>.default.idnet` zone from the mesh directory and forwards
+  foreign names through this device's own detected DNS servers — system-DNS redirection is armed for the session, so
+  the machine's own lookups reach that resolver. Nothing to configure.
 - **Operator tooling.** A web dashboard (traffic and host metrics), searchable logs on the server and every client, a
-  connectivity doctor, backups, and client self-update from releases published on the server — or, when no server was
-  ever announced, from the built-in official update feed (the project's GitHub Releases, signed with a built-in
-  release key).
+  connectivity doctor, backups, and self-update — clients and the server itself — from the built-in official update
+  feed (the project's GitHub Releases, a signed manifest verified against a built-in release key).
 
 ## How it works
 
@@ -76,6 +77,7 @@ Details: [architecture](knowledge-base/core/architecture.md), [crypto and handsh
 | `src/IdNet.Client.Mac` | **`idnet-client-mac`** — `utun`, `ifconfig`/`route`, pf (DNS redirect, exit NAT), launchd service |
 | `src/IdNet.Client.Windows` | **`idnet-client-win.exe`** — Wintun, IP Helper routing, LocalSystem service |
 | `src/IdNet.Client.Droid` | Android app — a WebView shell over the shared client stack (built separately; needs the .NET Android workload) |
+| `src/IdNet.Client.OpenWrt` | **`idnet-client-openwrt`** — the OpenWrt 24.10+ router client (arm64, musl): TUN full tunnel for the home LAN, MASQUERADE + FORWARD leak guard, dnsmasq DNS chain, procd/UCI service |
 | `packages/ui` | **`@idnet/ui`** — the shared web-UI kit (primitives, design tokens, Storybook stories) behind the server admin and the client SPA |
 | `tests/` | ten per-product xUnit test projects — one per product project, shared test infrastructure linked from `tests/Testing/` (unit, contract, golden-vector and in-process end-to-end tests) |
 | `tools/IdNet.ReleaseManifest` | build-side signer of the official update feed's `manifest.json` (`.github/workflows/release.yml`) — referenced by its test project only, never shipped |
@@ -96,7 +98,7 @@ included); the script commands follow the latest stable release.
 ```bash
 dotnet build IdNet.slnx -c Release
 dotnet test  IdNet.slnx -c Release
-./scripts/build.sh     # -> artifacts/: idnet-server, idnet-client-linux, idnet-client-mac, idnet-client-win.exe (+ idnet-client-android.apk with the toolchain)
+./scripts/build.sh     # -> artifacts/: idnet-server, idnet-client-linux, idnet-client-mac, idnet-client-win.exe, idnet-client-openwrt-arm64 (+ idnet-client-android.apk with the toolchain)
 ```
 
 ### 2. Deploy the server
@@ -141,12 +143,13 @@ with a QR code (single-use, valid 10 minutes — the link is the credential). Th
 | Linux | `sudo idnet-client-linux --config '<link>'` — or open the link and press **Open in idnet app** after `scripts/url-scheme.sh` |
 | macOS | `sudo ./idnet-client-mac --config '<link>'` (Apple Silicon; remove the quarantine attribute first) |
 | Windows | `idnet-client-win.exe --config "<link>"` from an elevated terminal |
+| OpenWrt | on the router's root shell: `idnet-client-openwrt --config '<link>'` — or the [INSTALL.md](INSTALL.md) one-liner with `--join '<link>'` |
 
-Each desktop client runs a local web UI at `http://127.0.0.1:8788/` (token printed at startup) for profiles,
-connection, devices, traffic rules, logs and diagnostics. To install or update a desktop client (or the server) as a
-service, use the one command per platform in [INSTALL.md](INSTALL.md) — it checks the download against the release
-manifest's SHA-256 and runs the binary's own installer. The underlying verbs are
-`idnet-client-linux install-service`, `idnet-client-mac install-service` and `idnet-client-win.exe install-service`
+Each desktop client runs a local web UI at `http://127.0.0.1:8788/` (token printed at startup) for connection,
+traffic rules, devices, logs and diagnostics. To install or update a client (or the server) as a service, use the one
+command per platform in [INSTALL.md](INSTALL.md) — it checks the download against the release manifest's SHA-256 and
+runs the binary's own installer. The underlying verbs are `idnet-client-linux install-service`,
+`idnet-client-mac install-service`, `idnet-client-win.exe install-service` and `idnet-client-openwrt install-service`
 (add `--join '<link>'` on a first install); `uninstall-service [--purge-data]` removes it.
 
 **Revoke** in the admin UI disconnects a device and refuses it from then on.
@@ -165,11 +168,16 @@ npm run dev:demo --workspace @idnet/server-ui -- --port 5202 --strictPort   # �
 ```
 
 The demo sets `IDNET_UI_DEMO=1`; the fixture plugin (`demo/plugin.ts` + `demo/fixtures.ts` in each workspace) answers
-`/api/*` from deterministic data, and the server demo also serves the public `/join/{token}` page.
+`/api/*` from deterministic data, and the server demo also serves the public `/join/{token}` + `/status` pages.
 Nothing under `demo/` is ever loaded by a build or the test suite. Server states are switchable —
-`IDNET_UI_DEMO_SECURITY=off|pending|on`, `IDNET_UI_DEMO_DEVICES=none`,
-`IDNET_UI_DEMO_LOGS=none`, `IDNET_UI_DEMO_BACKUPS=none|unavailable|encrypted`, `IDNET_UI_DEMO_SERVERUPDATE=current|available|error|unavailable|updating`;
-client states via `IDNET_UI_DEMO_PLATFORM=android9`, `IDNET_UI_DEMO_PROFILES=none`.
+`IDNET_UI_DEMO_DEVICES=none`, `IDNET_UI_DEMO_SECURITY=off|pending|on`, `IDNET_UI_DEMO_LOGS=none`,
+`IDNET_UI_DEMO_BACKUPS=none|unavailable|encrypted`, `IDNET_UI_DEMO_BIND=restart|failed`, `IDNET_UI_DEMO_TRUST=env`,
+`IDNET_UI_DEMO_TEMP=none`, `IDNET_UI_DEMO_EXIT=on|pending|degraded`, `IDNET_UI_DEMO_TLS=on|off|expired`,
+`IDNET_UI_DEMO_SERVERUPDATE=current|available|error|unavailable|updating`; client states via
+`IDNET_UI_DEMO_PLATFORM=android9`, `IDNET_UI_DEMO_PROFILES=none`, `IDNET_UI_DEMO_EXITNODE=1|degraded`,
+`IDNET_UI_DEMO_AUTOUPDATE=on|off|pinned`, `IDNET_UI_DEMO_LEAKGUARD=on`, `IDNET_UI_DEMO_LOST=guard|plain`,
+`IDNET_UI_DEMO_TEMP=none`, `IDNET_UI_DEMO_TRACE=ok|mismatch|unreachable`, `IDNET_UI_DEMO_RESET=ok|leftovers`,
+`IDNET_UI_DEMO_BOOT=unavailable`, `IDNET_UI_DEMO_APPROWS=on` — each demo plugin's header comment is the full list.
 
 - **Storybook** — `npm run storybook` (port 6006) is the primitive catalogue: every component has a story, and the page
   composites live in each app's `storybook/` folder (`Server/Composites` renders the six server surfaces from the same
@@ -188,7 +196,7 @@ is rewritten rather than wrapped, and styles come from primitives — no page-le
 ## Using the network
 
 ```bash
-ssh user@nas.default.idnet      # by name (with the dns-forwarding DNS mode)
+ssh user@nas.default.idnet      # by name (any connected session resolves the zone)
 ping 100.64.0.7                 # or by overlay IP, always
 idnet-client-linux peers        # every member's name, IP and status
 ```
@@ -200,9 +208,9 @@ idnet-client-linux peers        # every member's name, IP and status
   [routing settings](knowledge-base/features/exit-routing/routing-settings.md).
 - **Exit nodes**: gateways carry what the table leaves unmatched — the server's built-in exit once approved in Devices, plus any external `idnet-client-linux --config <link> --exit-node` host you trust. Steer apps or domains to
   a specific one. See [exit-node domain routing](knowledge-base/features/exit-routing/exit-node-domain-routing.md).
-- **DNS**: `system` (default) touches nothing — reach peers by IP; `dns-forwarding` makes `*.idnet` names resolve
-  system-wide and sends other lookups over DoH (and plain DNS, per your ordered forwarder list) from this machine. See
-  [client DNS modes](knowledge-base/features/system-dns/client-dns-modes.md).
+- **DNS**: every connected session answers `*.idnet` from the mesh directory and forwards foreign names through this
+  device's own detected DNS servers, with system-DNS redirection armed for the session — there is nothing to configure.
+  See [client DNS egress](knowledge-base/features/system-dns/client-dns-modes.md).
 - **Unconditional peer access**: every member reaches every other member on every port — no per-peer rule layer and no
   port forwarding to configure. See
   [accessing peers](knowledge-base/guides/mesh-access.md).
@@ -215,7 +223,8 @@ idnet-client-linux peers        # every member's name, IP and status
   [security and limitations](knowledge-base/core/security-and-limitations.md).
 - There are no server-enforced ACLs between members yet — every member can reach every other member on every port (reachability is unconditional).
 - An exit node — the server's built-in exit included — sees the plaintext of the internet traffic it NATs; use exits you control, and revoke the server's gateway approval for a coordination-only deployment.
-- IPv4 only; hole punching is best-effort, symmetric NATs rely on the relay.
+- Hole punching is best-effort — symmetric NATs rely on the relay. The overlay is dual-stack, but the LAN-facing
+  halves stay IPv4: the mesh's IPv6 reaches members' overlay addresses, not the LANs behind them.
 - The handshake is custom and unit-tested but has not had an external security audit.
 
 Full assessment: [security model and limitations](knowledge-base/core/security-and-limitations.md).
