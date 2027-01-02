@@ -76,18 +76,23 @@ public class DnsDohForwardTests
         var doh = DohClient(out var handler);
         var dns = new DnsServer(reg, 0, null, forwardMode: DnsServer.ForwardMode.Doh, forwarder: Forwarder(doh), bind: IPAddress.Loopback);
         dns.Start();
-        await using var _dns = dns;
+        try
+        {
+            var (rcode, answers) = ControlClient.DnsQuery(dns, "www.example.com");
 
-        var (rcode, answers) = ControlClient.DnsQuery(dns, "www.example.com");
-
-        Assert.Equal(DnsWire.RcodeNoError, rcode);
-        Assert.Equal(AnswerIp, Assert.Single(answers).A);
-        // And it really went over HTTPS to the provider with the query's wire format in the body.
-        Assert.Single(handler.Requests);
-        Assert.Equal(HttpMethod.Post, handler.Requests[0].Method);
-        var sent = Assert.Single(handler.Bodies);
-        Assert.True(DnsWire.TryParseQuery(sent, out _, out var name, out _, out _));
-        Assert.Equal("www.example.com", name);
+            Assert.Equal(DnsWire.RcodeNoError, rcode);
+            Assert.Equal(AnswerIp, Assert.Single(answers).A);
+            // And it really went over HTTPS to the provider with the query's wire format in the body.
+            Assert.Single(handler.Requests);
+            Assert.Equal(HttpMethod.Post, handler.Requests[0].Method);
+            var sent = Assert.Single(handler.Bodies);
+            Assert.True(DnsWire.TryParseQuery(sent, out _, out var name, out _, out _));
+            Assert.Equal("www.example.com", name);
+        }
+        finally
+        {
+            await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+        }
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
@@ -99,12 +104,17 @@ public class DnsDohForwardTests
         var doh = DohClient(out _, HttpStatusCode.InternalServerError);
         var dns = new DnsServer(reg, 0, null, forwardMode: DnsServer.ForwardMode.Doh, forwarder: Forwarder(doh), bind: IPAddress.Loopback);
         dns.Start();
-        await using var _dns = dns;
+        try
+        {
+            var (rcode, answers) = ControlClient.DnsQuery(dns, "www.example.com");
 
-        var (rcode, answers) = ControlClient.DnsQuery(dns, "www.example.com");
-
-        Assert.Equal(DnsWire.RcodeServFail, rcode);
-        Assert.Empty(answers);
+            Assert.Equal(DnsWire.RcodeServFail, rcode);
+            Assert.Empty(answers);
+        }
+        finally
+        {
+            await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+        }
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
@@ -114,13 +124,18 @@ public class DnsDohForwardTests
         var doh = DohClient(out var handler);
         var dns = new DnsServer(reg, 0, null, forwardMode: DnsServer.ForwardMode.Doh, forwarder: Forwarder(doh), bind: IPAddress.Loopback);
         dns.Start();
-        await using var _dns = dns;
+        try
+        {
+            var (rcode, answers) = ControlClient.DnsQuery(dns, "alice.work.idnet");
 
-        var (rcode, answers) = ControlClient.DnsQuery(dns, "alice.work.idnet");
-
-        Assert.Equal(DnsWire.RcodeNoError, rcode);
-        Assert.Equal(IPAddress.Parse("100.64.0.10"), Assert.Single(answers).A);
-        Assert.Empty(handler.Requests); // the zone is local — the provider is never consulted for it
+            Assert.Equal(DnsWire.RcodeNoError, rcode);
+            Assert.Equal(IPAddress.Parse("100.64.0.10"), Assert.Single(answers).A);
+            Assert.Empty(handler.Requests); // the zone is local — the provider is never consulted for it
+        }
+        finally
+        {
+            await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+        }
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
@@ -134,16 +149,21 @@ public class DnsDohForwardTests
         var fwd = Forwarder(doh);
         var dns = new DnsServer(reg, 0, null, forwardMode: DnsServer.ForwardMode.Doh, forwarder: fwd, bind: IPAddress.Loopback);
         dns.Start();
-        await using var _dns = dns;
-
-        var (rcode, answers) = ControlClient.DnsQuery(dns, "alice.work.idnet");
-        Assert.Equal(IPAddress.Parse("100.64.0.10"), Assert.Single(answers).A);
-        reg.UpsertDevice(new DeviceStatus("aa11", "alice", "100.64.0.11", true, DateTime.UtcNow)); // re-registered elsewhere
-        var (_, answers2) = ControlClient.DnsQuery(dns, "alice.work.idnet");
-        Assert.Equal(IPAddress.Parse("100.64.0.11"), Assert.Single(answers2).A); // fresh directory read — not a cached answer
-        Assert.Empty(handler.Requests);
-        Assert.Equal(0L, fwd.ProviderForwards[0].Forwards);
-        Assert.Equal(0L, fwd.CacheHits);
+        try
+        {
+            var (rcode, answers) = ControlClient.DnsQuery(dns, "alice.work.idnet");
+            Assert.Equal(IPAddress.Parse("100.64.0.10"), Assert.Single(answers).A);
+            reg.UpsertDevice(new DeviceStatus("aa11", "alice", "100.64.0.11", true, DateTime.UtcNow)); // re-registered elsewhere
+            var (_, answers2) = ControlClient.DnsQuery(dns, "alice.work.idnet");
+            Assert.Equal(IPAddress.Parse("100.64.0.11"), Assert.Single(answers2).A); // fresh directory read — not a cached answer
+            Assert.Empty(handler.Requests);
+            Assert.Equal(0L, fwd.ProviderForwards[0].Forwards);
+            Assert.Equal(0L, fwd.CacheHits);
+        }
+        finally
+        {
+            await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+        }
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
@@ -171,18 +191,23 @@ public class DnsDohForwardTests
         var dns = new DnsServer(reg, 0, null, forwardMode: DnsServer.ForwardMode.Doh, forwarder: fwd, bind: IPAddress.Loopback,
             onForwardedAnswer: (name, ips, ttl) => observed.Add((name, ttl)));
         dns.Start();
-        await using var _dns = dns;
+        try
+        {
+            ControlClient.DnsQuery(dns, "live.test");
+            clock.Advance(TimeSpan.FromSeconds(20));
+            ControlClient.DnsQuery(dns, "live.test"); // served from the cache — still feeds the observer, at ttl 40
+            ControlClient.DnsQuery(dns, "gone.test");
+            ControlClient.DnsQuery(dns, "gone.test"); // negative cache hit — the observer stays silent either way
 
-        ControlClient.DnsQuery(dns, "live.test");
-        clock.Advance(TimeSpan.FromSeconds(20));
-        ControlClient.DnsQuery(dns, "live.test"); // served from the cache — still feeds the observer, at ttl 40
-        ControlClient.DnsQuery(dns, "gone.test");
-        ControlClient.DnsQuery(dns, "gone.test"); // negative cache hit — the observer stays silent either way
-
-        Assert.Equal(2, handler.Requests.Count); // live.test once + gone.test once — BOTH repeats were served from cache
-        Assert.Equal(2, observed.Count);
-        Assert.Equal(("live.test", 60), observed[0]);
-        Assert.Equal(("live.test", 40), observed[1]); // remaining TTL, straight from the rewritten answer bytes
+            Assert.Equal(2, handler.Requests.Count); // live.test once + gone.test once — BOTH repeats were served from cache
+            Assert.Equal(2, observed.Count);
+            Assert.Equal(("live.test", 60), observed[0]);
+            Assert.Equal(("live.test", 40), observed[1]); // remaining TTL, straight from the rewritten answer bytes
+        }
+        finally
+        {
+            await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+        }
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]

@@ -494,6 +494,19 @@ public sealed class DnsServer : IAsyncDisposable
     private readonly DiagThrottle _diagThrottle = new(); // repeatable failure lines: 1 per 30 s per kind, `(+N suppressed)`
     private int _started;
 
+    // Spec #725: the dedicated receive thread Start() spawns — kept in a field so DisposeAsync can wake the loop
+    // and join it on a bounded wait before disposing the socket (a blocked synchronous receive is not interrupted
+    // by cancellation or by socket disposal on every host — macOS parks it and UdpClient.Dispose spins on it).
+    private Thread? _receiveThread;
+
+    // Spec #725: DisposeAsync runs at most once — a second call is a no-op, so the wake-up datagram and the
+    // bounded join never repeat against an already-disposed socket (idempotency stays).
+    private int _disposed;
+
+    // Spec #725: how long DisposeAsync waits for the receive loop to exit after cancel + wake-up datagram before
+    // disposing the socket under it — bounded, so dispose can never hang again (AC: ~2 s).
+    private static readonly TimeSpan ReceiveJoinBudget = TimeSpan.FromSeconds(2);
+
     // Bounded concurrency (plan exit-node-domain-rules): over the bound a datagram is dropped rather than queued.
     // A FIELD, not a loop-local (spec #619 item 1): the receive loop runs on its own dedicated thread now, and the
     // drop tally below is observable from there — the management plane and the hang watchdog read it without a pool
@@ -645,6 +658,7 @@ public sealed class DnsServer : IAsyncDisposable
             IsBackground = true,
             Name = "idnet-dns-receive",
         };
+        _receiveThread = thread; // spec #725: DisposeAsync wakes and joins it — a local would leave it unjoinable
         thread.Start();
     }
 
@@ -728,6 +742,14 @@ public sealed class DnsServer : IAsyncDisposable
                 continue;
             }
 
+            // Spec #725: a datagram received AFTER cancellation — the wake-up datagram DisposeAsync sends to unblock
+            // this thread, or one that raced the cancel — is dropped silently: no counter, no handler, no log. The
+            // check sits BEFORE the _received increment and the dispatch for exactly that reason.
+            if (ct.IsCancellationRequested)
+            {
+                break;
+            }
+
             // Spec #619 item 1: the loop's own progress — counted HERE, on this thread, before any handler: a
             // starved pool freezes the counters below but never this one, so the backlog cannot grow unseen.
             Interlocked.Increment(ref _received);
@@ -741,8 +763,12 @@ public sealed class DnsServer : IAsyncDisposable
     /// an async <see cref="UdpClient.ReceiveAsync"/> completion needs a thread-pool thread to be DELIVERED (verified
     /// empirically: with every worker blocked, the async receive never completed — the dedicated thread woke only
     /// when a worker was released), so the loop blocks the kernel call itself instead: a datagram wakes this thread
-    /// under ANY pool state. Disposal/cancellation surfaces as ObjectDisposedException/SocketException, which the
-    /// loop's catches end on (DisposeAsync cancels before disposing, so the shutdown-error guard catches it).</summary>
+    /// under ANY pool state. Cancellation does NOT reach this blocked call on its own, and disposing the socket is
+    /// NOT a reliable wake either: Linux/Windows end a blocked <c>recvfrom</c> with an error when the socket closes,
+    /// but macOS leaves it parked and <c>UdpClient.Dispose</c> spins on it (spec #725). <see cref="DisposeAsync"/>
+    /// therefore cancels, sends ONE wake-up datagram to the server's own bound endpoint (this receive returns on
+    /// it), and joins the loop thread on a bounded wait before disposing the socket; the loop's post-receive token
+    /// check drops that datagram silently.</summary>
     private UdpReceiveResult ReceiveSync()
     {
         var remote = _udp.Client.AddressFamily == AddressFamily.InterNetwork
@@ -1003,10 +1029,65 @@ public sealed class DnsServer : IAsyncDisposable
         return false;
     }
 
+    /// <summary>Disposes the server: cancels, wakes the receive loop, joins it on a bounded wait, then disposes the
+    /// socket and the forwarder. Spec #725: the dedicated receive thread blocks on the synchronous
+    /// <see cref="ReceiveSync"/> call, which cancellation does not reach and socket disposal does not reliably
+    /// interrupt (macOS parks it — dispose used to hang there forever). <see cref="WakeReceiveLoop"/> sends ONE
+    /// wake-up datagram to the server's own bound endpoint so the blocked receive returns; the loop's post-receive
+    /// token check drops it silently. <see cref="JoinReceiveLoop"/> then bounds the wait: if the loop somehow does
+    /// not exit in time, ONE diag line names it and dispose proceeds under it — dispose can never hang again.
+    /// Idempotent: a second call is a no-op.</summary>
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1)
+        {
+            return; // spec #725: already disposed — the wake and the join must not repeat against a gone socket
+        }
+
         await _cts.CancelAsync().ConfigureAwait(false);
+        WakeReceiveLoop();
+        JoinReceiveLoop();
         try { _udp.Dispose(); } catch { /* already gone */ }
         try { _forwarder?.Dispose(); } catch { /* already gone — DnsForwarder.Dispose is idempotent */ }
+    }
+
+    /// <summary>Spec #725: ONE short datagram to the server's own bound endpoint — the wake that unblocks a receive
+    /// parked in <see cref="ReceiveSync"/> on hosts where socket close does not (macOS). The loop's post-receive
+    /// token check drops it silently (no counter, no handler, no log). Best effort: a failed wake leaves the
+    /// bounded join as the backstop, so dispose stays bounded either way.</summary>
+    private void WakeReceiveLoop()
+    {
+        try
+        {
+            var local = (IPEndPoint)_udp.Client.LocalEndPoint!;
+            // The socket's own bound address; a wildcard bind (the test/ephemeral shape) is reached through the
+            // loopback address of its family — a datagram addressed to 127.0.0.1/[::1] is delivered to it.
+            var target = local.Address.Equals(IPAddress.Any) || local.Address.Equals(IPAddress.IPv6Any)
+                ? (local.AddressFamily == AddressFamily.InterNetwork ? IPAddress.Loopback : IPAddress.IPv6Loopback)
+                : local.Address;
+            using var waker = new UdpClient(local.AddressFamily);
+            waker.Send([0, 0, 0, 0], 4, new IPEndPoint(target, local.Port)); // a few zero bytes suffice — the loop drops it unread
+        }
+        catch (Exception e)
+        {
+            _diag?.Invoke($"dns: could not send the wake-up datagram: {e.Message} — dispose relies on the bounded join");
+        }
+    }
+
+    /// <summary>Spec #725: the bounded join — waits for the receive loop to exit after cancel + wake; on timeout ONE
+    /// line through the ctor's diag sink names it and dispose proceeds under the thread (it is a background thread,
+    /// the socket close ends it shortly after). Never throws, never waits longer than <see cref="ReceiveJoinBudget"/>.</summary>
+    private void JoinReceiveLoop()
+    {
+        var thread = _receiveThread;
+        if (thread is null || thread == Thread.CurrentThread)
+        {
+            return; // never started — nothing to join; disposing on the loop's own thread would deadlock the join
+        }
+
+        if (!thread.Join(ReceiveJoinBudget))
+        {
+            _diag?.Invoke($"dns: receive loop did not exit within {ReceiveJoinBudget.TotalMilliseconds:F0} ms — disposing under it");
+        }
     }
 }
