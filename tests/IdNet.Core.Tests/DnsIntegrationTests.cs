@@ -18,33 +18,38 @@ public class DnsIntegrationTests
         await using var fx = MeshServerFixture.Create();
         var dns = new DnsServer(fx.Server, 0);
         dns.Start();
-        await using var _dns = dns;
-
-        var (connA, regA, rejA, _) = await ControlClient.RegisterAsync(fx, "Alice Laptop", cts.Token);
-        using (connA)
+        try
         {
-            var (connB, regB, rejB, _) = await ControlClient.RegisterAsync(fx, "Bob-PC", cts.Token);
-            using (connB)
+            var (connA, regA, rejA, _) = await ControlClient.RegisterAsync(fx, "Alice Laptop", cts.Token);
+            using (connA)
             {
-                Assert.Null(rejA);
-                Assert.Null(rejB);
-                Assert.NotNull(regA);
-                var alice = regA!;
-                Assert.NotNull(regB);
-                var bob = regB!;
+                var (connB, regB, rejB, _) = await ControlClient.RegisterAsync(fx, "Bob-PC", cts.Token);
+                using (connB)
+                {
+                    Assert.Null(rejA);
+                    Assert.Null(rejB);
+                    Assert.NotNull(regA);
+                    var alice = regA!;
+                    Assert.NotNull(regB);
+                    var bob = regB!;
 
-                // Raw hostnames registered; DNS answers by the SANITIZED labels in the default zone.
-                Assert.Equal(DnsWire.RcodeNoError, ControlClient.DnsQuery(dns, "alice-laptop.default.idnet").Rcode);
-                Assert.Equal(IPAddress.Parse(alice.AssignedIp), Assert.Single(ControlClient.DnsQuery(dns, "alice-laptop.default.idnet").Answers).A);
-                Assert.Equal(IPAddress.Parse(bob.AssignedIp), Assert.Single(ControlClient.DnsQuery(dns, "bob-pc.default.idnet").Answers).A);
+                    // Raw hostnames registered; DNS answers by the SANITIZED labels in the default zone.
+                    Assert.Equal(DnsWire.RcodeNoError, ControlClient.DnsQuery(dns, "alice-laptop.default.idnet").Rcode);
+                    Assert.Equal(IPAddress.Parse(alice.AssignedIp), Assert.Single(ControlClient.DnsQuery(dns, "alice-laptop.default.idnet").Answers).A);
+                    Assert.Equal(IPAddress.Parse(bob.AssignedIp), Assert.Single(ControlClient.DnsQuery(dns, "bob-pc.default.idnet").Answers).A);
 
-                // An old config that asks under the "work" label still resolves: the zone label is ignored now —
-                // there is exactly one network, so no label can partition it.
-                Assert.Equal(IPAddress.Parse(bob.AssignedIp), Assert.Single(ControlClient.DnsQuery(dns, "bob-pc.work.idnet").Answers).A);
+                    // An old config that asks under the "work" label still resolves: the zone label is ignored now —
+                    // there is exactly one network, so no label can partition it.
+                    Assert.Equal(IPAddress.Parse(bob.AssignedIp), Assert.Single(ControlClient.DnsQuery(dns, "bob-pc.work.idnet").Answers).A);
 
-                // The management plane shows the same (sanitized) labels the DNS zone answers.
-                Assert.Equal("alice-laptop", fx.Server.GetDevices().Single(d => d.Name == "alice-laptop").Name);
+                    // The management plane shows the same (sanitized) labels the DNS zone answers.
+                    Assert.Equal("alice-laptop", fx.Server.GetDevices().Single(d => d.Name == "alice-laptop").Name);
+                }
             }
+        }
+        finally
+        {
+            await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
         }
     }
 
@@ -55,30 +60,35 @@ public class DnsIntegrationTests
         await using var fx = MeshServerFixture.Create();
         var dns = new DnsServer(fx.Server, 0);
         dns.Start();
-        await using var _dns = dns;
-
-        // Two DISTINCT per-client records that happen to register under the same display hostname: the directory name
-        // (derived from the hostname, not the record) collides, so the later joiner gets the node-id suffix.
-        var (conn1, reg1, _, kp1) = await ControlClient.RegisterAsync(fx, "dual", cts.Token);
-        using (conn1)
+        try
         {
-            var (conn2, reg2, _, kp2) = await ControlClient.RegisterAsync(fx, "dual", cts.Token);
-            using (conn2)
+            // Two DISTINCT per-client records that happen to register under the same display hostname: the directory name
+            // (derived from the hostname, not the record) collides, so the later joiner gets the node-id suffix.
+            var (conn1, reg1, _, kp1) = await ControlClient.RegisterAsync(fx, "dual", cts.Token);
+            using (conn1)
             {
-                Assert.NotNull(reg1);
-                var first = reg1!;
-                Assert.NotNull(reg2);
-                var second = reg2!;
-                var suffixName = "dual-" + Identity.Display(kp2.Id)[..6];
+                var (conn2, reg2, _, kp2) = await ControlClient.RegisterAsync(fx, "dual", cts.Token);
+                using (conn2)
+                {
+                    Assert.NotNull(reg1);
+                    var first = reg1!;
+                    Assert.NotNull(reg2);
+                    var second = reg2!;
+                    var suffixName = "dual-" + Identity.Display(kp2.Id)[..6];
 
-                // First joiner keeps the plain name; the second gets the node-id-suffixed one — both resolve.
-                Assert.Equal(IPAddress.Parse(first.AssignedIp), Assert.Single(ControlClient.DnsQuery(dns, "dual.default.idnet").Answers).A);
-                Assert.Equal(IPAddress.Parse(second.AssignedIp), Assert.Single(ControlClient.DnsQuery(dns, suffixName + ".default.idnet").Answers).A);
+                    // First joiner keeps the plain name; the second gets the node-id-suffixed one — both resolve.
+                    Assert.Equal(IPAddress.Parse(first.AssignedIp), Assert.Single(ControlClient.DnsQuery(dns, "dual.default.idnet").Answers).A);
+                    Assert.Equal(IPAddress.Parse(second.AssignedIp), Assert.Single(ControlClient.DnsQuery(dns, suffixName + ".default.idnet").Answers).A);
 
-                // The device list carries both effective names (what the operator types is what resolves).
-                var names = fx.Server.GetDevices().Select(d => d.Name).ToHashSet(StringComparer.Ordinal);
-                Assert.Equal(new HashSet<string>([("dual"), suffixName], StringComparer.Ordinal), names);
+                    // The device list carries both effective names (what the operator types is what resolves).
+                    var names = fx.Server.GetDevices().Select(d => d.Name).ToHashSet(StringComparer.Ordinal);
+                    Assert.Equal(new HashSet<string>([("dual"), suffixName], StringComparer.Ordinal), names);
+                }
             }
+        }
+        finally
+        {
+            await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
         }
     }
 
@@ -89,14 +99,19 @@ public class DnsIntegrationTests
         await using var fx = MeshServerFixture.Create();
         var dns = new DnsServer(fx.Server, 0);
         dns.Start();
-        await using var _dns = dns;
+        try
+        {
+            var (conn, reg, rej, _) = await ControlClient.RegisterAsync(fx, "carol", cts.Token);
+            Assert.NotNull(reg);
+            Assert.Equal(DnsWire.RcodeNoError, ControlClient.DnsQuery(dns, "carol.default.idnet").Rcode);
 
-        var (conn, reg, rej, _) = await ControlClient.RegisterAsync(fx, "carol", cts.Token);
-        Assert.NotNull(reg);
-        Assert.Equal(DnsWire.RcodeNoError, ControlClient.DnsQuery(dns, "carol.default.idnet").Rcode);
-
-        conn.Close(); // control socket drops -> the server evicts the member (its lease becomes reusable)
-        await ControlClient.WaitUntilAsync(
-            () => ControlClient.DnsQuery(dns, "carol.default.idnet").Rcode == DnsWire.RcodeNxDomain, cts.Token);
+            conn.Close(); // control socket drops -> the server evicts the member (its lease becomes reusable)
+            await ControlClient.WaitUntilAsync(
+                () => ControlClient.DnsQuery(dns, "carol.default.idnet").Rcode == DnsWire.RcodeNxDomain, cts.Token);
+        }
+        finally
+        {
+            await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+        }
     }
 }

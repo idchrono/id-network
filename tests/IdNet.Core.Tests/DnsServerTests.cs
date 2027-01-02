@@ -35,35 +35,53 @@ public class DnsServerTests
     public async Task A_Query_Resolves_The_Member_Ip()
     {
         var (reg, dns) = StartFixture();
-        await using var _dns = dns;
-        var (rcode, answers) = Query(dns, "alice.work.idnet");
-        Assert.Equal(DnsWire.RcodeNoError, rcode);
-        var a = Assert.Single(answers);
-        Assert.Equal(DnsWire.TypeA, a.Type);
-        Assert.Equal(IPAddress.Parse("100.64.0.10"), a.A);
-        Assert.Equal(DnsServer.TtlSeconds, a.Ttl);
+        try
+        {
+            var (rcode, answers) = Query(dns, "alice.work.idnet");
+            Assert.Equal(DnsWire.RcodeNoError, rcode);
+            var a = Assert.Single(answers);
+            Assert.Equal(DnsWire.TypeA, a.Type);
+            Assert.Equal(IPAddress.Parse("100.64.0.10"), a.A);
+            Assert.Equal(DnsServer.TtlSeconds, a.Ttl);
+        }
+        finally
+        {
+            await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+        }
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Lookup_Is_Case_Insensitive_On_Device_And_Network()
     {
         var (reg, dns) = StartFixture();
-        await using var _dns = dns;
-        var (rcode, answers) = Query(dns, "ALICE.WORK.IDNET.");
-        Assert.Equal(DnsWire.RcodeNoError, rcode);
-        Assert.Equal(IPAddress.Parse("100.64.0.10"), Assert.Single(answers).A);
+        try
+        {
+            var (rcode, answers) = Query(dns, "ALICE.WORK.IDNET.");
+            Assert.Equal(DnsWire.RcodeNoError, rcode);
+            Assert.Equal(IPAddress.Parse("100.64.0.10"), Assert.Single(answers).A);
+        }
+        finally
+        {
+            await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+        }
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Dotted_Name_Part_Normalizes_To_The_Stored_Label()
     {
         var (reg, dns) = StartFixture();
-        await using var _dns = dns;
-        reg.UpsertDevice(new DeviceStatus("cc33", "alice-pc", "100.64.0.20", true, DateTime.UtcNow));
-        // "alice.pc" normalizes to "alice-pc" — the same normalization the server applied at registration.
-        var (rcode, answers) = Query(dns, "alice.pc.work.idnet");
-        Assert.Equal(DnsWire.RcodeNoError, rcode);
-        Assert.Equal(IPAddress.Parse("100.64.0.20"), Assert.Single(answers).A);
+        try
+        {
+            reg.UpsertDevice(new DeviceStatus("cc33", "alice-pc", "100.64.0.20", true, DateTime.UtcNow));
+            // "alice.pc" normalizes to "alice-pc" — the same normalization the server applied at registration.
+            var (rcode, answers) = Query(dns, "alice.pc.work.idnet");
+            Assert.Equal(DnsWire.RcodeNoError, rcode);
+            Assert.Equal(IPAddress.Parse("100.64.0.20"), Assert.Single(answers).A);
+        }
+        finally
+        {
+            await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+        }
     }
 
     [Theory(Timeout = TestTimeouts.DefaultMs)]
@@ -74,20 +92,32 @@ public class DnsServerTests
     public async Task Unknown_Thing_In_Zone_Is_NxDomain(string name)
     {
         var (reg, dns) = StartFixture();
-        await using var _dns = dns;
-        var (rcode, answers) = Query(dns, name);
-        Assert.Equal(DnsWire.RcodeNxDomain, rcode);
-        Assert.Empty(answers);
+        try
+        {
+            var (rcode, answers) = Query(dns, name);
+            Assert.Equal(DnsWire.RcodeNxDomain, rcode);
+            Assert.Empty(answers);
+        }
+        finally
+        {
+            await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+        }
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Foreign_Zone_Is_Refused_Not_NxDomain()
     {
         var (reg, dns) = StartFixture();
-        await using var _dns = dns;
-        // REFUSED (not NXDOMAIN) so a resolver stack that lists us first falls back to the next nameserver.
-        var (rcode, _) = Query(dns, "www.example.com");
-        Assert.Equal(DnsWire.RcodeRefused, rcode);
+        try
+        {
+            // REFUSED (not NXDOMAIN) so a resolver stack that lists us first falls back to the next nameserver.
+            var (rcode, _) = Query(dns, "www.example.com");
+            Assert.Equal(DnsWire.RcodeRefused, rcode);
+        }
+        finally
+        {
+            await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+        }
     }
 
     [Theory(Timeout = TestTimeouts.DefaultMs)]
@@ -97,10 +127,16 @@ public class DnsServerTests
     {
         // Zone-only resolver: a foreign name is REFUSED (the OS resolver takes over) — never a local NXDOMAIN.
         var (_, dns) = StartFixture();
-        await using var _dns = dns;
-        var resolved = await dns.ResolveAsync(name, CancellationToken.None);
-        Assert.Equal(DnsResolution.None, resolved.Resolver);
-        Assert.Equal(DnsWire.RcodeRefused, Query(dns, name).Rcode);
+        try
+        {
+            var resolved = await dns.ResolveAsync(name, CancellationToken.None);
+            Assert.Equal(DnsResolution.None, resolved.Resolver);
+            Assert.Equal(DnsWire.RcodeRefused, Query(dns, name).Rcode);
+        }
+        finally
+        {
+            await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+        }
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
@@ -109,30 +145,42 @@ public class DnsServerTests
         var reg = new InMemoryNetworkRegistry();
         reg.UpsertDevice(new DeviceStatus("aa11", "alice", "100.64.0.10", true, DateTime.UtcNow));
         var doh = new DohClient(DohUrl, TimeSpan.FromSeconds(2), retries: 0, useSocketMark: false, diag: null, handler: new ScriptedDohAnswer());
-        await using var dns = new DnsServer(reg, 0, forwardMode: DnsServer.ForwardMode.Doh, forwarder: Single(DohUrl, doh));
+        var dns = new DnsServer(reg, 0, forwardMode: DnsServer.ForwardMode.Doh, forwarder: Single(DohUrl, doh));
+        try
+        {
+            var foreign = await dns.ResolveAsync("foo.rapidnet", CancellationToken.None);
+            Assert.Equal(DnsResolution.Forwarder, foreign.Resolver);
+            Assert.Equal(IPAddress.Parse("93.184.216.34"), Assert.Single(foreign.Addresses));
 
-        var foreign = await dns.ResolveAsync("foo.rapidnet", CancellationToken.None);
-        Assert.Equal(DnsResolution.Forwarder, foreign.Resolver);
-        Assert.Equal(IPAddress.Parse("93.184.216.34"), Assert.Single(foreign.Addresses));
+            var member = await dns.ResolveAsync("alice.net.idnet", CancellationToken.None);
+            Assert.Equal(DnsResolution.MeshDirectory, member.Resolver);
+            Assert.Equal(IPAddress.Parse("100.64.0.10"), Assert.Single(member.Addresses));
 
-        var member = await dns.ResolveAsync("alice.net.idnet", CancellationToken.None);
-        Assert.Equal(DnsResolution.MeshDirectory, member.Resolver);
-        Assert.Equal(IPAddress.Parse("100.64.0.10"), Assert.Single(member.Addresses));
-
-        var apex = await dns.ResolveAsync("idnet", CancellationToken.None); // the bare zone is still ours
-        Assert.Equal(DnsResolution.MeshDirectory, apex.Resolver);
-        Assert.Empty(apex.Addresses);
-        Assert.Equal(1, dns.Counters.Forwarded);
+            var apex = await dns.ResolveAsync("idnet", CancellationToken.None); // the bare zone is still ours
+            Assert.Equal(DnsResolution.MeshDirectory, apex.Resolver);
+            Assert.Empty(apex.Addresses);
+            Assert.Equal(1, dns.Counters.Forwarded);
+        }
+        finally
+        {
+            await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+        }
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Aaaa_In_Zone_Is_NoError_Without_Answer()
     {
         var (reg, dns) = StartFixture();
-        await using var _dns = dns;
-        var (rcode, answers) = Query(dns, "alice.work.idnet", DnsWire.TypeAAAA);
-        Assert.Equal(DnsWire.RcodeNoError, rcode);
-        Assert.Empty(answers); // the member carries no v6 half (spec #639): the name resolves over v4, so NODATA — never NXDOMAIN
+        try
+        {
+            var (rcode, answers) = Query(dns, "alice.work.idnet", DnsWire.TypeAAAA);
+            Assert.Equal(DnsWire.RcodeNoError, rcode);
+            Assert.Empty(answers); // the member carries no v6 half (spec #639): the name resolves over v4, so NODATA — never NXDOMAIN
+        }
+        finally
+        {
+            await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+        }
     }
 
     // ---- spec #639: the zone answers AAAA beside A from the directory's v6 half ------------------------------------
@@ -141,57 +189,80 @@ public class DnsServerTests
     public async Task Aaaa_Resolves_The_Members_Overlay_Ipv6()
     {
         var (reg, dns) = StartFixture();
-        await using var _dns = dns;
-        reg.UpsertDevice(new DeviceStatus("dd44", "dual", "100.64.0.30", true, DateTime.UtcNow, OverlayIpv6: "fd6a:f42c:9107::30"));
-        var (rcode, answers) = Query(dns, "dual.work.idnet", DnsWire.TypeAAAA);
-        Assert.Equal(DnsWire.RcodeNoError, rcode);
-        var aaaa = Assert.Single(answers);
-        Assert.Equal(DnsWire.TypeAAAA, aaaa.Type);
-        Assert.Equal(IPAddress.Parse("fd6a:f42c:9107::30"), aaaa.A); // the AAAA matches the directory
-        Assert.Equal(DnsServer.TtlSeconds, aaaa.Ttl);
+        try
+        {
+            reg.UpsertDevice(new DeviceStatus("dd44", "dual", "100.64.0.30", true, DateTime.UtcNow, OverlayIpv6: "fd6a:f42c:9107::30"));
+            var (rcode, answers) = Query(dns, "dual.work.idnet", DnsWire.TypeAAAA);
+            Assert.Equal(DnsWire.RcodeNoError, rcode);
+            var aaaa = Assert.Single(answers);
+            Assert.Equal(DnsWire.TypeAAAA, aaaa.Type);
+            Assert.Equal(IPAddress.Parse("fd6a:f42c:9107::30"), aaaa.A); // the AAAA matches the directory
+            Assert.Equal(DnsServer.TtlSeconds, aaaa.Ttl);
 
-        // …and the SAME name still answers its A record: both families, one directory walk.
-        var (rcodeA, answersA) = Query(dns, "dual.work.idnet", DnsWire.TypeA);
-        Assert.Equal(DnsWire.RcodeNoError, rcodeA);
-        Assert.Equal(IPAddress.Parse("100.64.0.30"), Assert.Single(answersA).A);
+            // …and the SAME name still answers its A record: both families, one directory walk.
+            var (rcodeA, answersA) = Query(dns, "dual.work.idnet", DnsWire.TypeA);
+            Assert.Equal(DnsWire.RcodeNoError, rcodeA);
+            Assert.Equal(IPAddress.Parse("100.64.0.30"), Assert.Single(answersA).A);
+        }
+        finally
+        {
+            await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+        }
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Aaaa_For_An_Unknown_Name_Is_NxDomain()
     {
         var (reg, dns) = StartFixture();
-        await using var _dns = dns;
-        var (rcode, answers) = Query(dns, "ghost.work.idnet", DnsWire.TypeAAAA);
-        Assert.Equal(DnsWire.RcodeNxDomain, rcode);
-        Assert.Empty(answers);
+        try
+        {
+            var (rcode, answers) = Query(dns, "ghost.work.idnet", DnsWire.TypeAAAA);
+            Assert.Equal(DnsWire.RcodeNxDomain, rcode);
+            Assert.Empty(answers);
+        }
+        finally
+        {
+            await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+        }
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Evicted_Member_Stops_Resolving()
     {
         var (reg, dns) = StartFixture();
-        await using var _dns = dns;
-        Assert.Equal(DnsWire.RcodeNoError, Query(dns, "alice.work.idnet").Rcode);
-        Assert.True(reg.RemoveDevice("aa11"));
-        // Offline == NXDOMAIN by construction: the lease may already be handed to someone else.
-        Assert.Equal(DnsWire.RcodeNxDomain, Query(dns, "alice.work.idnet").Rcode);
+        try
+        {
+            Assert.Equal(DnsWire.RcodeNoError, Query(dns, "alice.work.idnet").Rcode);
+            Assert.True(reg.RemoveDevice("aa11"));
+            // Offline == NXDOMAIN by construction: the lease may already be handed to someone else.
+            Assert.Equal(DnsWire.RcodeNxDomain, Query(dns, "alice.work.idnet").Rcode);
+        }
+        finally
+        {
+            await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+        }
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
     public async Task Counters_Separate_Local_Forwarded_And_Failed()
     {
         var (reg, dns) = StartFixture();
-        await using var _dns = dns;
-
-        Assert.Equal((0L, 0L, 0L, 0L, 0L, 0L, 0L), dns.Counters); // the cache counters ride along (plan dns-doh-failover-cache); the seventh is plan #171's receive-error tally
-        Query(dns, "alice.work.idnet"); // zone hit
-        Query(dns, "ghost.work.idnet"); // zone NXDOMAIN — still an ANSWERED LOCAL (the operator wants the zone usage)
-        Query(dns, "example.com");      // no DoH client -> REFUSED: a policy answer, NOT a failure
-        var c = dns.Counters;
-        Assert.Equal(3, c.Queries);
-        Assert.Equal(2, c.AnsweredLocal);
-        Assert.Equal(0, c.Forwarded);
-        Assert.Equal(0, c.Failed);
+        try
+        {
+            Assert.Equal((0L, 0L, 0L, 0L, 0L, 0L, 0L), dns.Counters); // the cache counters ride along (plan dns-doh-failover-cache); the seventh is plan #171's receive-error tally
+            Query(dns, "alice.work.idnet"); // zone hit
+            Query(dns, "ghost.work.idnet"); // zone NXDOMAIN — still an ANSWERED LOCAL (the operator wants the zone usage)
+            Query(dns, "example.com");      // no DoH client -> REFUSED: a policy answer, NOT a failure
+            var c = dns.Counters;
+            Assert.Equal(3, c.Queries);
+            Assert.Equal(2, c.AnsweredLocal);
+            Assert.Equal(0, c.Forwarded);
+            Assert.Equal(0, c.Failed);
+        }
+        finally
+        {
+            await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+        }
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
@@ -210,13 +281,18 @@ public class DnsServerTests
             throw new System.Net.Sockets.SocketException(10054); // "existing connection was forcibly closed" — the Windows raise
         };
         dns.Start();
-        await using var _dns = dns;
+        try
+        {
+            await Task.Delay(50); // margin beat — let the loop fault and fall back to the real socket
+            Assert.Equal(DnsWire.RcodeNoError, Query(dns, "alice.work.idnet").Rcode); // alive — the pre-#171 build went permanently silent here
 
-        await Task.Delay(50); // margin beat — let the loop fault and fall back to the real socket
-        Assert.Equal(DnsWire.RcodeNoError, Query(dns, "alice.work.idnet").Rcode); // alive — the pre-#171 build went permanently silent here
-
-        Assert.Equal(1, dns.Counters.ReceiveErrors);
-        Assert.Contains(diag, line => line.Contains("resolver receive error", StringComparison.Ordinal));
+            Assert.Equal(1, dns.Counters.ReceiveErrors);
+            Assert.Contains(diag, line => line.Contains("resolver receive error", StringComparison.Ordinal));
+        }
+        finally
+        {
+            await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+        }
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
@@ -240,10 +316,16 @@ public class DnsServerTests
             return Task.FromResult(new System.Net.Sockets.UdpReceiveResult([1, 2, 3], new IPEndPoint(IPAddress.Loopback, 0)));
         };
         dns.Start();
-        await using var _dns = dns;
-        Assert.True(seen.Wait(5_000), "the receive loop never reached the seam");
-        Assert.False(ranOnPool, "the receive loop ran on a pool thread — the drain must survive pool starvation");
-        Assert.Equal(DnsWire.RcodeNoError, Query(dns, "alice.work.idnet").Rcode); // still answering on the real socket
+        try
+        {
+            Assert.True(seen.Wait(5_000), "the receive loop never reached the seam");
+            Assert.False(ranOnPool, "the receive loop ran on a pool thread — the drain must survive pool starvation");
+            Assert.Equal(DnsWire.RcodeNoError, Query(dns, "alice.work.idnet").Rcode); // still answering on the real socket
+        }
+        finally
+        {
+            await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+        }
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
@@ -269,33 +351,38 @@ public class DnsServerTests
         reg.UpsertDevice(new DeviceStatus("aa11", "alice", "100.64.0.10", true, DateTime.UtcNow));
         var dns = new DnsServer(reg, 0);
         dns.Start();
-        await using var _dns = dns;
-
-        // Load the pool: tasks that hold every worker they get until the release below — enough of a backlog that
-        // the pool musters every worker it has onto them, on any core count (see the header comment for the scaling).
-        using var gate = new System.Threading.ManualResetEventSlim(false);
-        var blockers = Enumerable.Range(0, Environment.ProcessorCount * 4).Select(_ => Task.Run(() => gate.Wait())).ToArray();
-        await Task.Delay(500); // let the pool muster its workers onto the blockers
-
-        // The burst: 100 queries, each with its own id, fire-and-forget from one client.
-        const int burst = 100;
-        using var client = new System.Net.Sockets.UdpClient();
-        var resolverEp = new IPEndPoint(IPAddress.Loopback, dns.Port);
-        for (var i = 1; i <= burst; i++)
+        try
         {
-            var pkt = DnsWire.BuildQuery((ushort)i, "alice.work.idnet", DnsWire.TypeA);
-            client.Send(pkt, pkt.Length, resolverEp);
+            // Load the pool: tasks that hold every worker they get until the release below — enough of a backlog that
+            // the pool musters every worker it has onto them, on any core count (see the header comment for the scaling).
+            using var gate = new System.Threading.ManualResetEventSlim(false);
+            var blockers = Enumerable.Range(0, Environment.ProcessorCount * 4).Select(_ => Task.Run(() => gate.Wait())).ToArray();
+            await Task.Delay(500); // let the pool muster its workers onto the blockers
+
+            // The burst: 100 queries, each with its own id, fire-and-forget from one client.
+            const int burst = 100;
+            using var client = new System.Net.Sockets.UdpClient();
+            var resolverEp = new IPEndPoint(IPAddress.Loopback, dns.Port);
+            for (var i = 1; i <= burst; i++)
+            {
+                var pkt = DnsWire.BuildQuery((ushort)i, "alice.work.idnet", DnsWire.TypeA);
+                client.Send(pkt, pkt.Length, resolverEp);
+            }
+
+            // The dedicated receive thread drains all 100 even though the pool is wall-to-wall blocked work: the
+            // socket keeps being read — the kernel backlog cannot grow.
+            await ControlClient.WaitUntilAsync(() => dns.Received == burst, CancellationToken.None, 10_000);
+
+            // The release: every queued handler runs. Each datagram ends answered or dropped at the bound — the
+            // dichotomy IS the contract (a dropped one stays silent by design; DNS clients retry).
+            gate.Set();
+            await ControlClient.WaitUntilAsync(() => dns.Counters.AnsweredLocal + dns.DroppedAtBound == burst, CancellationToken.None, 10_000);
+            Assert.Equal(burst, dns.Received); // every datagram was read — the backlog never grew
         }
-
-        // The dedicated receive thread drains all 100 even though the pool is wall-to-wall blocked work: the
-        // socket keeps being read — the kernel backlog cannot grow.
-        await ControlClient.WaitUntilAsync(() => dns.Received == burst, CancellationToken.None, 10_000);
-
-        // The release: every queued handler runs. Each datagram ends answered or dropped at the bound — the
-        // dichotomy IS the contract (a dropped one stays silent by design; DNS clients retry).
-        gate.Set();
-        await ControlClient.WaitUntilAsync(() => dns.Counters.AnsweredLocal + dns.DroppedAtBound == burst, CancellationToken.None, 10_000);
-        Assert.Equal(burst, dns.Received); // every datagram was read — the backlog never grew
+        finally
+        {
+            await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+        }
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
@@ -307,17 +394,23 @@ public class DnsServerTests
         var reg = new InMemoryNetworkRegistry();
         var plain = new List<System.Net.Sockets.Socket>();
         var dns1 = new DnsServer(reg, 0, socketTuner: plain.Add);
-        await using var _d1 = dns1;
         var reuse = new List<System.Net.Sockets.Socket>();
         var dns2 = new DnsServer(reg, 0, reuseAddress: true, socketTuner: reuse.Add);
-        await using var _d2 = dns2;
 
-        foreach (var seen in new[] { plain, reuse })
+        try
         {
-            var socket = Assert.Single(seen);
-            Assert.NotNull(socket.LocalEndPoint);
-            Assert.True(((IPEndPoint)socket.LocalEndPoint!).Port > 0); // bound — port 0 resolved to an ephemeral one
-            Assert.True(socket.LocalEndPoint.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork);
+            foreach (var seen in new[] { plain, reuse })
+            {
+                var socket = Assert.Single(seen);
+                Assert.NotNull(socket.LocalEndPoint);
+                Assert.True(((IPEndPoint)socket.LocalEndPoint!).Port > 0); // bound — port 0 resolved to an ephemeral one
+                Assert.True(socket.LocalEndPoint.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork);
+            }
+        }
+        finally
+        {
+            await dns1.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+            await dns2.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
         }
     }
 
@@ -352,14 +445,21 @@ public class DnsServerTests
         } // disposed — the port has no listener: a send to it draws an ICMP port-unreachable
 
         var captured = new List<System.Net.Sockets.Socket>();
-        await using var dns = new DnsServer(reg, 0, socketTuner: captured.Add); // NOT started — no receive loop competes for the socket
-        var socket = Assert.Single(captured);
+        var dns = new DnsServer(reg, 0, socketTuner: captured.Add); // NOT started — no receive loop competes for the socket
+        try
+        {
+            var socket = Assert.Single(captured);
 
-        socket.SendTo([1], new IPEndPoint(IPAddress.Loopback, deadPort)); // draws the ICMP port-unreachable at this socket
-        socket.ReceiveTimeout = 500;
-        EndPoint remote = new IPEndPoint(IPAddress.Any, 0); // ReceiveFrom only takes ref EndPoint
-        var ex = Assert.Throws<System.Net.Sockets.SocketException>(() => socket.ReceiveFrom(new byte[64], ref remote));
-        Assert.Equal(System.Net.Sockets.SocketError.TimedOut, ex.SocketErrorCode); // ConnectionReset here == the tuning is still wrong
+            socket.SendTo([1], new IPEndPoint(IPAddress.Loopback, deadPort)); // draws the ICMP port-unreachable at this socket
+            socket.ReceiveTimeout = 500;
+            EndPoint remote = new IPEndPoint(IPAddress.Any, 0); // ReceiveFrom only takes ref EndPoint
+            var ex = Assert.Throws<System.Net.Sockets.SocketException>(() => socket.ReceiveFrom(new byte[64], ref remote));
+            Assert.Equal(System.Net.Sockets.SocketError.TimedOut, ex.SocketErrorCode); // ConnectionReset here == the tuning is still wrong
+        }
+        finally
+        {
+            await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+        }
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
@@ -378,12 +478,18 @@ public class DnsServerTests
 
         var reg = new InMemoryNetworkRegistry();
         var diag = new List<string>();
-        await using var dns = new DnsServer(reg, 0,
+        var dns = new DnsServer(reg, 0,
             diag: diag.Add,
             socketTuner: socket => socket.Close()); // closed before the tuning — IOControl then throws
-
-        Assert.True(dns.Port > 0); // the bind survived the refused tuning — port 0 resolved to an ephemeral one
-        Assert.Contains(diag, line => line.Contains("could not disable SIO_UDP_CONNRESET on the resolver socket", StringComparison.Ordinal));
+        try
+        {
+            Assert.True(dns.Port > 0); // the bind survived the refused tuning — port 0 resolved to an ephemeral one
+            Assert.Contains(diag, line => line.Contains("could not disable SIO_UDP_CONNRESET on the resolver socket", StringComparison.Ordinal));
+        }
+        finally
+        {
+            await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+        }
     }
 
     [Theory(Timeout = TestTimeouts.DefaultMs)]
@@ -444,30 +550,35 @@ public class DnsServerTests
         var dns = new DnsServer(reg, 0, forwardMode: DnsServer.ForwardMode.Doh, forwarder: Single(DohUrl, doh),
             onForwardedAnswer: (name, ips, ttl) => { lock (gate) { seen ??= []; seen.Add((name, [.. ips], ttl)); } });
         dns.Start();
-        await using var _dns = dns;
-
-        // A foreign name is forwarded — and the observer sees exactly what was answered.
-        var (rcode, answers) = Query(dns, "www.example.com");
-        Assert.Equal(DnsWire.RcodeNoError, rcode);
-        Assert.Equal(IPAddress.Parse("93.184.216.34"), Assert.Single(answers).A);
-
-        await ControlClient.WaitUntilAsync(() => { lock (gate) { return seen is { Count: > 0 }; } }, CancellationToken.None, timeoutMs: 5_000);
-        var hit = Assert.Single(seen!); // safe to read after the wait settled it — no further appends are in flight for this name
-        Assert.Equal("www.example.com", hit.Name); // the question name as asked (the map normalizes it)
-        Assert.Equal(new[] { IPAddress.Parse("93.184.216.34") }, hit.Ips);
-        Assert.Equal(42, hit.Ttl);
-
-        // Zone answers and zone NXDOMAIN are LOCAL — they must never fire the observer (no mesh name enters the map).
-        Query(dns, "alice.work.idnet");
-        Query(dns, "ghost.work.idnet");
-        await Task.Delay(300); // give a spurious callback time to arrive before we count
-        lock (gate)
+        try
         {
-            Assert.Single(seen!);
-        }
+            // A foreign name is forwarded — and the observer sees exactly what was answered.
+            var (rcode, answers) = Query(dns, "www.example.com");
+            Assert.Equal(DnsWire.RcodeNoError, rcode);
+            Assert.Equal(IPAddress.Parse("93.184.216.34"), Assert.Single(answers).A);
 
-        var c = dns.Counters;
-        Assert.Equal(1, c.Forwarded); // the observation rides on successful forwards only
+            await ControlClient.WaitUntilAsync(() => { lock (gate) { return seen is { Count: > 0 }; } }, CancellationToken.None, timeoutMs: 5_000);
+            var hit = Assert.Single(seen!); // safe to read after the wait settled it — no further appends are in flight for this name
+            Assert.Equal("www.example.com", hit.Name); // the question name as asked (the map normalizes it)
+            Assert.Equal(new[] { IPAddress.Parse("93.184.216.34") }, hit.Ips);
+            Assert.Equal(42, hit.Ttl);
+
+            // Zone answers and zone NXDOMAIN are LOCAL — they must never fire the observer (no mesh name enters the map).
+            Query(dns, "alice.work.idnet");
+            Query(dns, "ghost.work.idnet");
+            await Task.Delay(300); // give a spurious callback time to arrive before we count
+            lock (gate)
+            {
+                Assert.Single(seen!);
+            }
+
+            var c = dns.Counters;
+            Assert.Equal(1, c.Forwarded); // the observation rides on successful forwards only
+        }
+        finally
+        {
+            await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+        }
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
@@ -481,30 +592,165 @@ public class DnsServerTests
             diag: null, handler: new ScriptedDohAnswer());
         var dns = new DnsServer(reg, 0, diag: diag.Enqueue, forwardMode: DnsServer.ForwardMode.Doh, forwarder: Single(DohUrl, doh));
         dns.Start();
-        await using var _dns = dns;
-
-        for (var i = 0; i < 10; i++)
+        try
         {
-            Query(dns, "alice.work.idnet");
-            Query(dns, "ghost.work.idnet");
-            Query(dns, "www.example.com");
-        }
-
-        Assert.Equal(30, dns.Counters.Queries);
-        Assert.Empty(diag);
-
-        using (var raw = new System.Net.Sockets.UdpClient())
-        {
-            for (var i = 0; i < 20; i++)
+            for (var i = 0; i < 10; i++)
             {
-                raw.Send([1, 2, 3], 3, new IPEndPoint(IPAddress.Loopback, dns.Port)); // too short to be a DNS query
+                Query(dns, "alice.work.idnet");
+                Query(dns, "ghost.work.idnet");
+                Query(dns, "www.example.com");
             }
-        }
 
-        await ControlClient.WaitUntilAsync(() => !diag.IsEmpty, CancellationToken.None, timeoutMs: 5_000);
-        Query(dns, "alice.work.idnet"); // let the rest of the garbage settle — the throttle holds them back whatever the order
-        var line = Assert.Single(diag);
-        Assert.StartsWith("dns: dropped malformed query", line);
+            Assert.Equal(30, dns.Counters.Queries);
+            Assert.Empty(diag);
+
+            using (var raw = new System.Net.Sockets.UdpClient())
+            {
+                for (var i = 0; i < 20; i++)
+                {
+                    raw.Send([1, 2, 3], 3, new IPEndPoint(IPAddress.Loopback, dns.Port)); // too short to be a DNS query
+                }
+            }
+
+            await ControlClient.WaitUntilAsync(() => !diag.IsEmpty, CancellationToken.None, timeoutMs: 5_000);
+            Query(dns, "alice.work.idnet"); // let the rest of the garbage settle — the throttle holds them back whatever the order
+            var line = Assert.Single(diag);
+            Assert.StartsWith("dns: dropped malformed query", line);
+        }
+        finally
+        {
+            await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+        }
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task The_Wake_Up_Datagram_Is_Dropped_Silently_After_Cancellation()
+    {
+        // Spec #725 (AC): the wake-up datagram DisposeAsync sends to unblock a receive parked in ReceiveSync must
+        // leave no trace — no Received increment, no handler dispatch, no "dropped malformed query" log, no counter
+        // change. The loop's post-receive token check drops it before parsing; after the bounded dispose the loop
+        // has exited, so the post-dispose state below is deterministic on every host.
+        var reg = new InMemoryNetworkRegistry();
+        var diag = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var dns = new DnsServer(reg, 0, diag: diag.Enqueue);
+        dns.Start();
+        await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget); // live server, no traffic — the AC's exact shape
+
+        Assert.Equal(0, dns.Received);
+        Assert.Equal((0L, 0L, 0L, 0L, 0L, 0L, 0L), dns.Counters);
+        Assert.Empty(diag); // no malformed-query line, no wake/join complaint — the wake was silent and the join made it
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task A_Receive_Loop_That_Outlives_The_Join_Budget_Does_Not_Hang_Dispose()
+    {
+        // Spec #725 (AC): if the loop thread does not exit within the join budget, DisposeAsync STILL completes —
+        // one diag line names the timeout and dispose proceeds under it (the thread is background; the socket
+        // close ends it shortly after). Simulated by parking the loop on a seam that ignores cancellation — the
+        // one shape a bounded join can outlive: cancel + wake-up datagram cannot free a loop parked on a task.
+        var reg = new InMemoryNetworkRegistry();
+        var diag = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var parked = new TaskCompletionSource<System.Net.Sockets.UdpReceiveResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var atSeam = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var dns = new DnsServer(reg, 0, diag: diag.Enqueue);
+        dns.ReceiveSeam = _ => { atSeam.TrySetResult(); return parked.Task; }; // armed before Start (#171 pattern)
+        dns.Start();
+        // Wait until the loop is INSIDE the seam before cancelling: a cancel racing the thread's start would let the
+        // loop's while-guard exit before iteration 1 — the join would then legitimately succeed and no timeout line
+        // would be emitted (observed flake). Once inside, the seam's task is the loop's only way out, and it ignores ct.
+        await atSeam.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(8),
+                $"dispose took {sw.Elapsed.TotalSeconds:F1} s — it must stay bounded by the join budget, never hang");
+            Assert.Contains(diag, line => line.Contains("receive loop did not exit within", StringComparison.Ordinal));
+        }
+        finally
+        {
+            parked.SetResult(new System.Net.Sockets.UdpReceiveResult([0], new IPEndPoint(IPAddress.Loopback, 0))); // release the parked loop — the post-receive check drops it
+        }
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task A_Failed_Wake_Leaves_The_Bounded_Join_As_The_Backstop()
+    {
+        // Spec #725: the wake-up datagram is best effort — a socket already gone when dispose runs turns the wake
+        // into ONE diag line and dispose proceeds to the bounded join backstop; dispose still completes.
+        var reg = new InMemoryNetworkRegistry();
+        var diag = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var dns = new DnsServer(reg, 0, diag: diag.Enqueue, socketTuner: socket => socket.Close()); // gone before dispose
+        await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+        Assert.Contains(diag, line => line.Contains("could not send the wake-up datagram", StringComparison.Ordinal));
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task A_Second_Dispose_Is_A_No_Op()
+    {
+        // Spec #725: idempotency stays — a second DisposeAsync is a no-op: no wake-up datagram against the gone
+        // socket (which would otherwise log a failed-wake line), no join, no fault.
+        var reg = new InMemoryNetworkRegistry();
+        var diag = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var dns = new DnsServer(reg, 0, diag: diag.Enqueue);
+        dns.Start();
+        await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+        await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget); // the second dispose — must be silent and safe
+        Assert.Empty(diag);
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Concurrent_Disposes_Both_Complete_Within_Budget_And_The_Server_Ends_Disposed()
+    {
+        // Spec #725: DisposeAsync is idempotent — Interlocked.Exchange admits exactly ONE caller to the dispose,
+        // the other takes the early return (no second wake/join against a gone socket). The two disposes are issued
+        // back-to-back through Task.WhenAll but run serialized, not concurrently: _cts carries no registrations, so
+        // the first CancelAsync completes synchronously and the first dispose runs to completion before WhenAll
+        // evaluates its second argument — the second deterministically hits the Interlocked early return. Both
+        // complete within the watchdog budget, and the end state is disposed: a third dispose is still a silent
+        // no-op, and no dispose logged a wake/join complaint — exactly one dispose ever ran against the socket.
+        // (The name keeps the race-safe intent; what this pins is the deterministic double dispose.)
+        var reg = new InMemoryNetworkRegistry();
+        var diag = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var dns = new DnsServer(reg, 0, diag: diag.Enqueue);
+        dns.Start();
+
+        await Task.WhenAll(
+            dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget),
+            dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget)); // two disposes back-to-back — the second deterministically hits the early return
+        await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget); // end state: still disposed — a third dispose is a silent no-op
+        Assert.Empty(diag); // no wake/join complaint from any of the three disposes
+    }
+
+    [Fact(Timeout = TestTimeouts.DefaultMs)]
+    public async Task Dispose_From_The_Receive_Loops_Own_Thread_Skips_The_Join_And_Proceeds()
+    {
+        // Spec #725: JoinReceiveLoop must never join the loop's own thread — the thread waiting for itself would
+        // deadlock; the guard skips the self-join and dispose proceeds. Exercised through the receive seam, which
+        // runs on the loop's OWN thread (the #171/#619 seam pattern): the seam calls DisposeAsync there, so the
+        // join is skipped, dispose completes (cancel → wake → socket close) with the loop thread as the caller,
+        // and the post-receive token check ends the loop on the next iteration. If the guard regressed the
+        // self-join would block the join budget and log the "did not exit" line (or fault out of the dispose) —
+        // the two asserts below fail either way.
+        var reg = new InMemoryNetworkRegistry();
+        var diag = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var dns = new DnsServer(reg, 0, diag: diag.Enqueue);
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var disposeThreadName = "";
+        dns.ReceiveSeam = _ =>
+        {
+            disposeThreadName = Thread.CurrentThread.Name ?? ""; // the seam runs on the loop's own thread
+            dns.DisposeAsync().AsTask().GetAwaiter().GetResult(); // dispose ON that thread — the join must skip the self-join
+            done.TrySetResult();
+            dns.ReceiveSeam = null; // disarm — later iterations (if any) hit the real socket
+            return Task.FromResult(new System.Net.Sockets.UdpReceiveResult([1, 2, 3], new IPEndPoint(IPAddress.Loopback, 0)));
+        };
+        dns.Start();
+        await done.Task.WaitAsync(TimeSpan.FromSeconds(10)); // dispose ran to completion on the loop thread — no self-join deadlock
+
+        Assert.Equal("idnet-dns-receive", disposeThreadName); // the dispose really ran on the loop's own thread
+        Assert.Empty(diag); // the join was skipped — no "did not exit within 2000 ms" complaint, no failed-wake line
     }
 
     // ---- response codec: compression-pointer chains (plan dns-pointer-chain-parse-failure) -------------------

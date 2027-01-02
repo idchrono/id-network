@@ -26,13 +26,19 @@ public class DohFailureServfailTests
     {
         var handler = new Scripted(_ => new HttpResponseMessage(HttpStatusCode.BadGateway));
         var doh = new DohClient(DohUrl, TimeSpan.FromSeconds(1), retries: 0, useSocketMark: false, diag: null, handler);
-        await using var dns = new DnsServer(new InMemoryNetworkRegistry(), port: 0, forwardMode: DnsServer.ForwardMode.Doh, forwarder: Single(DohUrl, doh), bind: IPAddress.Loopback);
+        var dns = new DnsServer(new InMemoryNetworkRegistry(), port: 0, forwardMode: DnsServer.ForwardMode.Doh, forwarder: Single(DohUrl, doh), bind: IPAddress.Loopback);
         dns.Start();
-
-        var (rcode, _) = await QueryAsync(dns.Port, "example.com");
-        Assert.Equal(DnsWire.RcodeServFail, rcode);
-        Assert.Equal(1, dns.Counters.Failed);
-        Assert.Equal(1, doh.Stats.ErrorCount); // visible in the UI error stats
+        try
+        {
+            var (rcode, _) = await QueryAsync(dns.Port, "example.com");
+            Assert.Equal(DnsWire.RcodeServFail, rcode);
+            Assert.Equal(1, dns.Counters.Failed);
+            Assert.Equal(1, doh.Stats.ErrorCount); // visible in the UI error stats
+        }
+        finally
+        {
+            await dns.DisposeWithWatchdogAsync(DnsDisposeWatchdog.Budget);
+        }
     }
 
     private static async Task<(int Rcode, List<(ushort Type, int Ttl, IPAddress? A, string? CnameTarget)> Answers)> QueryAsync(int port, string name)
