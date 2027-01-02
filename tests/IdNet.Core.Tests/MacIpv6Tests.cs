@@ -26,7 +26,7 @@ public class MacIpv6Tests
         Assert.Equal(5, cmds.Count); // the v4 shape stands, then the v6 halves
         Assert.Equal(("ifconfig", "utun7 inet 100.64.3.4 255.255.0.0"), cmds[0]);
         Assert.Equal(("ifconfig", "utun7 inet6 fd6a:f42c:9107::7 prefixlen 128"), cmds[3]); // the /128 — utun is dual-stack
-        Assert.Equal(("route", $"-inet6 add -net {V48} {OverlayV6}"), cmds[4]);              // the /48 mesh route via the utun's own v6 address (macOS 26: a gateway is an address, never an interface name)
+        Assert.Equal(("route", $"add -inet6 -net {V48} {OverlayV6}"), cmds[4]);              // the /48 mesh route via the utun's own v6 address (macOS 26: a gateway is an address, never an interface name)
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]
@@ -46,8 +46,8 @@ public class MacIpv6Tests
         Assert.Equal(("route", "add -host 203.0.113.10 192.168.1.1"), cmds[0]);
         Assert.Equal(("route", "add -net 0.0.0.0/1 100.64.3.4"), cmds[1]);
         Assert.Equal(("route", "add -net 128.0.0.0/1 100.64.3.4"), cmds[2]);
-        Assert.Equal(("route", $"-inet6 add -net ::/1 {OverlayV6}"), cmds[3]);     // the v6 /1 split — no LAN bypass or v6 escape: LAN subnets stay v4, the server is dialed over v4
-        Assert.Equal(("route", $"-inet6 add -net 8000::/1 {OverlayV6}"), cmds[4]);
+        Assert.Equal(("route", $"add -inet6 -net ::/1 {OverlayV6}"), cmds[3]);     // the v6 /1 split — no LAN bypass or v6 escape: LAN subnets stay v4, the server is dialed over v4
+        Assert.Equal(("route", $"add -inet6 -net 8000::/1 {OverlayV6}"), cmds[4]);
     }
 
     [Fact(Timeout = TestTimeouts.DefaultMs)]

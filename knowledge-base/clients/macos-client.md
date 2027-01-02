@@ -105,16 +105,16 @@ command lists exposed as pure builders so they are asserted off-macOS in `MacNet
   interface names as gateways, so no explicit `route add` is issued. The session is **dual-stack**: utun carries both
   families, so the node's /128 overlay IPv6 rides the same `ifconfig` family (`ifconfig utunN inet6 <v6> prefixlen
   128`) and — a /128 creating no connected route of its own — the network's UULA /48 gets an explicit mesh route
-  through the utun's own v6 address (`route -inet6 add -net <subnet-v6> <v6>`, the macOS 26 gateway rule), preceded by
-  a quiet `route -inet6 delete` that converges over a previous session's row. Against an older (v4-only) server both
+  through the utun's own v6 address (`route add -inet6 -net <subnet-v6> <v6>`, the macOS 26 gateway rule), preceded by
+  a quiet `route delete -inet6` that converges over a previous session's row. (`-inet6` rides AFTER the command: route(8)'s pre-command options are only `-dnqtv` — a pre-command `-inet6` fails with "illegal option -- i".) Against an older (v4-only) server both
   steps are skipped and the v4 shape is byte-identical to the v4-only shape ([overlay addressing](../core/architecture.md#overlay-addressing)).
 - **Full tunnel:** macOS has no `fwmark`/`SO_MARK` (Linux's loop-avoidance), so full tunnel is the classic
   **/1 default split** — `route add -net 0.0.0.0/1 <overlayIp>` + `route add -net 128.0.0.0/1 <overlayIp>` (all of
   IPv4, without touching the real default route) — plus a per-server escape route `route add -host <server_ip>
   <physical-gateway>` (resolved first via `route -n get -inet <server_ip>`; its output is indented —
   `    gateway: …` — so lines are trimmed before matching), so idnet's own control/data traffic escapes instead of
-  looping back into the tunnel. The dual-stack session grows the split's **v6 twin** — `route -inet6 add -net ::/1
-  <overlayIpv6>` + `route -inet6 add -net 8000::/1 <overlayIpv6>` through the utun's own v6 address (the same macOS 26
+  looping back into the tunnel. The dual-stack session grows the split's **v6 twin** — `route add -inet6 -net ::/1
+  <overlayIpv6>` + `route add -inet6 -net 8000::/1 <overlayIpv6>` through the utun's own v6 address (the same macOS 26
   gateway rule) — with **no v6 LAN bypass and no v6 escape**: advertised LAN subnets stay v4 and the server is dialled
   over v4, so there is nothing to carve back out. Teardown removes the two v6 halves beside their v4 twins (absent
   reads as success — a v4-only session never installed them). The routing table's local rows (the leading `local` run in `routing.json`)
